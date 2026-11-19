@@ -16,3 +16,13 @@ The :code:`'2site'`, although more expensive, is one of the ways to dynamically 
 We also provide :code:`method='12site'` that performs 2-site operations only for bonds that have the potential to be expanded, based on their bond dimension and Schmidt spectrum.
 
 .. autofunction:: yastn.tn.mps.tdvp_
+
+Projection error
+----------------
+
+The accuracy of 1-site TDVP is limited by the projection of :math:`\hat H |\psi\rangle` on the tangent space of the MPS manifold.
+:code:`yastn.tn.mps.projection_error()` estimates this error and splits it into the part captured by the two-site tangent space,
+which 2-site TDVP can resolve by expanding the bond dimensions, and the remainder, which it cannot.
+For instance, for a product state and a Hamiltonian with couplings only at distances :math:`r \geq 2`, the whole error lies outside of the two-site tangent space.
+
+.. autofunction:: yastn.tn.mps.projection_error

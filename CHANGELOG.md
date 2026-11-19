@@ -1,3 +1,7 @@
+19-11-2026
+- new `yastn.tn.mps.projection_error` estimating the projection error of 1-site TDVP for MPS and splitting it into
+  the part captured by the two-site tangent space and the remainder.
+
 18-11-2026
 - remove `yastn.tn.mps.MpsMpoOBC.save_to_hdf5`, as HDF5 is no longer supported; use `to_dict` / `from_dict`.
   `h5py` is no longer a dependency.

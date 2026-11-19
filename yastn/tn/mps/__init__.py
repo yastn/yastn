@@ -23,4 +23,5 @@ from ._initialize import product_mps, product_mpo, mps_from_tensor, mpo_from_ten
 from ._initialize import random_mps, random_mpo, random_dense_mps, random_dense_mpo
 from ._measure import  measure_overlap, measure_mpo, vdot, measure_1site, measure_2site, measure_nsite, sample, rdm
 from ._mps_obc import MpsMpoOBC, MpoPBC, Mps, Mpo, add, multiply
+from ._projection_error import projection_error
 from ._tdvp import tdvp_, tdvp_Kraus_
