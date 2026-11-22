@@ -1,0 +1,268 @@
+# Copyright 2026 The YASTN Authors. All Rights Reserved.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==============================================================================
+""" yastn.tn.mps.tdvp_() with method='krylov', and switching between methods. """
+import warnings
+import numpy as np
+import pytest
+import scipy.linalg
+import yastn
+import yastn.tn.mps as mps
+try:
+    from ._evolution_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake,
+                                   dense_H, dense_state, exact_evolution, fidelity)
+except ImportError:  # running the file directly
+    from _evolution_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake,
+                                  dense_H, dense_state, exact_evolution, fidelity)
+
+tol = 1e-10  # pylint: disable=invalid-name
+opts_exact = {'tol': 1e-14}  # no truncation for N = 6
+
+
+def _neel(ops, N):
+    return mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
+
+
+def _evolve(psi, H, T, dt, **kwargs):
+    """ Run tdvp_ to time T and return the list of outputs. """
+    return list(mps.tdvp_(psi, H, times=(0, T), dt=dt, **kwargs))
+
+
+def test_compression_scaled_target(config_kwargs):
+    """ Summed targets with scaled MPS, as used to build Krylov vectors, are compressed correctly. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    ops.random_seed(seed=0)
+    I, _, H = heisenberg_long_range(ops, N=6)
+    v, w = mps.random_mps(I, n=0, D_total=3), mps.random_mps(I, n=0, D_total=2)
+    Hd, leg = dense_H(H)
+    vd, wd = dense_state(v, leg), dense_state(w, leg)
+    target = [[H, v], [v * -0.7], [w * (0.3 - 0.2j)]]
+    ref = Hd @ vd - 0.7 * vd + (0.3 - 0.2j) * wd
+    phi = mps.zipper(H, v, opts_svd=opts_exact)
+    out = mps.compression_(phi, target, method='2site', max_sweeps=2, opts_svd=opts_exact)
+    assert abs(out.overlap - np.linalg.norm(ref)) < 1e-10
+    assert np.linalg.norm(dense_state(phi, leg) - ref / np.linalg.norm(ref)) < 1e-10
+
+
+def test_krylov_convergence(config_kwargs):
+    """
+    Long-range model from a product state: the error decreases with ncv_max and with the bond dimension in opts_svd.
+    The error estimate agrees with the true error of a step.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 6, 0.2
+    I, terms, H = heisenberg_long_range(ops, N, alpha=1.0)
+    psi0 = _neel(ops, N)
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi0, leg)
+    vT = exact_evolution(Hd, v0, T)
+
+    errs = []
+    for ncv in (3, 5, 7):
+        psi = psi0.copy()
+        outs = _evolve(psi, H, T, 0.1, method='krylov', opts_svd=opts_exact,
+                       opts_krylov={'ncv_max': ncv, 'tol_krylov': 1e-15, 'max_halvings': 0})
+        errs.append(np.linalg.norm(dense_state(psi, leg) - vT))
+        assert len(outs[-1].info) == outs[-1].steps == 2
+        assert all(info['ncv'] == [ncv] and info['substeps'] == 1 for info in outs[-1].info)
+    assert all(e1 < e0 / 100 for e0, e1 in zip(errs[:-1], errs[1:]))
+    assert errs[-1] < 1e-10
+
+    errs = []
+    for D in (2, 4, 8):
+        psi = psi0.copy()
+        _evolve(psi, H, T, 0.1, method='krylov', opts_svd={'D_total': D, 'tol': 1e-14}, opts_krylov={'opts_svd_k': opts_exact})
+        errs.append(np.linalg.norm(dense_state(psi, leg) - vT))
+    assert errs[0] > errs[1] > errs[2] and errs[-1] < 1e-10
+
+    # single step without truncation: the error estimate agrees with the true error within an order of magnitude
+    ds, v1 = 0.1, exact_evolution(Hd, v0, 0.1)
+    for tol_krylov in (1e-6, 1e-8, 1e-10):
+        psi = psi0.copy()
+        info = _evolve(psi, H, ds, ds, method='krylov', opts_svd=opts_exact, opts_krylov={'tol_krylov': tol_krylov})[-1].info[0]
+        err = np.linalg.norm(dense_state(psi, leg) - v1)
+        assert info['err'][0] < tol_krylov and 0.1 < info['err'][0] / err < 10
+    assert abs(info['E'] - np.vdot(v0, Hd @ v0).real) < tol
+    assert abs(info['variance'] - (np.linalg.norm(Hd @ v0) ** 2 - info['E'] ** 2)) < tol
+
+    # H given as a sum of MPOs, and the non-hermitian variant, give the same result
+    psi = psi0.copy()
+    _evolve(psi, H, T, 0.1, method='krylov', opts_svd=opts_exact)
+    H_sum = [mps.generate_mpo(I, terms[:len(terms) // 2]), mps.generate_mpo(I, terms[len(terms) // 2:])]
+    for HH, hermitian in ((H_sum, True), (H, False)):
+        phi = psi0.copy()
+        _evolve(phi, HH, T, 0.1, method='krylov', opts_svd=opts_exact, opts_krylov={'hermitian': hermitian})
+        assert (phi - psi).norm() < 1e-9
+
+
+def test_krylov_ladder_beyond_tangent_space(config_kwargs):
+    """
+    Rung-decoupled ladder in snake ordering, from a product state with aligned spins on all bonds at distance 1:
+    the whole projection error lies outside the two-site tangent space, so that '1site' and '2site' TDVP stay stuck,
+    while 'krylov' follows the exact evolution.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    up, dn = ops.vec_z(val=1), ops.vec_z(val=-1)
+    _, _, H = heisenberg_ladder_snake(ops, L=3)
+    psi0 = mps.product_mps([up, up, up, dn, dn, dn])
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi0, leg)
+
+    pe = mps.projection_error(psi0, H)
+    assert pe.eps > 0.5 and pe.eps_2s < 1e-12
+
+    times = (0, 0.5, 1.0)
+    opts = {'dt': 0.1, 'opts_svd': {'tol': 1e-12, 'D_total': 8}, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    for method in ('1site', '2site', 'krylov'):
+        psi = psi0.copy()
+        for out in mps.tdvp_(psi, H, times=times, method=method, **opts):
+            v, vex = dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)
+            assert fidelity(vex, v0) < 0.9  # the exact state evolves
+            if method == 'krylov':
+                assert 1 - fidelity(v, vex) < 1e-10
+            else:  # stuck in the initial state
+                assert 1 - fidelity(v, v0) < 1e-12
+
+
+def test_krylov_loose_vector_compression(config_kwargs):
+    """
+    Strongly truncated Krylov vectors are far from orthogonal; the result stays normalized and stable,
+    with the error bounded by the discarded weights of the vector compressions.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 6, 0.2
+    _, _, H = heisenberg_long_range(ops, N, alpha=1.0)
+    psi0 = _neel(ops, N)
+    Hd, leg = dense_H(H)
+    vT = exact_evolution(Hd, dense_state(psi0, leg), T)
+    for D in (2, 3):
+        psi = psi0.copy()
+        infos = _evolve(psi, H, T, 0.1, method='krylov', opts_svd=opts_exact,
+                        opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0})[-1].info
+        G_offdiag = max(info['G_offdiag'][0] for info in infos)
+        disc_k = max(max(info['discarded_k'][0]) for info in infos)
+        err = np.linalg.norm(dense_state(psi, leg) - vT)
+        assert G_offdiag > 0.1  # visible loss of orthogonality
+        assert abs(psi.norm() - 1) < 1e-12
+        assert 1e-3 < err < disc_k
+
+
+def test_krylov_step_halving(config_kwargs):
+    """ Small ncv_max and a large time step: the step is split into substeps and still follows the exact evolution. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 6, 0.8
+    _, _, H = heisenberg_long_range(ops, N, alpha=1.0)
+    psi = _neel(ops, N)
+    Hd, leg = dense_H(H)
+    vT = exact_evolution(Hd, dense_state(psi, leg), T)
+    with pytest.warns(RuntimeWarning, match="split into substeps"):
+        outs = _evolve(psi, H, T, T, method='krylov', opts_svd=opts_exact,
+                       opts_krylov={'ncv_max': 5, 'tol_krylov': 1e-8, 'max_halvings': 5})
+    info = outs[-1].info[0]
+    assert 1 < info['substeps'] <= 2 ** 5 and abs(sum(info['ds']) - T) < 1e-12
+    assert all(err < 1e-8 for err in info['err'])
+    assert np.linalg.norm(dense_state(psi, leg) - vT) < 1e-7
+
+
+def test_krylov_switching(config_kwargs):
+    """
+    'krylov' for the initial stage of the evolution and '2site' afterwards, switched with yastn.Method
+    in between snapshots, follows the exact evolution.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, t_s = 6, 0.3
+    _, _, H = heisenberg_long_range(ops, N, alpha=1.0)
+    psi = _neel(ops, N)
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi, leg)
+    method = yastn.Method('krylov')
+    outs = []
+    for out in mps.tdvp_(psi, H, times=(0, 0.1, 0.2, 0.3, 0.6, 1.0), dt=0.05, method=method, yield_initial=True,
+                         opts_svd={'tol': 1e-12, 'D_total': 8}, opts_expmv={'hermitian': True, 'tol': 1e-12}):
+        outs.append(out)
+        if out.tf > t_s - 1e-12:
+            method.update_('2site')
+        assert 1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)) < 1e-6
+    assert [out.method for out in outs] == ['krylov'] * 4 + ['2site'] * 2
+    assert all(len(out.info) == 2 for out in outs[1:4]) and outs[0].info is None and outs[4].info is None
+
+
+def test_krylov_time_dependent_and_imaginary_time(config_kwargs):
+    """ Time-dependent H agrees with dense midpoint propagation; imaginary-time evolution approaches the ground state. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N = 6
+    I, terms, _ = heisenberg_nn(ops, N)
+    field = [mps.Hterm(1, [n], [ops.sz()]) for n in range(0, N, 2)]
+    H0, H1 = mps.generate_mpo(I, terms), mps.generate_mpo(I, field)
+    Ht = lambda t: [H0, H1 * np.cos(2 * t)]
+    psi = _neel(ops, N)
+    (Hd0, leg), (Hd1, _) = dense_H(H0), dense_H(H1)
+    v = dense_state(psi, leg)
+    T, dt = 0.3, 0.1
+    out = _evolve(psi, Ht, T, dt, method='krylov', opts_svd=opts_exact)[-1]
+    assert out.time_independent is False
+    for k in range(out.steps):
+        v = scipy.linalg.expm(-1j * dt * (Hd0 + np.cos(2 * (k + 0.5) * dt) * Hd1)) @ v
+    assert np.linalg.norm(dense_state(psi, leg) - v) < 1e-8
+
+    # imaginary time; the norm is tracked for normalize=False
+    psi, H = _neel(ops, N), H0
+    phi = mps.random_mps(I, n=0, D_total=8)
+    E0 = mps.dmrg_(phi, H, method='2site', max_sweeps=10, opts_svd={'D_total': 8}).energy
+    Es = []
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)  # substeps are possible for dt = 0.5
+        for _ in mps.tdvp_(psi, H, times=np.linspace(0, 5, 6), dt=0.5, u=1, method='krylov', normalize=False,
+                           opts_svd={'tol': 1e-12, 'D_total': 8}, opts_krylov={'tol_krylov': 1e-8}):
+            Es.append(mps.measure_mpo(psi, H, psi).real / mps.measure_overlap(psi, psi).real)
+    assert all(e1 < e0 for e0, e1 in zip(Es[:-1], Es[1:]))
+    assert 0 < Es[-1] - E0 < 1e-2
+    v = scipy.linalg.expm(-5 * Hd0) @ dense_state(_neel(ops, N), leg)
+    assert abs(Es[-1] - np.vdot(v, Hd0 @ v).real / np.vdot(v, v).real) < 1e-8
+    assert abs(psi.norm() - np.linalg.norm(v)) < 1e-6 * psi.norm()
+
+
+def test_krylov_eigenstate(config_kwargs):
+    """ For an eigenstate, the Krylov space is invariant after the first vector, and the state only acquires a phase. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    _, _, H = heisenberg_long_range(ops, N=6)
+    psi = mps.product_mps(ops.vec_z(val=1), N=6)
+    E = mps.measure_mpo(psi, H, psi)
+    phi = psi.copy()
+    out = _evolve(phi, H, 0.3, 0.1, method='krylov', opts_svd=opts_exact, normalize=False)[-1]
+    assert all(info['ncv'] == [1] and info['err'] == [0.] for info in out.info)
+    assert abs(mps.vdot(psi, phi) - np.exp(-0.3j * E)) < tol
+
+
+def test_krylov_raise(config_kwargs):
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    _, _, H = heisenberg_nn(ops, N=4)
+    psi = _neel(ops, 4)
+    with pytest.raises(yastn.YastnError, match="provide opts_svd for krylov method"):
+        next(mps.tdvp_(psi, H, method='krylov'))
+    with pytest.raises(yastn.YastnError, match="unknown keys in opts_krylov"):
+        next(mps.tdvp_(psi, H, method='krylov', opts_svd=opts_exact, opts_krylov={'ncv': 4}))
+    with pytest.raises(yastn.YastnError, match="ncv_max"):
+        next(mps.tdvp_(psi, H, method='krylov', opts_svd=opts_exact, opts_krylov={'ncv_max': 1}))
+    method = yastn.Method('1site')
+    gen = mps.tdvp_(psi, H, times=(0, 0.1, 0.2), method=method)
+    next(gen)
+    method.update_('2site')  # validated when the method changes
+    with pytest.raises(yastn.YastnError, match="provide opts_svd for 2site"):
+        next(gen)
+
+
+if __name__ == '__main__':
+    pytest.main([__file__, "-vs", "--durations=0"])

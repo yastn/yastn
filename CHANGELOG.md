@@ -1,6 +1,10 @@
 19-11-2026
 - new `yastn.tn.mps.projection_error` estimating the projection error of 1-site TDVP for MPS and splitting it into
   the part captured by the two-site tangent space and the remainder.
+- `yastn.tn.mps.tdvp_` supports `method='krylov'` (global Krylov time step with MPS Krylov vectors), controlled by
+  the new argument `opts_krylov`. `TDVP_out` has new trailing fields `method` and `info`, the latter filled for `'krylov'` steps.
+- `yastn.tn.mps.tdvp_` reads `method` before each time step, so that `yastn.Method` updated in place in between
+  the yielded snapshots switches the method (previously, the method was fixed at the start).
 
 18-11-2026
 - remove `yastn.tn.mps.MpsMpoOBC.save_to_hdf5`, as HDF5 is no longer supported; use `to_dict` / `from_dict`.

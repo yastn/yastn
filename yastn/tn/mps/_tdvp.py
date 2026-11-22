@@ -16,10 +16,12 @@
 """ Various variants of the TDVP algorithm for Mps."""
 from __future__ import annotations
 from typing import NamedTuple
+import warnings
 
 from tqdm import tqdm
 
 from ._measure import Env
+from ._krylov_mps import _krylov_step_, _parse_opts_krylov
 from ...krylov import expmv
 from ...tensor import YastnError, vdot
 
@@ -30,13 +32,15 @@ class TDVP_out(NamedTuple):
     time_independent: bool = None
     dt: float = 0.
     steps: int = 0
+    method: str = ''
+    info: list = None
 
 
 def tdvp_(psi, H,
           times=(0, 0.1), dt=0.1, u=1j, method='1site', order='2nd',
           opts_expmv=None, opts_svd=None, normalize=True,
           subtract_E=False, precompute=False,
-          progressbar=False, yield_initial=False):
+          progressbar=False, yield_initial=False, opts_krylov=None):
     r"""
     Iterator performing TDVP sweeps to solve :math:`\frac{d}{dt} |\psi(t)\rangle = -uH|\psi(t)\rangle`,
 
@@ -64,12 +68,34 @@ def tdvp_(psi, H,
         for real time evolution ``u=1j``, for imaginary time evolution ``u=1``.
         The default is 1j.
 
-    method: str
-        Algorithm to use among '1site', '2site', '12site'.
+    method: str | yastn.Method
+        Algorithm to use among ``'1site'``, ``'2site'``, ``'12site'``, and ``'krylov'``.
+        The method is read before each time step. Auxiliary class :class:`yastn.Method` allows changing it
+        in between the snapshots given by ``times``, i.e., when the iterator yields, e.g.::
+
+            method = yastn.Method('krylov')
+            for step in mps.tdvp_(psi, H, times=(0, 0.5, 1, 2), method=method, ...):
+                if step.tf >= 0.5:
+                    method.update_('2site')
+
+        ``'krylov'`` performs a global Krylov time step: the state is evolved in the span of up to ``ncv_max`` Krylov vectors
+        :math:`|v_0\rangle \propto |\psi\rangle`, :math:`|v_{k+1}\rangle \propto H|v_k\rangle - \ldots`, each compressed to an MPS.
+        Overlaps and matrix elements of :math:`H` between the vectors are calculated explicitly,
+        and the time step is solved exactly in their span, so that orthogonality of the vectors is not assumed.
+        It is not limited by the projection on the tangent space of the MPS manifold, see :meth:`yastn.tn.mps.projection_error`,
+        and has no time-step splitting error for time-independent :math:`H`; ``order`` and ``opts_expmv`` are then ignored.
+        For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
+        The size of the Krylov space is adapted to reach ``tol_krylov``.
+        If this is not possible with ``ncv_max`` vectors, the step is split into substeps (a warning is emitted once per call).
+        The final superposition of the Krylov vectors is truncated with ``opts_svd``, at a cost of :math:`O((m D)^3)` per bond
+        for :math:`m` vectors of bond dimension :math:`D`.
+        This makes the method suitable mainly for the initial stage of the evolution, e.g., from a product state,
+        when the bond dimension is small and the 1-site or 2-site TDVP is limited by the projection error.
 
     order: str
         Order of Suzuki-Trotter decomposition, '2nd' or '4th'.
         4th order step is composed of five 2nd order steps.
+        Ignored for ``method='krylov'``.
 
     opts_expmv: dict
         Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
@@ -78,7 +104,7 @@ def tdvp_(psi, H,
         the initial guess of the size of krylov space opts_expmv['ncv'] is overriden.
 
     opts_svd: dict
-        Options passed to :meth:`yastn.linalg.svd` used to truncate virtual spaces in ``method='2site'`` and ``'12site'``.
+        Options passed to :meth:`yastn.linalg.svd` used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``.
 
     normalize: bool
         Whether to normalize the result to unity using 2-norm. If ``False``, keeps track of the norm.
@@ -102,6 +128,21 @@ def tdvp_(psi, H,
     yield_initial: bool
         Whether to yield the initial state before performing evolution. The default is ``False``.
 
+    opts_krylov: dict
+        Options for ``method='krylov'``. Unspecified options take the default values:
+
+            * ``ncv_max`` maximal size of the Krylov space in a time step; the default is 8.
+            * ``tol_krylov`` target error of a time step; the default is 1e-10.
+              With :math:`\delta_m` the change of the solution after adding the :math:`m`-th Krylov vector,
+              the error is estimated as :math:`\delta_m^2 / \delta_{m-1}`, assuming its geometric decrease with :math:`m`.
+            * ``thresh_G`` relative cutoff on eigenvalues of the Gram matrix of Krylov vectors; the default is 1e-12.
+            * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
+            * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
+            * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
+              and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
+            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors;
+              the default is 4.
+
     Returns
     -------
     TDVP_out(NamedTuple)
@@ -112,16 +153,27 @@ def tdvp_(psi, H,
             * ``time_independent`` whether the Hamiltonian is time-independent.
             * ``dt`` time-step used.
             * ``steps`` number of time-steps in the last time-interval.
+            * ``method`` method used in the last time-step.
+            * ``info`` ``None`` if no ``'krylov'`` steps were done in the last time-interval;
+              otherwise, a list with a dict for each ``'krylov'`` step, with keys:
+              ``t`` time at the beginning of the step;
+              ``substeps`` number of substeps, and lists over substeps:
+              ``ds`` substep length, ``ncv`` size of the Krylov space, ``err`` error estimate,
+              ``discarded_k`` discarded weights of compressions of consecutive Krylov vectors,
+              ``discarded`` discarded weight of the final truncation,
+              ``G_offdiag`` maximal deviation of the Gram matrix of Krylov vectors from identity;
+              also ``E`` and ``variance`` of the normalized state at the beginning of the step,
+              the latter estimated from the compression of :math:`(H-E)|\psi\rangle`.
     """
-    if opts_svd is None and method in ('2site', '12site'):
-        raise YastnError("TDVP: provide opts_svd for %s method." % method)
-
     if dt <= 0:
         raise YastnError('TDVP: dt should be positive.')
     if not hasattr(times, '__iter__'):
         times = (0, times)
     if any(t1 - t0 <= 0 for t0, t1 in zip(times[:-1], times[1:])):
         raise YastnError('TDVP: times should be an ascending tuple.')
+    if order not in ('2nd', '4th'):
+        raise YastnError("TDVP: order should be in ('2nd', '4th')")
+    opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
 
     time_independent = not callable(H)
     if time_independent:
@@ -131,37 +183,58 @@ def tdvp_(psi, H,
         Ht = H
         et = lambda e: None
 
-    if method == '1site':
-        routine = lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv, normalize, subtract_E, precompute)
-    elif method == '2site':
-        routine = lambda t, dt0, env: _tdvp_sweep_2site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
-    elif method == '12site':
-        routine = lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
-    else:
-        raise YastnError('TDVP: tdvp method %s not recognized' % method)
+    def get_routine(name):  # name is a str
+        if name in ('2site', '12site', 'krylov') and opts_svd is None:
+            raise YastnError(f"TDVP: provide opts_svd for {name} method.")
+        if name == '1site':
+            return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv, normalize, subtract_E, precompute)
+        if name == '2site':
+            return lambda t, dt0, env: _tdvp_sweep_2site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
+        if name == '12site':
+            return lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
+        if name == 'krylov':
+            return lambda t, dt0, info: _krylov_step_(psi, Ht(t), dt0, u, opts_krylov, opts_svd, normalize, info)
+        raise YastnError(f'TDVP: tdvp method {name} not recognized')
 
-    env = None
+    get_routine(_method_name(method))  # validate the input before the first step
+
+    env, current, routine, warned = None, None, None, False
     if yield_initial:
-        yield TDVP_out(times[0], times[0], time_independent, dt, 0)
+        yield TDVP_out(times[0], times[0], time_independent, dt, 0, _method_name(method))
     # perform time-steps
     for t0, t1 in zip(times[:-1], times[1:]):
         steps = int((t1 - t0 - 1e-12) // dt) + 1
         t, ds = t0, (t1 - t0) / steps
+        infos = []
         rsteps = tqdm(range(steps), desc="TDVP...", disable=not progressbar)
         for _ in rsteps:
-            if order == '2nd':
+            name = _method_name(method)
+            if name != current:
+                routine, current, env = get_routine(name), name, None
+            if name == 'krylov':
+                info = {'t': t}
+                env = routine(t + ds / 2, ds, info)  # midpoint H for time-dependent problem; returns None
+                infos.append(info)
+                if info['substeps'] > 1 and not warned:
+                    warnings.warn("TDVP: Krylov error did not converge within opts_krylov['ncv_max'] vectors; "
+                                  "the time step was split into substeps.", RuntimeWarning, stacklevel=2)
+                    warned = True
+            elif order == '2nd':
                 env = routine(t + ds/2, ds, env)
-            elif order == '4th':
+            else:  # order == '4th':
                 s2 = 0.41449077179437573714
                 env = routine(t + 0.5 * s2 * ds, ds * s2, env)
                 env = routine(t + 1.5 * s2 * ds, ds * s2, env)
                 env = routine(t + 0.5 * ds, ds * (1 - 4 * s2), env)
                 env = routine(t + (1 - 1.5 * s2) * ds, ds * s2, env)
                 env = routine(t + (1 - 0.5 * s2) * ds, ds * s2, env)
-            else:
-                raise YastnError("TDVP: order should be in ('2nd', '4th')")
             t = t + ds
-        yield TDVP_out(t0, t, time_independent, ds, steps)
+        yield TDVP_out(t0, t, time_independent, ds, steps, current, infos if infos else None)
+
+
+def _method_name(method):
+    """ Name of the method to use in the next time step; ``method`` is a str or :class:`yastn.Method` updated in place. """
+    return str(method)
 
 
 def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, normalize=True, subtract_E=False, precompute=False):

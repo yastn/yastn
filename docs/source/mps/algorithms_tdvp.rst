@@ -15,6 +15,12 @@ The TDVP splits the exponentiation into local operation acting on 1 or 2 sites d
 The :code:`'2site'`, although more expensive, is one of the ways to dynamically expand the MPS virtual dimensions, controlled by :code:`opts_svd`.
 We also provide :code:`method='12site'` that performs 2-site operations only for bonds that have the potential to be expanded, based on their bond dimension and Schmidt spectrum.
 
+:code:`method='krylov'` is not a TDVP sweep, but a global Krylov time step: the state is evolved in the span of a few Krylov vectors,
+each compressed to an MPS. It is not limited by the projection on the tangent space of the MPS manifold (see below),
+which makes it useful for the initial stage of the evolution, e.g., from a product state, when the bond dimension is small.
+The method can be changed in between the snapshots yielded by :code:`tdvp_()`, using the mutable :class:`yastn.Method`, e.g.,
+switching from :code:`'krylov'` to :code:`'2site'` once the bond dimension has grown.
+
 .. autofunction:: yastn.tn.mps.tdvp_
 
 Projection error
