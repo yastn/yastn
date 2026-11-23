@@ -1,0 +1,258 @@
+# Copyright 2026 The YASTN Authors. All Rights Reserved.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==============================================================================
+""" yastn.tn.mps.tdvp_() with method='1site' and bond expansion (opts_expand). """
+import pytest
+import yastn
+import yastn.tn.mps as mps
+try:
+    from ._evolution_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake,
+                                   dense_H, dense_state, exact_evolution, fidelity)
+except ImportError:  # running the file directly
+    from _evolution_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake,
+                                  dense_H, dense_state, exact_evolution, fidelity)
+
+opts_expmv = {'hermitian': True, 'tol': 1e-12}
+
+
+def _neel(ops, N):
+    return mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
+
+
+def _infidelities(psi, H, times, dt, Hd, leg, v0, **kwargs):
+    """ Run tdvp_ and return 1 - fidelity with the exact state at each snapshot, and the outputs. """
+    errs, outs = [], []
+    for out in mps.tdvp_(psi, H, times=times, dt=dt, opts_expmv=opts_expmv, **kwargs):
+        errs.append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
+        outs.append(out)
+    return errs, outs
+
+
+@pytest.mark.parametrize("project_right", [True, False])
+def test_cbe_heisenberg_chain(config_kwargs, project_right):
+    """
+    Nearest-neighbour chain from the Neel state: '1site' TDVP with CBE follows the exact evolution with accuracy comparable to '2site',
+    while the bond dimension grows from 1 and saturates at D_total.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, D = 8, 8
+    _, _, H = heisenberg_nn(ops, N)
+    psi0 = _neel(ops, N)
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi0, leg)
+    times, opts_svd = (0, 0.25, 0.5, 1.0), {'D_total': D, 'tol': 1e-12}
+
+    psi = psi0.copy()
+    errs2, _ = _infidelities(psi, H, times, 0.05, Hd, leg, v0, method='2site', opts_svd=opts_svd)
+    psi = psi0.copy()
+    opts_expand = {'opts': {'project_right': project_right}}
+    errs, outs = _infidelities(psi, H, times, 0.05, Hd, leg, v0, method='1site', opts_svd=opts_svd, opts_expand=opts_expand)
+    assert max(psi.get_bond_dimensions()) == D
+    assert errs[0] < 1e-8 and errs[-1] < 1e-3
+    if project_right:
+        assert all(e < 2 * e2 + 1e-10 for e, e2 in zip(errs, errs2))
+    info = outs[0].info
+    assert len(info) == outs[0].steps and all(set(x['expand']) == {'added', 'discarded'} for x in info)
+    assert sum(info[0]['expand']['added'].values()) > 0  # the first step expands the bonds of the product state
+
+
+def test_cbe_ladder_needs_krylov(config_kwargs):
+    """
+    Rung-decoupled ladder from a product state with the projection error outside of the two-site tangent space:
+    '1site' TDVP with CBE alone does not evolve; 'krylov' for the initial stage followed by '1site' with CBE follows the exact evolution.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    up, dn = ops.vec_z(val=1), ops.vec_z(val=-1)
+    _, _, H = heisenberg_ladder_snake(ops, L=3)
+    psi0 = mps.product_mps([up, up, up, dn, dn, dn])
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi0, leg)
+    opts = {'opts_svd': {'D_total': 8, 'tol': 1e-12}, 'opts_expand': {}}
+
+    psi = psi0.copy()
+    list(mps.tdvp_(psi, H, times=(0, 0.2), dt=0.05, method='1site', opts_expmv=opts_expmv, **opts))
+    assert 1 - fidelity(dense_state(psi, leg), v0) < 1e-12
+    assert max(psi.get_bond_dimensions()) == 1
+
+    psi = psi0.copy()
+    method = yastn.Method('krylov')
+    for out in mps.tdvp_(psi, H, times=(0, 0.2, 0.4, 0.6), dt=0.05, method=method, opts_expmv=opts_expmv, **opts):
+        method.update_('1site')
+        assert 1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)) < 1e-10
+    assert out.method == '1site'
+
+
+def test_cbe_long_range_after_krylov(config_kwargs):
+    """
+    Long-range chain without nearest-neighbour terms: 'krylov' for the initial stage, followed by
+    '1site' with CBE (with and without the right projection), '2site', or '12site', all follow the exact evolution.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N = 8
+    _, _, H = heisenberg_long_range(ops, N, alpha=1.0)
+    psi0 = _neel(ops, N)
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi0, leg)
+    opts_svd = {'D_total': 12, 'tol': 1e-12}
+    opts_krylov = {'opts_svd_k': {'tol': 1e-14}}
+    errs = {}
+    for second, kwargs in [('2site', {}), ('12site', {}), ('1site', {'opts_expand': {}}),
+                           ('1site_noR', {'opts_expand': {'opts': {'project_right': False}}})]:
+        psi, method = psi0.copy(), yastn.Method('krylov')
+        errs[second] = []
+        for out in mps.tdvp_(psi, H, times=(0, 0.2, 0.5), dt=0.05, method=method, opts_svd=opts_svd,
+                             opts_expmv=opts_expmv, opts_krylov=opts_krylov, **kwargs):
+            method.update_('1site' if second.startswith('1site') else second)
+            errs[second].append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
+    assert all(e[0] < 1e-8 and e[-1] < 1e-3 for e in errs.values())
+    assert errs['1site'][-1] < 2 * errs['2site'][-1]
+
+
+def test_cbe_fermions_new_sectors(config_kwargs):
+    """ Spinless fermions from a domain-wall product state: CBE adds charge sectors absent on the bonds of the initial state. """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 6
+    I = mps.product_mpo(ops.I(), N)
+    terms = [mps.Hterm(-1, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
+    H = mps.generate_mpo(I, terms)
+    psi = mps.product_mps([ops.vec_n(1)] * (N // 2) + [ops.vec_n(0)] * (N // 2))
+    assert all(len(leg.t) == 1 for leg in psi.get_virtual_legs())
+    Hd, leg = dense_H(H)
+    v0 = dense_state(psi, leg)
+    errs, _ = _infidelities(psi, H, (0, 0.1, 0.3), 0.05, Hd, leg, v0, method='1site',
+                            opts_svd={'D_total': 8, 'tol': 1e-12}, opts_expand={})
+    assert max(errs) < 1e-6
+    assert all(len(leg.t) > 1 for leg in psi.get_virtual_legs()[1:-1])
+
+
+def test_cbe_conservation(config_kwargs):
+    """ Without truncation (D_total above saturation, no tolerance), norm and energy are conserved, as in 1-site TDVP. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N = 6
+    _, _, H = heisenberg_nn(ops, N)
+    psi = _neel(ops, N)
+    E0 = mps.measure_mpo(psi, H, psi)
+    outs = list(mps.tdvp_(psi, H, times=(0, 1.0), dt=0.1, method='1site', opts_expand={}, normalize=False,
+                          opts_svd={'D_total': 64}, opts_expmv=opts_expmv))
+    assert max(psi.get_bond_dimensions()) == 8
+    assert all(x['expand']['discarded'] == 0 for x in outs[-1].info)
+    assert abs(psi.norm() - 1) < 1e-12
+    assert abs(mps.measure_mpo(psi, H, psi) / mps.measure_overlap(psi, psi) - E0) < 1e-12
+
+
+def test_cbe_env_reuse(config_kwargs):
+    """ For time-independent H, the environment is reused between steps; resetting it each step gives the same result. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N = 6
+    _, _, H = heisenberg_nn(ops, N)
+    psi1, psi2 = _neel(ops, N), _neel(ops, N)
+    opts = {'times': (0, 0.5), 'dt': 0.1, 'method': '1site', 'opts_expand': {},
+            'opts_svd': {'D_total': 4, 'tol': 1e-12}, 'opts_expmv': opts_expmv}
+    out1 = list(mps.tdvp_(psi1, H, **opts))[-1]
+    out2 = list(mps.tdvp_(psi2, lambda t: H, **opts))[-1]  # time-dependent H resets the environment in each step
+    assert out1.time_independent and not out2.time_independent
+    assert (psi1 - psi2).norm() < 1e-12
+
+
+def test_cbe_precompute(config_kwargs):
+    """
+    precompute=True gives the same evolution as precompute=False, also for H given as a sum of MPOs
+    and with new charge sectors on the bonds (spinless fermions from a domain wall).
+    """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 6
+    I = mps.product_mpo(ops.I(), N)
+    hop = [mps.Hterm(-1, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
+    nn = [mps.Hterm(0.5, [i, i + 1], [ops.n(), ops.n()]) for i in range(N - 1)]
+    H = mps.generate_mpo(I, hop + nn)
+    Hs = [mps.generate_mpo(I, hop), mps.generate_mpo(I, nn)]
+    opts = {'times': (0, 0.2, 0.4), 'dt': 0.05, 'method': '1site', 'opts_expand': {},
+            'opts_svd': {'D_total': 6, 'tol': 1e-12}, 'opts_expmv': opts_expmv}
+    psi0 = mps.product_mps([ops.vec_n(1)] * (N // 2) + [ops.vec_n(0)] * (N // 2))
+    for HH in (H, Hs):
+        psis = []
+        for precompute in (False, True):
+            psi = psi0.copy()
+            outs = list(mps.tdvp_(psi, HH, precompute=precompute, **opts))
+            assert sum(outs[0].info[0]['expand']['added'].values()) > 0
+            psis.append(psi)
+        assert (psis[0] - psis[1]).norm() < 1e-10
+        assert all(len(leg.t) > 1 for leg in psis[1].get_virtual_legs()[1:-1])
+
+
+class RandomExpander:
+    """ Dummy expander adding random vectors from the null space of the isometry; used to test the extension interface. """
+    hook = 'pre_site'
+
+    def candidates(self, env, psi, bd, to, k, opts):
+        Q = psi[bd[1]] if to == 'last' else psi[bd[0]]
+        ib = 0 if to == 'last' else 2
+        lb = Q.get_legs(axes=ib)
+        leg = yastn.Leg(Q.config, s=lb.s, t=lb.t, D=(1,) * len(lb.t))
+        legs = list(Q.get_legs())
+        legs[ib] = leg
+        R = yastn.rand(Q.config, legs=legs, n=Q.n)
+        if to == 'last':
+            R = R - yastn.tensordot(yastn.tensordot(R, Q.conj(), axes=((1, 2), (1, 2))), Q, axes=(1, 0))
+            _, S, V = yastn.svd(R, axes=(0, (1, 2)), sU=-Q.s[0])
+            return V.unfuse_legs(axes=1), S / max(S.norm(), 1e-300)
+        R = R - yastn.tensordot(Q, yastn.tensordot(Q.conj(), R, axes=((0, 1), (0, 1))), axes=(2, 0))
+        U, S, _ = yastn.svd(R, axes=((0, 1), 2), sU=Q.s[2])
+        return U.unfuse_legs(axes=0), S / max(S.norm(), 1e-300)
+
+
+def test_expander_interface_and_raise(config_kwargs):
+    """ A user-supplied expander runs through tdvp_; invalid input raises. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    ops.random_seed(seed=0)
+    N = 6
+    _, _, H = heisenberg_nn(ops, N)
+    psi = mps.random_mps(mps.product_mpo(ops.I(), N), n=0, D_total=2).canonize_(to='first')
+    E0 = mps.measure_mpo(psi, H, psi)
+    outs = list(mps.tdvp_(psi, H, times=(0, 0.2), dt=0.1, method='1site', opts_expmv=opts_expmv,
+                          opts_svd={'D_total': 8}, opts_expand={'variant': RandomExpander()}))
+    assert max(psi.get_bond_dimensions()) > 2
+    assert abs(psi.norm() - 1) < 1e-12 and abs(mps.measure_mpo(psi, H, psi) - E0) < 1e-10  # no truncation
+    assert sum(outs[-1].info[-1]['expand']['added'].values()) > 0
+
+    opts = {'method': '1site', 'opts_svd': {'D_total': 8}}
+    with pytest.raises(yastn.YastnError, match="unknown opts_expand variant"):
+        next(mps.tdvp_(psi, H, opts_expand={'variant': 'gse'}, **opts))
+    with pytest.raises(yastn.YastnError, match="unknown keys in opts_expand"):
+        next(mps.tdvp_(psi, H, opts_expand={'k': 2}, **opts))
+    with pytest.raises(yastn.YastnError, match="expander should have"):
+        next(mps.tdvp_(psi, H, opts_expand={'variant': object()}, **opts))
+    for hook in ('post_site', 'pre_step'):
+        expander = RandomExpander()
+        expander.hook = hook
+        with pytest.raises(NotImplementedError):
+            next(mps.tdvp_(psi, H, opts_expand={'variant': expander}, **opts))
+    with pytest.raises(yastn.YastnError, match="supported for method='1site'"):
+        next(mps.tdvp_(psi, H, method='2site', opts_svd={'D_total': 8}, opts_expand={}))
+    with pytest.raises(yastn.YastnError, match="provide opts_svd with opts_expand"):
+        next(mps.tdvp_(psi, H, method='1site', opts_expand={}))
+    with pytest.raises(yastn.YastnError, match="supported for MPS only"):
+        rho = mps.product_mpo(ops.I(), N)
+        next(mps.tdvp_(rho, H, opts_expand={}, **opts))
+    method = yastn.Method('1site')
+    gen = mps.tdvp_(psi, H, times=(0, 0.1, 0.2), method=method, opts_svd={'D_total': 8}, opts_expand={})
+    next(gen)
+    method.update_('12site')
+    with pytest.raises(yastn.YastnError, match="supported for method='1site'"):
+        next(gen)
+
+
+if __name__ == '__main__':
+    pytest.main([__file__, "-vs", "--durations=0"])

@@ -571,15 +571,25 @@ class Env_mps_mpo_mps_precompute(EnvParent_3_obc):
         return self.F[n + 1, n, n]
 
     def Heff1(self, A, n):
+        unfused = (A.ndim == 3)  # A from MpsMpoOBC.pre_1site(n, precompute=True) is fused as (left, (physical, right))
+        if unfused:
+            A = A.fuse_legs(axes=(0, (1, 2)))
         FR = self.get_FR(n)
         tmp = tensordot(self.F[n - 1, n], A @ FR, axes=((0, 1), (0, 1)))
+        if unfused:
+            tmp = tmp.unfuse_legs(axes=1)
         return tmp * self.op.factor
 
     def Heff2(self, AA, bd):
+        unfused = (AA.ndim == 4)  # AA from MpsMpoOBC.pre_2site(bd, precompute=True) is fused as ((left, phys), (phys, right))
+        if unfused:
+            AA = AA.fuse_legs(axes=((0, 1), (2, 3)))
         n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
         FL = self.get_FL(n1)
         FR = self.get_FR(n2)
         tmp = tensordot(FL, AA @ FR, axes=((0, 1), (0, 1)))
+        if unfused:
+            tmp = tmp.unfuse_legs(axes=(0, 1))
         return tmp * self.op.factor
 
 

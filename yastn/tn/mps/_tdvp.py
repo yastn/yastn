@@ -22,8 +22,9 @@ from tqdm import tqdm
 
 from ._measure import Env
 from ._krylov_mps import _krylov_step_, _parse_opts_krylov
+from ._expansion import parse_opts_expand, max_new_vectors, select, insert_, truncate_site_
 from ...krylov import expmv
-from ...tensor import YastnError, vdot
+from ...tensor import YastnError, vdot, truncation_mask
 
 
 class TDVP_out(NamedTuple):
@@ -40,7 +41,7 @@ def tdvp_(psi, H,
           times=(0, 0.1), dt=0.1, u=1j, method='1site', order='2nd',
           opts_expmv=None, opts_svd=None, normalize=True,
           subtract_E=False, precompute=False,
-          progressbar=False, yield_initial=False, opts_krylov=None):
+          progressbar=False, yield_initial=False, opts_krylov=None, opts_expand=None):
     r"""
     Iterator performing TDVP sweeps to solve :math:`\frac{d}{dt} |\psi(t)\rangle = -uH|\psi(t)\rangle`,
 
@@ -128,6 +129,34 @@ def tdvp_(psi, H,
     yield_initial: bool
         Whether to yield the initial state before performing evolution. The default is ``False``.
 
+    opts_expand: dict | None
+        Bond expansion for ``method='1site'``; it is ignored for ``'krylov'`` and raises for ``'2site'`` and ``'12site'``.
+        Requires ``opts_svd``, which sets ``D_total`` and the tolerance of truncation, see below.
+        The default is ``None``, i.e., no expansion. Unspecified options take the default values:
+
+            * ``variant`` the expansion method; ``'cbe'`` (the default) for controlled bond expansion (CBE)
+              based on M. Li, A. Gleis, and J. von Delft, *Time-dependent variational principle with controlled
+              bond expansion for matrix product states*, Phys. Rev. Lett. 133, 026401 (2024).
+              It can also be a user-supplied expander, see ``yastn/tn/mps/_expansion.py`` for the interface.
+            * ``eta`` relative growth of the bond dimension: at most
+              :math:`k = \min(\max(k_{min}, \lceil \eta D \rceil), D_{total} + k_{min} - D)` vectors are added
+              to a bond of dimension :math:`D`; the default is 0.1.
+            * ``k_min`` minimal number of added vectors; a bond at ``D_total`` still gets ``k_min`` candidates,
+              and the truncation after the site update selects the best ``D_total`` states. The default is 2.
+            * ``tol`` vectors with singular values below ``tol`` times the norm of the two-site effective Hamiltonian
+              acting on the (normalized) two-site state are not added; the default is 1e-8.
+            * ``opts`` variant-specific options. For ``'cbe'``: ``project_right`` (the default is ``True``)
+              whether to project also on the null space of the isometry obtained by factorizing the central site,
+              as in CBE; and ``svd_policy`` (the default is ``'fullrank'``) passed to :meth:`yastn.linalg.svd`.
+
+        Before each site update in the sweep, the expansion appends vectors to the virtual space of the bond in front of the site,
+        chosen from the part of :math:`H|\psi\rangle` outside the 1-site tangent space and inside the 2-site one.
+        After the update, the bond is truncated with SVD according to ``opts_svd``.
+        Truncation breaks exact conservation of the norm and energy of 1-site TDVP at the level of the discarded weight,
+        which is reported in ``info``. The expansion is supported for MPS (not MPO).
+        Like ``'2site'``, it cannot capture the projection error outside the 2-site tangent space,
+        see :meth:`yastn.tn.mps.projection_error`; ``'krylov'`` can be used in the initial stage of the evolution in such cases.
+
     opts_krylov: dict
         Options for ``method='krylov'``. Unspecified options take the default values:
 
@@ -140,8 +169,8 @@ def tdvp_(psi, H,
             * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
             * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
               and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
-            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors;
-              the default is 4.
+            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors,
+              i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
 
     Returns
     -------
@@ -154,8 +183,12 @@ def tdvp_(psi, H,
             * ``dt`` time-step used.
             * ``steps`` number of time-steps in the last time-interval.
             * ``method`` method used in the last time-step.
-            * ``info`` ``None`` if no ``'krylov'`` steps were done in the last time-interval;
-              otherwise, a list with a dict for each ``'krylov'`` step, with keys:
+            * ``info`` ``None`` if no ``'krylov'`` steps or steps with ``opts_expand`` were done in the last time-interval;
+              otherwise, a list with a dict for each such step.
+              For steps with ``opts_expand``, it has keys ``t`` and ``expand``, the latter a dict with
+              ``added``, a dict with the number of vectors added to each bond during the step, and
+              ``discarded``, the accumulated discarded weight of truncations in the step.
+              For ``'krylov'`` steps, it has keys:
               ``t`` time at the beginning of the step;
               ``substeps`` number of substeps, and lists over substeps:
               ``ds`` substep length, ``ncv`` size of the Krylov space, ``err`` error estimate,
@@ -174,6 +207,7 @@ def tdvp_(psi, H,
     if order not in ('2nd', '4th'):
         raise YastnError("TDVP: order should be in ('2nd', '4th')")
     opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
+    expander, opts_expand = parse_opts_expand(opts_expand, opts_svd, psi)
 
     time_independent = not callable(H)
     if time_independent:
@@ -183,9 +217,16 @@ def tdvp_(psi, H,
         Ht = H
         et = lambda e: None
 
+    step_info = {}  # filled by '1site' steps with opts_expand
+
     def get_routine(name):  # name is a str
         if name in ('2site', '12site', 'krylov') and opts_svd is None:
             raise YastnError(f"TDVP: provide opts_svd for {name} method.")
+        if name in ('2site', '12site') and expander is not None:
+            raise YastnError(f"TDVP: opts_expand is supported for method='1site' (and ignored for 'krylov'), not {name}.")
+        if name == '1site' and expander is not None:
+            return lambda t, dt0, env: _tdvp_sweep_1site_expand_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize,
+                                                                subtract_E, precompute, expander, opts_expand, step_info)
         if name == '1site':
             return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv, normalize, subtract_E, precompute)
         if name == '2site':
@@ -219,15 +260,19 @@ def tdvp_(psi, H,
                     warnings.warn("TDVP: Krylov error did not converge within opts_krylov['ncv_max'] vectors; "
                                   "the time step was split into substeps.", RuntimeWarning, stacklevel=2)
                     warned = True
-            elif order == '2nd':
-                env = routine(t + ds/2, ds, env)
-            else:  # order == '4th':
-                s2 = 0.41449077179437573714
-                env = routine(t + 0.5 * s2 * ds, ds * s2, env)
-                env = routine(t + 1.5 * s2 * ds, ds * s2, env)
-                env = routine(t + 0.5 * ds, ds * (1 - 4 * s2), env)
-                env = routine(t + (1 - 1.5 * s2) * ds, ds * s2, env)
-                env = routine(t + (1 - 0.5 * s2) * ds, ds * s2, env)
+            else:
+                step_info.clear()
+                if order == '2nd':
+                    env = routine(t + ds/2, ds, env)
+                else:  # order == '4th':
+                    s2 = 0.41449077179437573714
+                    env = routine(t + 0.5 * s2 * ds, ds * s2, env)
+                    env = routine(t + 1.5 * s2 * ds, ds * s2, env)
+                    env = routine(t + 0.5 * ds, ds * (1 - 4 * s2), env)
+                    env = routine(t + (1 - 1.5 * s2) * ds, ds * s2, env)
+                    env = routine(t + (1 - 0.5 * s2) * ds, ds * s2, env)
+                if step_info:
+                    infos.append({'t': t, 'expand': dict(step_info)})
             t = t + ds
         yield TDVP_out(t0, t, time_independent, ds, steps, current, infos if infos else None)
 
@@ -252,6 +297,52 @@ def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, normaliz
             psi.absorb_central_(to=to)
 
     env.update_env_(psi.first, to='first')
+    return env
+
+
+def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normalize, subtract_E, precompute, expander, opts_expand, info):
+    r"""
+    Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`tdvp` for description.
+
+    For the sweep toward the last site and the central site n, vectors from the expander are appended to the right-canonical
+    tensor at n + 1, the central site is padded with zeros and evolved, and its SVD truncated to ``opts_svd`` gives
+    the left-canonical tensor at n and the central block, which is evolved backward and absorbed into the site n + 1.
+    The sweep toward the first site is a mirror image. ``info`` accumulates the number of added vectors per bond,
+    and the discarded weight of truncations.
+    """
+    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
+    D_total = opts_svd.get('D_total', float('inf'))
+    added = info.setdefault('added', {})
+    disc2 = info.get('discarded', 0.) ** 2
+
+    for to in ('last', 'first'):
+        for n in psi.sweep(to=to):
+            bd = (n, n + 1) if to == 'last' else (n - 1, n)
+            inside = bd[0] >= psi.first and bd[1] <= psi.last
+            if inside:
+                D_bond = psi[n].get_shape(axes=2 if to == 'last' else 0)
+                k = max_new_vectors(D_bond, opts_expand, D_total)
+                if k > 0:
+                    U, S = expander.candidates(env, psi, bd, to, k, opts_expand['opts'])
+                    k = select(S, D_bond, opts_expand, D_total)
+                    if k > 0:
+                        mask = truncation_mask(S, D_total=k)
+                        U = mask.apply_mask(U, axes=0 if to == 'last' else 2)
+                        k = insert_(psi, env, bd, to, U)
+                added[bd] = added.get(bd, 0) + k
+            _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+            if inside:
+                d = truncate_site_(psi, n, to, opts_svd, normalize=normalize)
+                disc2 = disc2 + d ** 2 - disc2 * d ** 2
+            else:
+                psi.orthogonalize_site_(n, to=to, normalize=normalize)
+            env.clear_site_(n)
+            env.update_env_(n, to=to)
+            _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
+            psi.absorb_central_(to=to)
+
+    env.update_env_(psi.first, to='first')
+    info['discarded'] = disc2 ** 0.5
     return env
 
 

@@ -21,7 +21,8 @@ from typing import NamedTuple, Sequence
 from ._env import Env
 from ._measure import measure_overlap
 from ._mps_obc import MpsMpoOBC, MpoPBC, add, multiply
-from ...tensor import tensordot, vdot, YastnError
+from ._expansion import two_site_null_block
+from ...tensor import vdot, YastnError
 
 
 class ProjectionError_out(NamedTuple):
@@ -130,14 +131,12 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
         C = phi[n]
         tmp = env.Heff1(C, n) - E * C
         eps2_sites += float(vdot(tmp, tmp).real)
+        if two_site and n < phi.last:
+            tmp, _ = two_site_null_block(env, phi, (n, n + 1), to='last', project_far=True)
+            eps2_bonds.append(float(vdot(tmp, tmp).real))
         phi.orthogonalize_site_(n, to='last', normalize=True)
         if n < phi.last:
             bd = (n, n + 1)
-            if two_site:
-                AL, BR = phi[n], phi[n + 1]
-                AA = (AL @ phi.A[bd]) @ BR
-                tmp = _two_site_null_block(env, bd, AA, AL, BR)
-                eps2_bonds.append(float(vdot(tmp, tmp).real))
             env.clear_site_(n)
             env.update_env_(n, to='last')
             C = phi.A[bd]
@@ -153,16 +152,3 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
                                variance=variance, eps2_bonds=eps2_bonds if two_site else (),
                                eps2=eps2, eps2_2s=eps2_2s, eps2_rest=eps2_rest)
 
-
-def _two_site_null_block(env, bd, AA, AL, BR):
-    r"""
-    Doubly projected two-site block :math:`(1 - A_L A_L^\dagger)\, H^{\rm eff}_2 AA\, (1 - B_R^\dagger B_R)`.
-
-    ``AL`` is the left-canonical tensor at site ``bd[0]`` and ``BR`` is the right-canonical tensor at site ``bd[1]``.
-    Legs of ``AA`` and of the output are (left virtual, physical bd[0], physical bd[1], right virtual).
-    The projected blocks for different bonds are mutually orthogonal, and they span :math:`P_{2s} - P_{1s}`.
-    """
-    T = env.Heff2(AA, bd)
-    T = T - tensordot(AL, tensordot(AL.conj(), T, axes=((0, 1), (0, 1))), axes=(2, 0))
-    T = T - tensordot(tensordot(T, BR.conj(), axes=((2, 3), (1, 2))), BR, axes=(2, 0))
-    return T

@@ -175,6 +175,13 @@ def test_krylov_step_halving(config_kwargs):
     assert all(err < 1e-8 for err in info['err'])
     assert np.linalg.norm(dense_state(psi, leg) - vT) < 1e-7
 
+    # with strongly truncated Krylov vectors, tol_krylov cannot be reached; the number of substeps is still bounded
+    psi = _neel(ops, N)
+    with pytest.warns(RuntimeWarning, match="split into substeps"):
+        outs = _evolve(psi, H, 0.2, 0.2, method='krylov', opts_svd={'D_total': 2},
+                       opts_krylov={'ncv_max': 4, 'max_halvings': 3})
+    assert outs[-1].info[0]['substeps'] == 2 ** 3
+
 
 def test_krylov_switching(config_kwargs):
     """

@@ -51,8 +51,9 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
 
     ``H`` is an MPO or a list of MPOs. ``opts_krylov`` should be already parsed by :func:`_parse_opts_krylov`.
     The time step is split into substeps only if the Krylov error estimate does not converge within ``ncv_max`` vectors.
-    Then, the substep is halved (at most ``max_halvings`` times) until the estimate, re-evaluated with the same Krylov vectors,
-    is below ``tol_krylov``; the resulting substep is used for the rest of the step, and halved further if needed.
+    Then, the substep is halved until the estimate, re-evaluated with the same Krylov vectors, is below ``tol_krylov``;
+    the resulting substep is used for the rest of the step, and halved further if needed,
+    but never below ``ds / 2 ** max_halvings``, so that a step has at most ``2 ** max_halvings`` substeps.
     If ``info`` is a dict, it is updated with the details of the step.
     Returns ``None``, i.e., no environment to be reused by the next step.
     """
@@ -60,6 +61,7 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
     rec = {'ncv': [], 'err': [], 'ds': [], 'discarded_k': [], 'discarded': [], 'G_offdiag': [], 'E': None, 'variance': None}
 
     remaining, dsub = ds, ds
+    ds_min = ds / 2 ** opts_krylov['max_halvings']  # the substep is at least ds / 2 ** max_halvings
     while remaining > 1e-12 * ds:
         dsub = min(dsub, remaining)  # after a reduction, the substep is kept for the rest of the step
         v0 = psi.shallow_copy()
@@ -74,7 +76,7 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
         if exact:  # Krylov space is invariant under H
             err = 0.
         elif err >= opts_krylov['tol_krylov'] and m == opts_krylov['ncv_max']:
-            for _ in range(opts_krylov['max_halvings']):  # the vectors do not depend on dsub
+            while dsub > ds_min * (1 + 1e-12):  # the vectors do not depend on dsub
                 dsub = dsub / 2
                 a, err = _krylov_coefficients(G, Hm, dsub, u, opts_krylov['thresh_G'])
                 if err < opts_krylov['tol_krylov']:
