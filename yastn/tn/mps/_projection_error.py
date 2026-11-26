@@ -19,10 +19,12 @@ from numbers import Number
 from typing import NamedTuple, Sequence
 
 from ._env import Env
+from ._initialize import product_mpo
 from ._measure import measure_overlap
 from ._mps_obc import MpsMpoOBC, MpoPBC, add, multiply
 from ._expansion import two_site_null_block
-from ...tensor import vdot, YastnError
+from ...initialize import eye
+from ...tensor import tensordot, vdot, YastnError
 
 
 class ProjectionError_out(NamedTuple):
@@ -79,9 +81,11 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
 
     norm_method: str
         How to calculate the variance :math:`\|\phi\|^2`.
-        For ``'exact'`` (the default), :math:`|\phi\rangle` is formed as an MPS without truncation,
-        with bond dimension :math:`(w + 1) D`, where :math:`w` is the MPO bond dimension (summed over the MPOs in ``H``).
-        For ``'compress'``, :math:`|\phi\rangle` is first truncated with ``opts_svd``. This is cheaper for large :math:`D`,
+        For ``'exact'`` (the default), it is calculated as :math:`\langle \psi|(H - E)^\dagger (H - E)|\psi\rangle`,
+        with :math:`H - E` written as a single MPO of bond dimension :math:`w + 1`, where :math:`w` is the MPO bond dimension
+        (summed over the MPOs in ``H``). The cost scales as :math:`w^2 D^3` for MPS bond dimension :math:`D`.
+        For ``'compress'``, :math:`|\phi\rangle` is formed as an MPS of bond dimension :math:`(w + 1) D`
+        and truncated with ``opts_svd``. This is cheaper for large :math:`D`,
         but it underestimates the variance by the discarded weight, so that :math:`\epsilon` is then only a lower-bound estimate.
 
     opts_svd: dict
@@ -120,11 +124,13 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
     env = Env(phi, [Hs if len(Hs) > 1 else Hs[0], phi]).setup_(to='first')
     E = env.measure(bd=(-1, 0))
 
-    chi = add(*[multiply(h, phi) for h in Hs], phi, amplitudes=[1] * len(Hs) + [-E])
-    if norm_method == 'compress':
+    if norm_method == 'exact':
+        variance = _variance_exact(phi, Hs, E)
+    else:  # norm_method == 'compress'
+        chi = add(*[multiply(h, phi) for h in Hs], phi, amplitudes=[1] * len(Hs) + [-E])
         chi.canonize_(to='first', normalize=False)
         chi.truncate_(to='last', opts_svd=opts_svd, normalize=False)
-    variance = float(measure_overlap(chi, chi).real)
+        variance = float(measure_overlap(chi, chi).real)
 
     eps2_sites, eps2_bonds0, eps2_bonds = 0., 0., []
     for n in phi.sweep(to='last'):
@@ -152,3 +158,23 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
                                variance=variance, eps2_bonds=eps2_bonds if two_site else (),
                                eps2=eps2, eps2_2s=eps2_2s, eps2_rest=eps2_rest)
 
+
+def _variance_exact(phi, Hs, E):
+    r"""
+    :math:`\|(H - E)|\phi\rangle\|^2` as :math:`\langle \phi|K^\dagger K|\phi\rangle` with the MPO :math:`K = \sum_i H_i - E`,
+    contracting the two MPO layers between the MPS layers. Subtracting :math:`E` inside :math:`K` avoids the cancellation
+    in :math:`\langle H^\dagger H\rangle - |E|^2`.
+    """
+    Id = product_mpo([eye(phi.config, legs=[phi[n].get_legs(axes=1)], isdiag=False) for n in phi.sweep()])
+    K = add(*Hs, Id, amplitudes=[1] * len(Hs) + [-E])
+    nf = phi.first
+    ket = tensordot(phi[nf], K[nf], axes=(1, 3))  # (left, right, K left, K out, K right)
+    F = tensordot(ket.conj(), ket, axes=((0, 2, 3), (0, 2, 3)))  # (bra right, K* right, ket right, K right)
+    for n in phi.sweep(to='last', df=1):
+        tmp = tensordot(F, phi[n], axes=(2, 0))  # (bra, K*, K, physical, right)
+        tmp = tensordot(tmp, K[n], axes=((2, 3), (0, 3)))  # (bra, K*, right, K out, K right)
+        tmp = tensordot(tmp, K[n].conj(), axes=((1, 3), (0, 1)))  # (bra, right, K right, K* right, K* in)
+        tmp = tensordot(tmp, phi[n].conj(), axes=((0, 4), (0, 1)))  # (right, K right, K* right, bra right)
+        F = tmp.transpose(axes=(3, 2, 0, 1))
+    val = F.trace(axes=((0, 1), (2, 3))).to_number() * abs(K.factor * phi.factor) ** 2
+    return float(val.real)

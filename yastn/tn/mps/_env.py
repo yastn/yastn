@@ -21,7 +21,7 @@ from numbers import Number
 
 from ._mps_obc import MpsMpoOBC, MpoPBC
 from ...initialize import eye
-from ...tensor import tensordot, ncon, vdot, qr, svd, Tensor, YastnError
+from ...tensor import tensordot, ncon, vdot, Tensor, YastnError
 
 
 def Env(bra, target, **kwargs):
@@ -226,7 +226,7 @@ class EnvParent(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def charges_missing(self, n):
         """
-        Auxiliary function for enlarge_bond.
+        Auxiliary function for the choice between 1-site and 2-site updates in '12site' TDVP.
         It checks if some charges are missing on the physical leg of the state
         as compared to the physical leg of the operator.
 
@@ -234,36 +234,6 @@ class EnvParent(metaclass=abc.ABCMeta):
         1-site update from including this charge into the physical leg of psi.
         2-site update is better in such cases.
         """
-
-    def enlarge_bond(self, bd, opts_svd):
-        """
-        Auxiliary function for site12 tdvp update.
-        It decides if 1- or 2-site update should be used around a given bond.
-        """
-        if bd[0] < 0 or bd[1] >= self.N:
-            return False  # do not enlarge bond outside of the chain
-
-        if self.charges_missing(bd[0]) or self.charges_missing(bd[1]):
-            return True  # true if some charges are missing on physical legs of psi
-
-        indsL = (0, 1) if self.bra.nr_phys == 1 else (0, 1, 3)
-        indsR = (1, 2) if self.bra.nr_phys == 1 else (1, 2, 3)
-        AL = self.bra[bd[0]].fuse_legs(axes=(indsL, 2))
-        AR = self.bra[bd[1]].fuse_legs(axes=(0, indsR))
-        shapeL = AL.get_shape()
-        shapeR = AR.get_shape()
-        if shapeL[0] == shapeL[1] or shapeR[0] == shapeR[1] or \
-           ('D_total' in opts_svd and shapeL[1] >= opts_svd['D_total']):
-            return False  # maximal bond dimension
-
-        if 'tol' in opts_svd:
-            _, R0 = qr(AL, axes=(0, 1), sQ=1)
-            _, R1 = qr(AR, axes=(1, 0), Raxis=1, sQ=-1)
-            S = svd(R0 @ R1, compute_uv=False)
-            if any(S[t][-1] > opts_svd['tol'] * 1.1 for t in S.get_blocks_charge()):
-                return True  # Schmidt values below expected tolerance
-
-        return False  # no hint for using 2-site update
 
     def shallow_copy(self):
         r"""

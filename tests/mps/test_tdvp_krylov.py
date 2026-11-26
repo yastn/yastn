@@ -35,11 +35,6 @@ def _neel(ops, N):
     return mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
 
 
-def _evolve(psi, H, T, dt, **kwargs):
-    """ Run tdvp_ to time T and return the list of outputs. """
-    return list(mps.tdvp_(psi, H, times=(0, T), dt=dt, **kwargs))
-
-
 def test_compression_scaled_target(config_kwargs):
     """ Summed targets with scaled MPS, as used to build Krylov vectors, are compressed correctly. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
@@ -72,8 +67,8 @@ def test_krylov_convergence(config_kwargs):
     errs = []
     for ncv in (3, 5, 7):
         psi = psi0.copy()
-        outs = _evolve(psi, H, T, 0.1, method='krylov', opts_svd=opts_exact,
-                       opts_krylov={'ncv_max': ncv, 'tol_krylov': 1e-15, 'max_halvings': 0})
+        outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
+                              opts_krylov={'ncv_max': ncv, 'tol_krylov': 1e-15, 'max_halvings': 0}))
         errs.append(np.linalg.norm(dense_state(psi, leg) - vT))
         assert len(outs[-1].info) == outs[-1].steps == 2
         assert all(info['ncv'] == [ncv] and info['substeps'] == 1 for info in outs[-1].info)
@@ -83,7 +78,8 @@ def test_krylov_convergence(config_kwargs):
     errs = []
     for D in (2, 4, 8):
         psi = psi0.copy()
-        _evolve(psi, H, T, 0.1, method='krylov', opts_svd={'D_total': D, 'tol': 1e-14}, opts_krylov={'opts_svd_k': opts_exact})
+        list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd={'D_total': D, 'tol': 1e-14},
+                       opts_krylov={'opts_svd_k': opts_exact}))
         errs.append(np.linalg.norm(dense_state(psi, leg) - vT))
     assert errs[0] > errs[1] > errs[2] and errs[-1] < 1e-10
 
@@ -91,7 +87,9 @@ def test_krylov_convergence(config_kwargs):
     ds, v1 = 0.1, exact_evolution(Hd, v0, 0.1)
     for tol_krylov in (1e-6, 1e-8, 1e-10):
         psi = psi0.copy()
-        info = _evolve(psi, H, ds, ds, method='krylov', opts_svd=opts_exact, opts_krylov={'tol_krylov': tol_krylov})[-1].info[0]
+        outs = list(mps.tdvp_(psi, H, times=(0, ds), dt=ds, method='krylov', opts_svd=opts_exact,
+                              opts_krylov={'tol_krylov': tol_krylov}))
+        info = outs[-1].info[0]
         err = np.linalg.norm(dense_state(psi, leg) - v1)
         assert info['err'][0] < tol_krylov and 0.1 < info['err'][0] / err < 10
     assert abs(info['E'] - np.vdot(v0, Hd @ v0).real) < tol
@@ -99,11 +97,12 @@ def test_krylov_convergence(config_kwargs):
 
     # H given as a sum of MPOs, and the non-hermitian variant, give the same result
     psi = psi0.copy()
-    _evolve(psi, H, T, 0.1, method='krylov', opts_svd=opts_exact)
+    list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact))
     H_sum = [mps.generate_mpo(I, terms[:len(terms) // 2]), mps.generate_mpo(I, terms[len(terms) // 2:])]
     for HH, hermitian in ((H_sum, True), (H, False)):
         phi = psi0.copy()
-        _evolve(phi, HH, T, 0.1, method='krylov', opts_svd=opts_exact, opts_krylov={'hermitian': hermitian})
+        list(mps.tdvp_(phi, HH, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
+                       opts_krylov={'hermitian': hermitian}))
         assert (phi - psi).norm() < 1e-9
 
 
@@ -149,8 +148,8 @@ def test_krylov_loose_vector_compression(config_kwargs):
     vT = exact_evolution(Hd, dense_state(psi0, leg), T)
     for D in (2, 3):
         psi = psi0.copy()
-        infos = _evolve(psi, H, T, 0.1, method='krylov', opts_svd=opts_exact,
-                        opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0})[-1].info
+        infos = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
+                               opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0}))[-1].info
         G_offdiag = max(info['G_offdiag'][0] for info in infos)
         disc_k = max(max(info['discarded_k'][0]) for info in infos)
         err = np.linalg.norm(dense_state(psi, leg) - vT)
@@ -168,8 +167,8 @@ def test_krylov_step_halving(config_kwargs):
     Hd, leg = dense_H(H)
     vT = exact_evolution(Hd, dense_state(psi, leg), T)
     with pytest.warns(RuntimeWarning, match="split into substeps"):
-        outs = _evolve(psi, H, T, T, method='krylov', opts_svd=opts_exact,
-                       opts_krylov={'ncv_max': 5, 'tol_krylov': 1e-8, 'max_halvings': 5})
+        outs = list(mps.tdvp_(psi, H, times=(0, T), dt=T, method='krylov', opts_svd=opts_exact,
+                              opts_krylov={'ncv_max': 5, 'tol_krylov': 1e-8, 'max_halvings': 5}))
     info = outs[-1].info[0]
     assert 1 < info['substeps'] <= 2 ** 5 and abs(sum(info['ds']) - T) < 1e-12
     assert all(err < 1e-8 for err in info['err'])
@@ -178,8 +177,8 @@ def test_krylov_step_halving(config_kwargs):
     # with strongly truncated Krylov vectors, tol_krylov cannot be reached; the number of substeps is still bounded
     psi = _neel(ops, N)
     with pytest.warns(RuntimeWarning, match="split into substeps"):
-        outs = _evolve(psi, H, 0.2, 0.2, method='krylov', opts_svd={'D_total': 2},
-                       opts_krylov={'ncv_max': 4, 'max_halvings': 3})
+        outs = list(mps.tdvp_(psi, H, times=(0, 0.2), dt=0.2, method='krylov', opts_svd={'D_total': 2},
+                              opts_krylov={'ncv_max': 4, 'max_halvings': 3}))
     assert outs[-1].info[0]['substeps'] == 2 ** 3
 
 
@@ -218,7 +217,7 @@ def test_krylov_time_dependent_and_imaginary_time(config_kwargs):
     (Hd0, leg), (Hd1, _) = dense_H(H0), dense_H(H1)
     v = dense_state(psi, leg)
     T, dt = 0.3, 0.1
-    out = _evolve(psi, Ht, T, dt, method='krylov', opts_svd=opts_exact)[-1]
+    out = list(mps.tdvp_(psi, Ht, times=(0, T), dt=dt, method='krylov', opts_svd=opts_exact))[-1]
     assert out.time_independent is False
     for k in range(out.steps):
         v = scipy.linalg.expm(-1j * dt * (Hd0 + np.cos(2 * (k + 0.5) * dt) * Hd1)) @ v
@@ -248,9 +247,40 @@ def test_krylov_eigenstate(config_kwargs):
     psi = mps.product_mps(ops.vec_z(val=1), N=6)
     E = mps.measure_mpo(psi, H, psi)
     phi = psi.copy()
-    out = _evolve(phi, H, 0.3, 0.1, method='krylov', opts_svd=opts_exact, normalize=False)[-1]
+    out = list(mps.tdvp_(phi, H, times=(0, 0.3), dt=0.1, method='krylov', opts_svd=opts_exact, normalize=False))[-1]
     assert all(info['ncv'] == [1] and info['err'] == [0.] for info in out.info)
     assert abs(mps.vdot(psi, phi) - np.exp(-0.3j * E)) < tol
+
+
+def test_krylov_default_tol(config_kwargs):
+    """
+    The default tol_krylov follows the truncation tolerance: fewer Krylov vectors,
+    with the error of the evolution still below the truncation tolerance.
+    """
+    from yastn.tn.mps._krylov_mps import _parse_opts_krylov
+    assert _parse_opts_krylov(None, {'tol': 1e-6})['tol_krylov'] == pytest.approx(1e-7)
+    assert _parse_opts_krylov({'opts_svd_k': {'tol': 1e-4}}, {'tol': 1e-6})['tol_krylov'] == pytest.approx(1e-5)
+    assert _parse_opts_krylov({'opts_svd_k': {'D_total': 4}}, {'tol': 1e-6})['tol_krylov'] == pytest.approx(1e-7)
+    assert _parse_opts_krylov(None, {'D_total': 8})['tol_krylov'] == 1e-10  # no tol
+    assert _parse_opts_krylov(None, {'tol': 1e-14})['tol_krylov'] == 1e-10  # not below the previous default
+    assert _parse_opts_krylov({'tol_krylov': 1e-12}, {'tol': 1e-6})['tol_krylov'] == 1e-12  # explicit value is kept
+    #
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 8, 0.5
+    _, _, H = heisenberg_long_range(ops, N, alpha=1.0, rmin=1)
+    Hd, leg = dense_H(H)
+    opts_svd = {'D_total': 64, 'tol': 1e-4}
+    psi = _neel(ops, N)
+    list(mps.tdvp_(psi, H, times=(0, 1.0), dt=0.1, method='2site', opts_svd=opts_svd))
+    vT = exact_evolution(Hd, dense_state(psi, leg), T)
+    ncv = {}
+    for name, opts_krylov in (('strict', {'tol_krylov': 1e-10}), ('default', None)):
+        phi = psi.copy()
+        outs = list(mps.tdvp_(phi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_svd, opts_krylov=opts_krylov))
+        ncv[name] = sum(info['ncv'][0] for info in outs[-1].info)
+        assert all(info['substeps'] == 1 for info in outs[-1].info)
+        assert np.linalg.norm(dense_state(phi, leg) - vT) < opts_svd['tol']
+    assert ncv['default'] < ncv['strict']
 
 
 def test_krylov_raise(config_kwargs):

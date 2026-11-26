@@ -26,7 +26,7 @@ from ._measure import measure_overlap, measure_mpo
 from ._mps_obc import add
 from ...tensor import YastnError
 
-KRYLOV_DEFAULTS = {'ncv_max': 8, 'tol_krylov': 1e-10, 'thresh_G': 1e-12, 'opts_svd_k': None,
+KRYLOV_DEFAULTS = {'ncv_max': 8, 'tol_krylov': None, 'thresh_G': 1e-12, 'opts_svd_k': None,
                    'max_sweeps_k': 2, 'hermitian': True, 'max_halvings': 4}
 
 
@@ -40,9 +40,30 @@ def _parse_opts_krylov(opts_krylov, opts_svd):
         opts.update(opts_krylov)
     if opts['opts_svd_k'] is None:
         opts['opts_svd_k'] = opts_svd
+    if opts['tol_krylov'] is None:
+        opts['tol_krylov'] = default_tol_krylov(opts_svd, opts['opts_svd_k'])
     if opts['ncv_max'] < 2:
         raise YastnError("TDVP: opts_krylov['ncv_max'] should be at least 2.")
     return opts
+
+
+TOL_KRYLOV_FACTOR = 0.1
+TOL_KRYLOV_MIN = 1e-10
+
+
+def default_tol_krylov(opts_svd, opts_svd_k):
+    r"""
+    Default target error of a Krylov step: ``TOL_KRYLOV_FACTOR`` times the largest truncation tolerance ``tol``
+    in ``opts_svd`` and ``opts_svd_k``, but not below ``TOL_KRYLOV_MIN``; ``TOL_KRYLOV_MIN`` if neither gives ``tol``.
+
+    The truncation of the evolved state makes an error of the order of ``tol`` in each step,
+    so a smaller Krylov error does not improve the result.
+    The compression of the Krylov vectors with ``tol`` also limits the resolution of the Krylov error estimate:
+    it stops decreasing with more vectors at roughly :math:`10^{-3}` to :math:`10^{-1}` times ``tol``,
+    and a target below that cannot be reached, leading to ``ncv_max`` vectors and splitting the step into substeps.
+    """
+    tols = [opts['tol'] for opts in (opts_svd, opts_svd_k) if opts is not None and opts.get('tol') is not None]
+    return max(TOL_KRYLOV_FACTOR * max(tols), TOL_KRYLOV_MIN) if tols else TOL_KRYLOV_MIN
 
 
 def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=None):

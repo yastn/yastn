@@ -22,9 +22,9 @@ from tqdm import tqdm
 
 from ._measure import Env
 from ._krylov_mps import _krylov_step_, _parse_opts_krylov
-from ._expansion import parse_opts_expand, max_new_vectors, select, insert_, truncate_site_
+from ._expansion import parse_opts_expand, max_new_vectors, select, insert_, truncate_site_, two_site_null_block
 from ...krylov import expmv
-from ...tensor import YastnError, vdot, truncation_mask
+from ...tensor import YastnError, vdot, truncation_mask, qr, svd
 
 
 class TDVP_out(NamedTuple):
@@ -71,6 +71,9 @@ def tdvp_(psi, H,
 
     method: str | yastn.Method
         Algorithm to use among ``'1site'``, ``'2site'``, ``'12site'``, and ``'krylov'``.
+        ``'12site'`` uses the 2-site update only for bonds that are expected to grow: bonds below ``opts_svd['D_total']``
+        for which the 2-site update would add Schmidt values above ``opts_svd['tol']``, estimated from the part of
+        :math:`H|\psi\rangle` in the two-site tangent space at the bond, see :meth:`yastn.tn.mps.projection_error`.
         The method is read before each time step. Auxiliary class :class:`yastn.Method` allows changing it
         in between the snapshots given by ``times``, i.e., when the iterator yields, e.g.::
 
@@ -161,9 +164,13 @@ def tdvp_(psi, H,
         Options for ``method='krylov'``. Unspecified options take the default values:
 
             * ``ncv_max`` maximal size of the Krylov space in a time step; the default is 8.
-            * ``tol_krylov`` target error of a time step; the default is 1e-10.
+            * ``tol_krylov`` target error of a time step.
               With :math:`\delta_m` the change of the solution after adding the :math:`m`-th Krylov vector,
               the error is estimated as :math:`\delta_m^2 / \delta_{m-1}`, assuming its geometric decrease with :math:`m`.
+              The default is 0.1 times the larger of ``tol`` in ``opts_svd`` and in ``opts_svd_k``, but not below 1e-10,
+              and 1e-10 if neither gives ``tol``. A smaller target does not pay off: truncation of the evolved state
+              makes an error of the order of ``tol`` in each step, and the estimate, limited by the compression of the Krylov vectors,
+              stops decreasing at roughly :math:`10^{-3}` to :math:`10^{-1}` times ``tol``.
             * ``thresh_G`` relative cutoff on eigenvalues of the Gram matrix of Krylov vectors; the default is 1e-12.
             * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
             * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
@@ -365,11 +372,88 @@ def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd
     return env
 
 
+GROWTH_SAFETY = 0.1  # 2-site update in '12site' if new Schmidt values are expected above GROWTH_SAFETY * tol
+
+
+def _enlarge_bond_precheck(env, bd, opts_svd, check_rank=True):
+    """
+    Checks for the choice between 1-site and 2-site updates in '12site' that do not depend on the Schmidt values.
+    Returns ``True`` (use 2-site update) if some charges are missing on physical legs of psi,
+    ``False`` (use 1-site update) for a bond outside of the chain or with maximal bond dimension,
+    and ``None`` if undecided.
+    With ``check_rank=False``, the bond dimension is only compared with ``opts_svd['D_total']``.
+    The full-rank check compares dimensions of existing blocks, and can miss charge sectors absent on the bond.
+    """
+    if bd[0] < 0 or bd[1] >= env.N:
+        return False  # do not enlarge bond outside of the chain
+
+    if env.charges_missing(bd[0]) or env.charges_missing(bd[1]):
+        return True  # true if some charges are missing on physical legs of psi
+
+    indsL = (0, 1) if env.bra.nr_phys == 1 else (0, 1, 3)
+    indsR = (1, 2) if env.bra.nr_phys == 1 else (1, 2, 3)
+    shapeL = env.bra[bd[0]].fuse_legs(axes=(indsL, 2)).get_shape()
+    shapeR = env.bra[bd[1]].fuse_legs(axes=(0, indsR)).get_shape()
+    if 'D_total' in opts_svd and shapeL[1] >= opts_svd['D_total']:
+        return False  # maximal bond dimension
+    if check_rank and (shapeL[0] == shapeL[1] or shapeR[0] == shapeR[1]):
+        return False  # full rank (based on existing blocks)
+    return None
+
+
+def _enlarge_bond_schmidt(env, bd, opts_svd):
+    """
+    Choice between 1-site and 2-site updates in '12site' around the bond ``bd`` based on its Schmidt values;
+    used for MPO (purification). The 2-site update is used if the smallest Schmidt value in some block is above ``opts_svd['tol']``.
+    """
+    decided = _enlarge_bond_precheck(env, bd, opts_svd)
+    if decided is not None:
+        return decided
+
+    indsL = (0, 1) if env.bra.nr_phys == 1 else (0, 1, 3)
+    indsR = (1, 2) if env.bra.nr_phys == 1 else (1, 2, 3)
+    AL = env.bra[bd[0]].fuse_legs(axes=(indsL, 2))
+    AR = env.bra[bd[1]].fuse_legs(axes=(0, indsR))
+    if 'tol' in opts_svd:
+        _, R0 = qr(AL, axes=(0, 1), sQ=1)
+        _, R1 = qr(AR, axes=(1, 0), Raxis=1, sQ=-1)
+        S = svd(R0 @ R1, compute_uv=False)
+        if any(S[t][-1] > opts_svd['tol'] * 1.1 for t in S.get_blocks_charge()):
+            return True  # Schmidt values below expected tolerance
+
+    return False  # no hint for using 2-site update
+
+
+def _enlarge_bond(env, bd, to, opts_svd, du):
+    r"""
+    Decide if '12site' sweep should use 2-site update around the bond ``bd``; the central site is in front of it in the direction ``to``.
+
+    After the checks of :func:`_enlarge_bond_precheck` (missing charges, ``D_total`` reached),
+    the decision for an MPS is based on the part of :math:`H|\psi\rangle` in the two-site tangent space at the bond
+    and outside of the 1-site one, i.e., the doubly projected block :math:`T_b` of :func:`two_site_null_block`.
+    A 2-site half-step of size :math:`|du|/2` adds Schmidt states with weights of order :math:`|du| \|T_b\| / 2`,
+    relative to the norm of the state; the 2-site update is used if they are expected to survive truncation,
+    i.e., above ``GROWTH_SAFETY * opts_svd['tol']`` (with ``tol=1e-14`` if not given).
+    For MPO (purification), the decision is based on the Schmidt values, see :func:`_enlarge_bond_schmidt`.
+    """
+    psi = env.bra
+    if psi.nr_phys != 1:
+        return _enlarge_bond_schmidt(env, bd, opts_svd)
+    decided = _enlarge_bond_precheck(env, bd, opts_svd, check_rank=False)  # at full rank, T_b = 0
+    if decided is not None:
+        return decided
+    nC = psi[bd[0] if to == 'last' else bd[1]].norm()
+    if nC == 0:
+        return False
+    T, _ = two_site_null_block(env, psi, bd, to, project_far=True)
+    return 0.5 * abs(du) * T.norm() / nC > GROWTH_SAFETY * opts_svd.get('tol', 1e-14)
+
+
 def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None, normalize=True, subtract_E=False, precompute=False):
     r"""
     Perform sweep with mixed TDVP update, see :meth:`tdvp` for description.
 
-    This mixes 1-site and 2-site updates based on smallest Schmidt value and maximal bond dimension
+    This mixes 1-site and 2-site updates; the 2-site update is used for a bond that can grow, see :func:`_enlarge_bond`.
     """
 
     env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
@@ -378,7 +462,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
         update_two = False
         for n in psi.sweep(to=to):
             if not update_two:
-                if env.enlarge_bond((n - 1 + dn, n + dn), opts_svd):
+                if _enlarge_bond(env, (n - 1 + dn, n + dn), to, opts_svd, u * dt):
                     update_two = True
                 else:
                     _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
@@ -392,7 +476,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
                 psi.absorb_central_(to=to)
                 env.clear_site_(n - dn, n - dn + 1)
                 env.update_env_(n + 1 - 2 * dn, to=to)
-                if env.enlarge_bond((n - 1 + dn, n + dn), opts_svd):
+                if _enlarge_bond(env, (n - 1 + dn, n + dn), to, opts_svd, u * dt):
                     _update_A(env, n, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                 else:
                     psi.orthogonalize_site_(n, to=to, normalize=normalize)

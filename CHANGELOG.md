@@ -1,3 +1,14 @@
+26-11-2026
+- `yastn.tn.mps.tdvp_` with `method='krylov'`: the default `opts_krylov['tol_krylov']` is 0.1 times the truncation
+  tolerance `opts_svd['tol']` (or `opts_krylov['opts_svd_k']['tol']`, if larger), but not below the previous default 1e-10.
+
+25-11-2026
+- `yastn.tn.mps.tdvp_` with `method='12site'` decides between 1-site and 2-site updates from the part of `H|psi>` in the
+  two-site tangent space at a bond (for MPS), instead of the Schmidt values; bonds now grow also without `opts_svd['tol']`,
+  or with a large `tol`, as in `method='2site'`.
+- `yastn.expmv` no longer limits the size of the Krylov space by the number of elements of the input vector,
+  which did not converge when the linear map adds blocks absent in that vector.
+
 22-11-2026
 - `yastn.tn.mps.tdvp_` has a new argument `opts_expand` for bond expansion in `method='1site'`;
   the first variant is controlled bond expansion (CBE).

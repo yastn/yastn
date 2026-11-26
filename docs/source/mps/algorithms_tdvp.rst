@@ -13,7 +13,8 @@ See examples at :ref:`examples/mps/algorithms_tdvp:sudden quench in a free-fermi
 The TDVP splits the exponentiation into local operation acting on 1 or 2 sites depending on :code:`method='1site'` or :code:`'2site'` similar to
 :ref:`DMRG<mps/algorithms_dmrg:Density matrix renormalization group (DMRG)>`, following Suzuki-Trotter decomposition of given :code:`order`.
 The :code:`'2site'`, although more expensive, is one of the ways to dynamically expand the MPS virtual dimensions, controlled by :code:`opts_svd`.
-We also provide :code:`method='12site'` that performs 2-site operations only for bonds that have the potential to be expanded, based on their bond dimension and Schmidt spectrum.
+We also provide :code:`method='12site'` that performs 2-site operations only for bonds that are expected to grow, i.e., that are below the maximal bond dimension
+and for which the part of :math:`\hat H |\psi\rangle` in the two-site tangent space at the bond (see below) would add Schmidt values above the truncation tolerance.
 
 Alternatively, :code:`method='1site'` with :code:`opts_expand` expands the bond dimensions with controlled bond expansion (CBE)
 before each site update, at a cost close to the 1-site update.

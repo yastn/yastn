@@ -230,6 +230,7 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
             #
             assert np.allclose(Cref, Cphi, rtol=tol)
 
+
 @pytest.mark.parametrize('sym', ['Z2'])
 def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
     """
@@ -396,8 +397,8 @@ def test_tdvp_KZ_quench(config_kwargs, sym):
 def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
     """
     In method='12site', the 2-site update is used when some charges are missing on physical legs
-    of the state, or when the smallest Schmidt value on a bond is above opts_svd['tol'];
-    otherwise, the 1-site update is used.
+    of the state, or when the 2-site update is expected to add Schmidt values above opts_svd['tol']
+    (i.e., any non-zero ones if tol is not given); otherwise, the 1-site update is used.
     """
     N, T = 6, 0.2
     opts = {'times': (0, T), 'dt': 0.05, 'method': '12site', 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
@@ -438,14 +439,118 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
         vref = v @ (np.exp(-1j * T * w) * (v.conj().T @ vpsi))
         assert np.linalg.norm(phi.to_matrix().to_numpy(legs=legs) - vref) < 1e-4
     #
-    # all Schmidt values below tol, or no tol given: no hint for 2-site update, so 12site reproduces 1site
+    # new Schmidt values would be below tol: no 2-site update, so 12site reproduces 1site
     phi1 = psi2.copy()
     list(mps.tdvp_(phi1, H2, **{**opts, 'method': '1site'}))
-    for opts_svd in ({'tol': 1.0, 'D_total': 8}, {'D_total': 8}):
-        phi = psi2.copy()
-        list(mps.tdvp_(phi, H2, opts_svd=opts_svd, **opts))
-        assert phi.get_bond_dimensions() == psi2.get_bond_dimensions()
-        assert (phi - phi1).norm() < tol
+    phi = psi2.copy()
+    list(mps.tdvp_(phi, H2, opts_svd={'tol': 1.0, 'D_total': 8}, **opts))
+    assert phi.get_bond_dimensions() == psi2.get_bond_dimensions()
+    assert (phi - phi1).norm() < tol
+    #
+    # no tol given: bonds grow up to D_total, as in 2site
+    phi, phi2 = psi2.copy(), psi2.copy()
+    list(mps.tdvp_(phi, H2, opts_svd={'D_total': 8}, **opts))
+    list(mps.tdvp_(phi2, H2, opts_svd={'D_total': 8}, **{**opts, 'method': '2site'}))
+    assert max(phi.get_bond_dimensions()) == 8
+    assert (phi - phi2).norm() < 1e-6
+
+
+def test_tdvp_12site_growth(config_kwargs):
+    """
+    In method='12site', bonds grow as in '2site', also without opts_svd['tol'] or with a large tol.
+    """
+    opts = {'dt': 0.05, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    #
+    # global quench from the Neel state
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 8, 0.5
+    I = mps.product_mpo(ops.I(), N)
+    terms = [mps.Hterm(1, [i, i + 1], [op1, op2]) for i in range(N - 1)
+             for op1, op2 in [(ops.sz(), ops.sz()), (0.5 * ops.sp(), ops.sm()), (0.5 * ops.sm(), ops.sp())]]
+    H = mps.generate_mpo(I, terms)
+    psi0 = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
+    Hm = H.to_matrix()
+    legs = {0: Hm.get_legs(axes=0)}
+    w, v = np.linalg.eigh(Hm.to_numpy(legs={0: legs[0], 1: legs[0].conj()}))
+    v0 = psi0.to_matrix().to_numpy(legs=legs)
+    vT = v @ (np.exp(-1j * T * w) * (v.conj().T @ v0))
+    for opts_svd in ({'D_total': 16}, {'D_total': 16, 'tol': 1e-4}):
+        errs, bonds = {}, {}
+        for method in ('2site', '12site'):
+            psi = psi0.copy()
+            list(mps.tdvp_(psi, H, times=(0, T), method=method, opts_svd=opts_svd, **opts))
+            vpsi = psi.to_matrix().to_numpy(legs=legs)
+            errs[method] = 1 - abs(np.vdot(vT, vpsi)) ** 2 / np.vdot(vpsi, vpsi).real
+            bonds[method] = psi.get_bond_dimensions()
+        assert bonds['12site'] == bonds['2site'] and max(bonds['12site']) > 2
+        assert errs['12site'] < 2 * errs['2site'] + 1e-10
+
+
+def test_tdvp_12site_transport(config_kwargs, tol=1e-4):
+    """
+    Transport through a single-level impurity between two reservoirs in the mixed energy-spatial basis,
+    following M. M. Rams and M. Zwolak, Phys. Rev. Lett. 124, 137701 (2020).
+    The modes of both reservoirs are ordered by energy and interleaved, with the impurity in the middle.
+    In this basis, the entanglement is localized around the bias window,
+    and method='12site' keeps the bond dimension small away from it.
+
+    The initial product state has a bias, and the impurity is decoupled. Most of H|psi>
+    (hopping between the impurity and distant modes) lies outside the two-site tangent space of a product state,
+    so a single global 'krylov' step is done before switching to '12site'.
+    """
+    NL, mu, w0 = 8, 1.0, 1.0  # modes in each reservoir, bias, and hopping in the reservoir chains
+    wS, v = w0, w0 / np.sqrt(2)  # impurity energy and its coupling to the reservoir chains, giving transmission 1/2 at zero energy
+    #
+    # modes of open chains of NL sites; the impurity couples to their end sites
+    k = np.arange(1, NL + 1)
+    eps = 2 * w0 * np.cos(np.pi * k / (NL + 1))
+    vk = v * np.sqrt(2 / (NL + 1)) * np.sin(np.pi * k / (NL + 1))
+    modes = sorted([(e, 'L', g) for e, g in zip(eps, vk)] + [(e, 'R', g) for e, g in zip(eps, vk)])
+    sites = [m for m in modes if m[0] < 0] + [(wS, 'S', 0.)] + [m for m in modes if m[0] >= 0]
+    N, nS = len(sites), NL
+    #
+    # after the quench: impurity coupled, no bias
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N)
+    terms = [mps.Hterm(e, [i], [ops.n()]) for i, (e, _, _) in enumerate(sites)]
+    for i, (_, r, g) in enumerate(sites):
+        if r != 'S':
+            terms.append(mps.Hterm(g, [nS, i], [ops.cp(), ops.c()]))
+            terms.append(mps.Hterm(g, [i, nS], [ops.cp(), ops.c()]))
+    H = mps.generate_mpo(I, terms)
+    #
+    # before the quench: reservoirs filled up to +mu/2 (L) and -mu/2 (R), empty impurity
+    occ = [int((r == 'L' and e < mu / 2) or (r == 'R' and e < -mu / 2)) for e, r, _ in sites]
+    psi0 = mps.product_mps([ops.vec_n(val=o) for o in occ])
+    #
+    # exact occupations from the single-particle correlation matrix <c_i^dag c_j>(t) = (U^* C0 U^T)_ij, U = exp(-iht)
+    h = np.diag([e for e, _, _ in sites])
+    for i, (_, r, g) in enumerate(sites):
+        if r != 'S':
+            h[i, nS] = h[nS, i] = g
+    w, V = np.linalg.eigh(h)
+    T = 1.5
+    U = V @ np.diag(np.exp(-1j * w * T)) @ V.conj().T
+    n_exact = np.diag(U.conj() @ np.diag(occ) @ U.T).real
+    #
+    opts_svd = {'D_total': 12, 'tol': 1e-6}
+    opts_expmv = {'hermitian': True, 'tol': 1e-12}
+    psi1 = psi0.copy()
+    list(mps.tdvp_(psi1, H, times=(0, 0.1), dt=0.1, method='krylov', opts_svd=opts_svd, opts_expmv=opts_expmv,
+                   opts_krylov={'ncv_max': 20}))
+    assert mps.projection_error(psi1, H).eps_rest < 1e-4  # after the krylov step, 2-site updates can capture the evolution
+    #
+    psis = {}
+    for method in ('2site', '12site'):
+        psis[method] = psi1.copy()
+        list(mps.tdvp_(psis[method], H, times=(0.1, T), dt=0.2, method=method, opts_svd=opts_svd, opts_expmv=opts_expmv))
+        n_mps = np.array([mps.measure_1site(psis[method], ops.n(), psis[method], sites=[i])[i] for i in range(N)]).real
+        assert np.max(np.abs(n_mps - n_exact)) < tol
+    #
+    bds = psis['12site'].get_bond_dimensions()
+    assert bds == psis['2site'].get_bond_dimensions()
+    assert max(bds) == opts_svd['D_total']  # saturated around the bias window ...
+    assert max(bds[:4] + bds[-4:]) <= 4  # ... but not for modes far from it
 
 
 def test_tdvp_raise(config_kwargs):
