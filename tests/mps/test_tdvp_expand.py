@@ -230,19 +230,25 @@ def test_expander_interface_and_raise(config_kwargs):
         expander.hook = hook
         with pytest.raises(NotImplementedError):
             next(mps.tdvp_(psi, H, opts_expand={'variant': expander}, **opts))
-    with pytest.raises(yastn.YastnError, match="supported for method='1site'"):
+    with pytest.raises(yastn.YastnError, match="not supported for method='2site'"):
         next(mps.tdvp_(psi, H, method='2site', opts_svd={'D_total': 8}, opts_expand={}))
     with pytest.raises(yastn.YastnError, match="provide opts_svd with opts_expand"):
         next(mps.tdvp_(psi, H, method='1site', opts_expand={}))
+    rho = mps.product_mpo(ops.I(), N)
     with pytest.raises(yastn.YastnError, match="supported for MPS only"):
-        rho = mps.product_mpo(ops.I(), N)
         next(mps.tdvp_(rho, H, opts_expand={}, **opts))
+    #
+    # opts_expand is ignored in steps of other methods, also after switching with yastn.Method
     method = yastn.Method('1site')
     gen = mps.tdvp_(psi, H, times=(0, 0.1, 0.2), method=method, opts_svd={'D_total': 8}, opts_expand={})
-    next(gen)
+    assert next(gen).info is not None  # '1site' with expansion
     method.update_('12site')
-    with pytest.raises(yastn.YastnError, match="supported for method='1site'"):
-        next(gen)
+    out = next(gen)
+    assert out.method == '12site' and out.info is None
+    out = next(mps.tdvp_(rho, H, method='krylov', opts_svd={'D_total': 64}, opts_expand={}))  # no truncation
+    assert out.method == 'krylov'
+    out = next(mps.tdvp_(rho, H, method=yastn.Method('1site'), opts_svd={'D_total': 8}, opts_expand={}))
+    assert out.method == '1site' and out.info is None  # no expansion for MPO
 
 
 if __name__ == '__main__':

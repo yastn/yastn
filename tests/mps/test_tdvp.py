@@ -453,7 +453,8 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
 
 def test_tdvp_12site_growth(config_kwargs):
     """
-    In method='12site', bonds grow as in '2site', also without opts_svd['tol'] or with a large tol.
+    In method='12site', bonds grow as in '2site', also without opts_svd['tol'] or with a large tol;
+    without tol, round-off in a stationary part of the state does not make bonds grow.
     """
     opts = {'dt': 0.05, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
     #
@@ -473,6 +474,17 @@ def test_tdvp_12site_growth(config_kwargs):
             bonds[method] = psi.get_bond_dimensions()
         assert bonds['12site'] == bonds['2site'] and max(bonds['12site']) > 2
         assert errs['12site'] < 2 * errs['2site'] + 1e-10
+    #
+    # local quench without tol: a single flipped spin in the ferromagnetic state has Schmidt rank 2 on every bond.
+    # Far from the excitation, the state is stationary, and the projected two-site block is round-off;
+    # it does not trigger 2-site updates, which would add vectors of round-off without tol.
+    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+    N = 16
+    _, _, H = heisenberg_nn(ops, N)
+    up, dn = ops.vec_z(val=1), ops.vec_z(val=-1)
+    psi = mps.product_mps([up] * (N // 2) + [dn] + [up] * (N // 2 - 1))
+    list(mps.tdvp_(psi, H, times=(0, T), method='12site', opts_svd={'D_total': 8}, **opts))
+    assert max(psi.get_bond_dimensions()) == 2
 
 
 def test_tdvp_12site_transport(config_kwargs, tol=1e-4):

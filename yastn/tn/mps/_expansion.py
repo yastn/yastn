@@ -26,11 +26,12 @@ An expander is any object with an attribute ``hook`` and a method
   are reserved.
 * The implemented variant ``'cbe'`` is controlled bond expansion of Li, Gleis, and von Delft,
   Phys. Rev. Lett. 133, 026401 (2024), see :class:`CBEExpander`.
-* ``candidates`` returns at most ``k`` orthonormal vectors ``U`` in the null space of the isometry
+* ``candidates`` returns orthonormal vectors ``U`` in the null space of the isometry
   in front of the central site at bond ``bd``, in the direction of the sweep ``to``,
   with legs of that isometry where the virtual leg at ``bd`` enumerates the vectors.
-  ``S`` is a diagonal tensor of their weights, relative to a scale of the local problem;
-  vectors with weights below ``opts_expand['tol']`` are not added.
+  ``S`` is a diagonal tensor of their weights, relative to a scale of the local problem.
+  The sweep adds at most ``k`` vectors with the largest weights, above ``opts_expand['tol']``;
+  an expander can use ``k`` to limit its work.
   The expander must not modify ``psi`` or ``env``.
 
 For ``to='last'``, the central site is ``bd[0]`` and the isometry is the right-canonical tensor at ``bd[1]``;
@@ -40,8 +41,8 @@ from __future__ import annotations
 from math import ceil
 import numpy as np
 
-from ...initialize import block, zeros
-from ...tensor import tensordot, svd, truncation_mask, bitwise_not, legs_union, YastnError
+from ...initialize import block
+from ...tensor import tensordot, svd, truncation_mask, bitwise_not, YastnError
 
 HOOKS_IMPLEMENTED = ('pre_site',)
 HOOKS_RESERVED = ('post_site', 'pre_step')
@@ -117,7 +118,7 @@ class CBEExpander:
             U, S, _ = svd(T, axes=((0, 1), (2, 3)), sU=psi[nl].s[2], policy=policy, **kw)
             U = U.unfuse_legs(axes=0)
         S = S / nT if nT > 0 else S
-        mask = truncation_mask(S, D_total=k, D_block=_null_space_dims(Q, T, to))
+        mask = truncation_mask(S, D_block=_null_space_dims(Q, T, to))  # the sweep limits the number of vectors to k
         U, S = mask.apply_mask(U, S, axes=(0 if to == 'last' else 2, 0))
         return U, S
 
@@ -125,14 +126,12 @@ class CBEExpander:
 EXPANDERS = {'cbe': CBEExpander()}
 
 
-def parse_opts_expand(opts_expand, opts_svd, psi):
+def parse_opts_expand(opts_expand, opts_svd):
     """ Validate opts_expand at the entry of tdvp_ and fill in the defaults; returns (expander, opts). """
     if opts_expand is None:
         return None, None
     if opts_svd is None:
         raise YastnError("TDVP: provide opts_svd with opts_expand.")
-    if psi.nr_phys != 1:
-        raise YastnError("TDVP: opts_expand is supported for MPS only.")
     unknown = set(opts_expand) - set(EXPAND_DEFAULTS)
     if unknown:
         raise YastnError(f"TDVP: unknown keys in opts_expand: {sorted(unknown)}.")
@@ -160,21 +159,18 @@ def max_new_vectors(D_bond, opts_expand, D_total):
     return int(max(min(k, D_total + k_min - D_bond), 0))
 
 
-def select(S, D_bond, opts_expand, D_total):
-    """ Number of candidate vectors to add: the bound from :func:`max_new_vectors`, limited to weights S above opts_expand['tol']. """
-    k = max_new_vectors(D_bond, opts_expand, D_total)
-    vals = S.to_numpy().ravel() if S.size > 0 else []
-    return min(k, sum(1 for x in vals if x > opts_expand['tol']))
-
-
 def insert_(psi, env, bd, to, U):
     r"""
     Append vectors ``U`` to the isometry in front of the central site at bond ``bd``,
-    pad the central site with zeros, and recompute the environment block containing the expanded isometry.
+    and recompute the environment block containing the expanded isometry.
+    The central site gets no blocks for the new states; they are created by its evolution.
     New charge sectors on the bond are allowed.
 
     The vectors are first projected on the null space of the isometry and orthonormalized;
     vectors (or their combinations) with a negligible component in the null space are dropped.
+    This is needed also for vectors that are orthonormal in exact arithmetic: for singular vectors of small weight
+    (relative to the norm of the two-site block), round-off leaves a relative overlap with the isometry of the order of
+    machine precision divided by the weight.
     Returns the number of added vectors.
     """
     nl, nr = bd
@@ -191,33 +187,13 @@ def insert_(psi, env, bd, to, U):
         psi[nr] = Qn
         env.clear_site_(nr)  # also clears environments cached from the old psi[nr] (precompute)
         env.update_env_(nr, to='first')
-        _pad_zeros_(env, psi, nl)
     else:  # columns of the left isometry at nl; central site at nr
         Qn = block({(0,): Q, (1,): U}, common_legs=(0, 1)).drop_leg_history(axes=2)
         psi[nr] = tensordot(tensordot(Qn.conj(), Q, axes=((0, 1), (0, 1))), psi[nr], axes=(1, 0))
         psi[nl] = Qn
         env.clear_site_(nl)
         env.update_env_(nl, to='last')
-        _pad_zeros_(env, psi, nr)
     return k
-
-
-def _pad_zeros_(env, psi, n, max_iter=4):
-    """
-    Add explicit zero blocks to the central site n, for all blocks allowed by its legs extended by the legs of Heff1 acting on it.
-    Krylov exponentiation of the site assumes that the action of Heff1 does not leave the block structure of the site.
-    Legs are extended iteratively, as the physical leg may miss charges (e.g., for a product state).
-    """
-    A = psi[n]
-    for _ in range(max_iter):
-        HA = env.Heff1(A, n)
-        legs = [legs_union(A.get_legs(axes=i), HA.get_legs(axes=i)) for i in range(3)]
-        Z = zeros(config=A.config, legs=legs, n=A.n)
-        size = A.size
-        A = A + Z
-        if A.size == size:
-            break
-    psi[n] = A
 
 
 def truncate_site_(psi, n, to, opts_svd, normalize=True):

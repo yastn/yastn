@@ -22,7 +22,7 @@ from tqdm import tqdm
 
 from ._measure import Env
 from ._krylov_mps import _krylov_step_, _parse_opts_krylov
-from ._expansion import parse_opts_expand, max_new_vectors, select, insert_, truncate_site_, two_site_null_block
+from ._expansion import parse_opts_expand, max_new_vectors, insert_, truncate_site_, two_site_null_block
 from ...krylov import expmv
 from ...tensor import YastnError, vdot, truncation_mask, qr, svd
 
@@ -73,7 +73,8 @@ def tdvp_(psi, H,
         Algorithm to use among ``'1site'``, ``'2site'``, ``'12site'``, and ``'krylov'``.
         ``'12site'`` uses the 2-site update only for bonds that are expected to grow: bonds below ``opts_svd['D_total']``
         for which the 2-site update would add Schmidt values above ``opts_svd['tol']``, estimated from the part of
-        :math:`H|\psi\rangle` in the two-site tangent space at the bond, see :meth:`yastn.tn.mps.projection_error`.
+        :math:`H|\psi\rangle` in the two-site tangent space at the bond, see :meth:`yastn.tn.mps.projection_error`;
+        a part below :math:`10^{-12}` relative to the action of the 2-site effective Hamiltonian is treated as round-off.
         The method is read before each time step. Auxiliary class :class:`yastn.Method` allows changing it
         in between the snapshots given by ``times``, i.e., when the iterator yields, e.g.::
 
@@ -133,7 +134,9 @@ def tdvp_(psi, H,
         Whether to yield the initial state before performing evolution. The default is ``False``.
 
     opts_expand: dict | None
-        Bond expansion for ``method='1site'``; it is ignored for ``'krylov'`` and raises for ``'2site'`` and ``'12site'``.
+        Bond expansion in ``'1site'`` steps for MPS; it is ignored in steps of other methods, which is useful when switching
+        methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'`` and ``'12site'``,
+        and for ``'1site'`` with MPO ``psi`` (purification), where it would never be used.
         Requires ``opts_svd``, which sets ``D_total`` and the tolerance of truncation, see below.
         The default is ``None``, i.e., no expansion. Unspecified options take the default values:
 
@@ -214,7 +217,13 @@ def tdvp_(psi, H,
     if order not in ('2nd', '4th'):
         raise YastnError("TDVP: order should be in ('2nd', '4th')")
     opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
-    expander, opts_expand = parse_opts_expand(opts_expand, opts_svd, psi)
+    expander, opts_expand = parse_opts_expand(opts_expand, opts_svd)
+    if expander is not None and isinstance(method, str):  # fixed method that would never use opts_expand
+        if method in ('2site', '12site'):
+            raise YastnError(f"TDVP: opts_expand is used in '1site' steps only; it is not supported for method='{method}'.")
+        if method == '1site' and psi.nr_phys != 1:
+            raise YastnError("TDVP: opts_expand is supported for MPS only.")
+    expand = expander is not None and psi.nr_phys == 1  # used in '1site' steps
 
     time_independent = not callable(H)
     if time_independent:
@@ -229,9 +238,7 @@ def tdvp_(psi, H,
     def get_routine(name):  # name is a str
         if name in ('2site', '12site', 'krylov') and opts_svd is None:
             raise YastnError(f"TDVP: provide opts_svd for {name} method.")
-        if name in ('2site', '12site') and expander is not None:
-            raise YastnError(f"TDVP: opts_expand is supported for method='1site' (and ignored for 'krylov'), not {name}.")
-        if name == '1site' and expander is not None:
+        if name == '1site' and expand:
             return lambda t, dt0, env: _tdvp_sweep_1site_expand_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize,
                                                                 subtract_E, precompute, expander, opts_expand, step_info)
         if name == '1site':
@@ -315,7 +322,7 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
     Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`tdvp` for description.
 
     For the sweep toward the last site and the central site n, vectors from the expander are appended to the right-canonical
-    tensor at n + 1, the central site is padded with zeros and evolved, and its SVD truncated to ``opts_svd`` gives
+    tensor at n + 1, the central site is evolved (acquiring blocks for the new states), and its SVD truncated to ``opts_svd`` gives
     the left-canonical tensor at n and the central block, which is evolved backward and absorbed into the site n + 1.
     The sweep toward the first site is a mirror image. ``info`` accumulates the number of added vectors per bond,
     and the discarded weight of truncations.
@@ -334,11 +341,13 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
                 k = max_new_vectors(D_bond, opts_expand, D_total)
                 if k > 0:
                     U, S = expander.candidates(env, psi, bd, to, k, opts_expand['opts'])
-                    k = select(S, D_bond, opts_expand, D_total)
-                    if k > 0:
-                        mask = truncation_mask(S, D_total=k)
+                    Smax = S.norm(p='inf') if S.size > 0 else 0.
+                    if Smax > opts_expand['tol']:  # at most k vectors with weights above tol
+                        mask = truncation_mask(S, tol=opts_expand['tol'] / Smax, D_total=k)
                         U = mask.apply_mask(U, axes=0 if to == 'last' else 2)
                         k = insert_(psi, env, bd, to, U)
+                    else:
+                        k = 0
                 added[bd] = added.get(bd, 0) + k
             _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
             if inside:
@@ -376,6 +385,12 @@ def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd
 
 
 GROWTH_SAFETY = 0.1  # 2-site update in '12site' if new Schmidt values are expected above GROWTH_SAFETY * tol
+GROWTH_ROUNDOFF = 1e-12  # ... and if the projected two-site block is above round-off, relative to the unprojected one
+
+
+def _bond_axes(psi):
+    """ Legs of the tensors on the left and right of a bond, other than the bond itself (including the ancilla of MPO). """
+    return ((0, 1), (1, 2)) if psi.nr_phys == 1 else ((0, 1, 3), (1, 2, 3))
 
 
 def _enlarge_bond_precheck(env, bd, opts_svd):
@@ -395,8 +410,7 @@ def _enlarge_bond_precheck(env, bd, opts_svd):
     AL, AR = env.bra[bd[0]], env.bra[bd[1]]
     if 'D_total' in opts_svd and AL.get_shape(axes=2) >= opts_svd['D_total']:
         return False  # maximal bond dimension
-    indsL = (0, 1) if env.bra.nr_phys == 1 else (0, 1, 3)
-    indsR = (1, 2) if env.bra.nr_phys == 1 else (1, 2, 3)
+    indsL, indsR = _bond_axes(env.bra)
     if AL.is_full_rank(axes=(indsL, 2), side='left') or AR.is_full_rank(axes=(0, indsR), side='right'):
         return False  # full rank; no states orthogonal to the bond on one of its sides
     return None
@@ -411,8 +425,7 @@ def _enlarge_bond_schmidt(env, bd, opts_svd):
     if decided is not None:
         return decided
 
-    indsL = (0, 1) if env.bra.nr_phys == 1 else (0, 1, 3)
-    indsR = (1, 2) if env.bra.nr_phys == 1 else (1, 2, 3)
+    indsL, indsR = _bond_axes(env.bra)
     AL = env.bra[bd[0]].fuse_legs(axes=(indsL, 2))
     AR = env.bra[bd[1]].fuse_legs(axes=(0, indsR))
     if 'tol' in opts_svd:
@@ -435,6 +448,8 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     A 2-site half-step of size :math:`|du|/2` adds Schmidt states with weights of order :math:`|du| \|T_b\| / 2`,
     relative to the norm of the state; the 2-site update is used if they are expected to survive truncation,
     i.e., above ``GROWTH_SAFETY * opts_svd['tol']`` (with ``tol=1e-14`` if not given).
+    :math:`T_b` is also required to be above ``GROWTH_ROUNDOFF`` times the norm of the unprojected block :math:`H^{\rm eff}_2 AA`;
+    below that, it is round-off, e.g., in a stationary part of the state, and the decision would be random without ``tol``.
     For MPO (purification), the decision is based on the Schmidt values, see :func:`_enlarge_bond_schmidt`.
     """
     psi = env.bra
@@ -446,8 +461,11 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     nC = psi[bd[0] if to == 'last' else bd[1]].norm()
     if nC == 0:
         return False
-    T, _ = two_site_null_block(env, psi, bd, to, project_far=True)
-    return 0.5 * abs(du) * T.norm() / nC > GROWTH_SAFETY * opts_svd.get('tol', 1e-14)
+    T, nH = two_site_null_block(env, psi, bd, to, project_far=True)
+    nT = T.norm()
+    if nT <= GROWTH_ROUNDOFF * nH:
+        return False  # round-off
+    return 0.5 * abs(du) * nT / nC > GROWTH_SAFETY * opts_svd.get('tol', 1e-14)
 
 
 def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None, normalize=True, subtract_E=False, precompute=False):
