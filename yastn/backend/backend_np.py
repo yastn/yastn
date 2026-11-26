@@ -592,7 +592,9 @@ def eigh_lowrank(data, meta, sizes, thresh=None, **kwargs):
     return Sdata, Udata
 
 
-def qr(data, meta, sizes):
+def qr(data, meta=None, sizes=None):
+    if meta is None:  # a single dense matrix; reduced QR
+        return scipy.linalg.qr(data, mode='economic')
     Qdata = np.empty((sizes[0],), dtype=data.dtype)
     Rdata = np.empty((sizes[1],), dtype=data.dtype)
     for slo, Do, slQ, DQ, slR, DR in meta:

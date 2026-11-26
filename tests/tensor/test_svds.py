@@ -273,5 +273,14 @@ def test_svds_Z2xU1_rank4(config_kwargs, dtype):
     l2 = S2.get_legs(axes=0)
     assert l1 == l2
 
+
+def test_svds_raise(config_kwargs):
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 3))
+    a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
+    with pytest.raises(yastn.YastnError, match="v0 is not supported"):
+        yastn.svds(a, D_total=2, v0=a)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

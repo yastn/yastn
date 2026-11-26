@@ -574,16 +574,17 @@ def eigvals(data, meta, sizeS, **kwargs):
     return Sdata
 
 
-def qr(data, meta, sizes):
-    Qdata = torch.zeros((sizes[0],), dtype=data.dtype, device=data.device)
-    Rdata = torch.zeros((sizes[1],), dtype=data.dtype, device=data.device)
-    
+def qr(data, meta=None, sizes=None):
     def _loc_qr(block):
         if block.device.type == 'mps':
             Q, R = torch.linalg.qr(block.cpu())
             return Q.to(block.device), R.to(block.device)
         return torch.linalg.qr(block)
-    
+
+    if meta is None:  # a single dense matrix; reduced QR
+        return _loc_qr(data)
+    Qdata = torch.zeros((sizes[0],), dtype=data.dtype, device=data.device)
+    Rdata = torch.zeros((sizes[1],), dtype=data.dtype, device=data.device)
     for slo, Do, slQ, DQ, slR, DR in meta:
         Q, R = _loc_qr(data[slo].view(Do))
         sR = torch.sign(real(R.diag()))

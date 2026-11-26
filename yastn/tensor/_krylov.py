@@ -15,22 +15,28 @@
 # ==============================================================================
 """ Building Krylov space. """
 
-def expand_krylov_space(self, f, tol, ncv, hermitian, V, H=None, **kwargs):
+def expand_krylov_space(self, f, tol, ncv, hermitian, V, H=None, reorthogonalize=False, **kwargs):
     """
     Expand the Krylov base up to ``ncv`` states or until reaching desired tolerance ``tol``.
     Implementation for :class:`yastn.Tensor`.
+
+    With ``hermitian=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with Gram-Schmidt
+    orthogonalization against all vectors in ``V``. If ``reorthogonalize``, Arnoldi iterations do a second
+    Gram-Schmidt pass, keeping ``V`` orthonormal to machine precision; it is ignored with ``hermitian=True``.
     """
     if H is None:
         H = {}
     happy = False
     for j in range(len(V) - 1, ncv):
         w = f(V[-1])
-        if not hermitian:  # Arnoldi
-            amplitudes = [1]
-            for i in range(j + 1):
-                H[(i, j)] = V[i].vdot(w)
-                amplitudes.append(-H[(i, j)])
-            w = w.add(*V, amplitudes=amplitudes, **kwargs)
+        if not hermitian:  # Arnoldi; Gram-Schmidt, and optionally its second pass
+            for npass in range(2 if reorthogonalize else 1):
+                amplitudes = [1]
+                for i in range(j + 1):
+                    hi = V[i].vdot(w)
+                    H[(i, j)] = hi if npass == 0 else H[(i, j)] + hi
+                    amplitudes.append(-hi)
+                w = w.add(*V, amplitudes=amplitudes, **kwargs)
         else:  # Lanczos
             H[(j, j)] = V[j].vdot(w)
             if j == 0:

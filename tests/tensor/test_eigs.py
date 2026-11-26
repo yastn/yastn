@@ -13,19 +13,16 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
-""" yastn.to_dict() from_dict() split_data_and_meta  combine_data_and_meta in combination with scipy LinearOperator and eigs """
+""" Test yastn.eigs(), with and without restarts. """
+import numpy as np
 import pytest
-from scipy.sparse.linalg import eigs
 import yastn
 
-@pytest.mark.xfail(reason='Convergence depends on linear algebra backend', strict=False)
+KEY = {'LM': lambda x: -abs(x), 'SM': abs, 'LR': lambda x: -x.real, 'SR': lambda x: x.real}
+
+
 def test_eigs_arnoldi(config_kwargs):
-    """
-    An example that is drawn for torch is challenging, with degeneracies and near-degeneracies.
-    The current version of yastn.eigs has only very basic eigs implemented at the moment,
-    which is however what is needed in typical dmrg.
-    This test should be updated if more general eigs gets implemented.
-    """
+    """ Dominant eigenvalue of a (non-hermitian) transfer matrix of an MPS tensor, with restarts. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     config_U1.backend.random_seed(seed=0)  # fix seed for testing
 
@@ -36,68 +33,107 @@ def test_eigs_arnoldi(config_kwargs):
 
     tm = yastn.ncon([a, a.conj()], [(-1, 1, -3), (-2, 1, -4)])
     tm = tm.fuse_legs(axes=((2, 3), (0, 1)), mode='hard')
-    tmn = tm.to_numpy()
-
     f = lambda t: yastn.ncon([t, a, a.conj()], [(1, 3, -3), (1, 2, -1), (3, 2, -2)])
-
-    legs = [a.get_legs(0).conj(),
-            a.get_legs(0),
-            yastn.Leg(a.config, s=1, t=(-1, 0, 1, -2, 2), D=(1, 1, 1, 1, 1))]
-
-    mp = {'LM': lambda x: abs(x),
-          'LR': lambda x: x.real,
-          'SR': lambda x: x.real,}
-
+    #
+    # v0 has an extra leg carrying charges; each charge sector is an independent block of the transfer matrix
+    legs = [a.get_legs(0).conj(), a.get_legs(0), yastn.Leg(a.config, s=1, t=(-1, 0, 1, -2, 2), D=(1, 1, 1, 1, 1))]
+    ev = np.linalg.eigvals(tm.to_numpy())
     for which in ('LM', 'LR', 'SR'):
-        w_ref, _ = eigs(tmn, k=1, which=which)  # use scipy.sparse.linalg.eigs
         v0 = yastn.randC(config=a.config, legs=legs)
-        v0 = [v0 / v0.norm()]
-        w_old = 100
-        for ii in range(10):  # no restart in yastn.eigs
-            w, v0 = yastn.eigs(f, v0=v0[0], k=1, which=which, ncv=25, hermitian=False)
-            if abs(w - w_old) < 1e-8:
-                break
-            w_old = w
-        print(which, ii, abs(mp[which](w_ref) - mp[which](w.item())))
-        assert (f(v0[0]) - w[0] * v0[0]).norm() < 1e-4
-        assert abs(mp[which](w_ref) - mp[which](w.item())) < 1e-4
+        vals, vecs, info = yastn.eigs(f, v0=v0, k=1, which=which, ncv=10, maxiter=100, tol=1e-10, return_info=True)
+        assert info['converged'] and info['restarts'] > 0
+        assert type(vals) is type(v0._data)  # eigenvalues as a backend array
+        assert abs(KEY[which](vals[0].item()) - KEY[which](min(ev, key=KEY[which]))) < 1e-8
+        assert (f(vecs[0]) - vals[0].item() * vecs[0]).norm() < 1e-8
 
 
 def test_eigs_lanczos(config_kwargs):
+    """ Hermitian operator: Lanczos without restarts, and thick-restart Lanczos with k = 1 and 3. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     config_U1.backend.random_seed(seed=0)  # fix seed for testing
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 5, 3))
+    A = yastn.rand(config_U1, legs=[leg.conj(), leg, leg, leg.conj()], dtype='complex128')
+    A = (A + A.conj().transpose(axes=(2, 3, 0, 1))) / 2
+    f = lambda x: yastn.tensordot(A, x, axes=((2, 3), (0, 1)))
+    ev = np.linalg.eigvalsh(A.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')[(0, 0)])  # v0 has charge 0
+    #
+    for which in ('SR', 'LR', 'LM'):
+        for k in (1, 3):
+            v0 = yastn.rand(config_U1, legs=[leg.conj(), leg], n=0, dtype='complex128')
+            vals, vecs, info = yastn.eigs(f, v0, k=k, which=which, ncv=12, maxiter=100, tol=1e-12,
+                                          hermitian=True, return_info=True)
+            assert info['converged']
+            ref = sorted(ev, key=KEY[which])[:k]
+            assert np.allclose(sorted(np.real(vals.tolist())), sorted(ref), atol=1e-10)
+            for th, y in zip(vals, vecs):
+                assert (f(y) - th.item() * y).norm() < 1e-10
+            G = np.array([[yastn.vdot(x, y) for y in vecs] for x in vecs])  # orthonormal eigenvectors
+            assert np.allclose(G, np.eye(k), atol=1e-10)
 
-    legs = [yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4)),
-            yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 1)),
-            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(2, 3, 4))]
-    a = yastn.rand(config=config_U1, legs=legs)  # could be an MPS tensor
 
-    tm = yastn.ncon([a, a.conj()], [(-1, 1, -3), (-2, 1, -4)])
-    tm = tm.fuse_legs(axes=((2, 3), (0, 1)), mode='hard')
-    tmn = tm.to_numpy()
-    f = lambda t: yastn.ncon([t, a, a.conj()], [(1, 3, -3), (1, 2, -1), (3, 2, -2)])
+def test_eigs_real_nonhermitian(config_kwargs):
+    """ Real non-hermitian operator with k > 1: the restarted basis stays real (real Schur form). """
+    config = yastn.make_config(sym='Z2', **config_kwargs)
+    config.backend.random_seed(seed=1)
+    leg = yastn.Leg(config, s=1, t=(0, 1), D=(6, 6))
+    A = yastn.rand(config, legs=[leg.conj(), leg, leg, leg.conj()], dtype='float64')
+    f = lambda x: yastn.tensordot(A, x, axes=((2, 3), (0, 1)))
+    ev = np.linalg.eigvals(A.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')[(0, 0)])
+    for which in ('LM', 'LR'):
+        v0 = yastn.rand(config, legs=[leg.conj(), leg], n=0, dtype='float64')
+        vals, vecs, info = yastn.eigs(f, v0, k=2, which=which, ncv=14, maxiter=200, tol=1e-10, return_info=True)
+        assert info['converged'] and info['restarts'] > 0
+        assert type(vals) is type(v0._data)
+        ref = sorted(ev, key=KEY[which])[:2]
+        assert sorted(KEY[which](x) for x in vals.tolist()) == pytest.approx(sorted(KEY[which](x) for x in ref), abs=1e-8)
+        for th, y in zip(vals, vecs):
+            assert (f(y) - th.item() * y).norm() < 1e-8
 
-    legs = [a.get_legs(0).conj(),
-            a.get_legs(0),
-            yastn.Leg(a.config, s=1, t=(-1, 0, 1, -2, 2), D=(1, 1, 1, 1, 1))]
 
-    tmn = tmn + tmn.T
-    f = lambda t: yastn.ncon([t, a, a.conj()], [(1, 3, -3), (1, 2, -1), (3, 2, -2)]) + \
-                  yastn.ncon([t, a.conj(), a], [(1, 3, -3), (-1, 2, 1), (-2, 2, 3)])
+def test_eigs_default_and_small_space(config_kwargs):
+    """ Without maxiter, a single Krylov space is built; a small invariant subspace gives exact eigenpairs. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    config.backend.random_seed(seed=0)
+    leg = yastn.Leg(config, s=1, t=(-1, 0, 1), D=(3, 5, 3))
+    A = yastn.rand(config, legs=[leg.conj(), leg, leg, leg.conj()])
+    A = A + A.conj().transpose(axes=(2, 3, 0, 1))  # real symmetric
+    f = lambda x: yastn.tensordot(A, x, axes=((2, 3), (0, 1)))
+    v0 = yastn.rand(config, legs=[leg.conj(), leg], n=0)
+    for hermitian in (True, False):
+        vals, vecs, info = yastn.eigs(f, v0, k=1, ncv=5, hermitian=hermitian, return_info=True)
+        assert info['restarts'] == 0 and info['krylov_steps'] == 5
+        assert info['residuals'][0] == pytest.approx((f(vecs[0]) - vals[0].item() * vecs[0]).norm(), rel=1e-6, abs=1e-12)
+    #
+    # operator diag(1, 2) on a 2-dimensional space reachable from v0
+    leg2 = yastn.Leg(config, s=1, t=(0,), D=(2,))
+    D = yastn.Tensor(config=config, s=(-1, 1))
+    D.set_block(ts=(0, 0), Ds=(2, 2), val=np.diag([1., 2.]))
+    f2 = lambda x: D @ x
+    v2 = yastn.ones(config, legs=[leg2.conj(), yastn.Leg(config, s=1, t=(0,), D=(1,))])
+    for maxiter in (None, 5):
+        vals, vecs, info = yastn.eigs(f2, v2, k=1, which='SR', ncv=4, maxiter=maxiter, hermitian=True, return_info=True)
+        assert abs(vals[0].item() - 1) < 1e-12 and info['converged'] and info['krylov_steps'] == 2
+        vals, vecs = yastn.eigs(f2, v2, k=3, which='SR', ncv=6, maxiter=maxiter, hermitian=True)
+        assert len(vecs) == 2 and np.allclose(sorted(vals.tolist()), [1, 2])  # only 2 eigenpairs reachable
 
-    for which in ('LM', 'LR', 'SR'):
-        w_ref, _ = eigs(tmn, k=1, which=which)  # use scipy.sparse.linalg.eigs
-        v0 = yastn.randC(config=a.config, legs=legs)
-        v0 = [v0 / v0.norm()]
-        w_old = 100
-        for ii in range(100):  # no restart in yastn.eigs
-            w, v0 = yastn.eigs(f, v0=v0[0], k=1, which=which, ncv=4, hermitian=True)
-            if abs(w - w_old) < 1e-9:
-                break
-            w_old = w
-        print(which,  ii, abs(w_ref - w.item()))
-        assert abs(w_ref - w.item()) < 1e-8
+
+def test_eigs_raise(config_kwargs):
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=(0,), D=(4,))
+    A = yastn.rand(config, legs=[leg.conj(), leg])
+    v0 = yastn.rand(config, legs=[leg.conj(), yastn.Leg(config, s=1, t=(0,), D=(1,))])
+    f = lambda x: A @ x
+    with pytest.raises(yastn.YastnError, match="which should be one of"):
+        yastn.eigs(f, v0, which='XX')
+    with pytest.raises(yastn.YastnError, match="ncv should be larger than k"):
+        yastn.eigs(f, v0, k=3, ncv=3)
+    with pytest.raises(yastn.YastnError, match="ncv should be larger than k"):
+        yastn.eigs(f, v0, k=2, ncv=3, maxiter=10)
+    with pytest.raises(yastn.YastnError, match="maxiter should be"):
+        yastn.eigs(f, v0, maxiter=0)
+    with pytest.raises(yastn.YastnError, match="should be nonzero"):
+        yastn.eigs(f, 0 * v0)
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])

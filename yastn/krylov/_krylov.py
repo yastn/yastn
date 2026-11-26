@@ -15,7 +15,9 @@
 # ==============================================================================
 """ Building Krylov space. """
 from __future__ import annotations
+from dataclasses import replace
 from itertools import islice
+from numbers import Number
 from typing import Sequence, TypeVar
 
 import numpy as np
@@ -104,12 +106,11 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         V, H, happy = v.expand_krylov_space(f, tol, ncv, hermitian, V, H, **kwargs)
         info['krylov_steps'] += len(V) - lenV + happy
 
+        m = _krylov_dim(V, happy)
         if happy:
             tau = t_out - t_now
-            m = len(V)
             h = 0
         else:
-            m = len(V) - 1
             h = H.pop((m, m - 1))
         H[(0, m)] = backend.ones((), dtype=v.yastn_dtype, device=v.device)
         T = backend.square_matrix_from_dict(H, m + 1, device=v.device)
@@ -160,7 +161,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             normF = backend.norm_matrix(F)
             normv = normv * normF
             F = F / normF
-            v = V[0].add(*V[1:], amplitudes=F, **kwargs)
+            v = _combine(V, F, **kwargs)
             t_now += tau
             info['steps'] += 1
             info['error'] += err
@@ -177,22 +178,35 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     return (v, info) if return_info else v
 
 
-def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=False, **kwargs) -> tuple[Sequence[float], Sequence[Vector]]:
+EIGS_WHICH = ('LM', 'SM', 'LR', 'SR')
+
+
+def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=False, return_info=False,
+         **kwargs) -> tuple[Sequence[Number], Sequence[Vector]]:
     r"""
-    Search for dominant eigenvalues of linear operator ``f`` using Arnoldi algorithm.
-    Economic implementation (without restart) for internal use within :meth:`yastn.tn.mps.dmrg_`.
+    Search for dominant eigenvalues of linear operator ``f`` using Krylov methods.
+
+    By default (``maxiter=None``), a single Krylov space of dimension ``ncv`` is built from ``v0``,
+    and the Ritz pairs are returned, without restarts. This is sufficient, e.g., in :meth:`yastn.tn.mps.dmrg_`,
+    where ``v0`` is already a good approximation.
+    With ``maxiter`` larger than 1, the Krylov space is restarted with a thick restart: the wanted Ritz vectors are kept,
+    orthonormalized, together with the next Krylov vector. For hermitian ``f``, this is thick-restart Lanczos
+    (K. Wu and H. Simon, SIAM J. Matrix Anal. Appl. 22, 602 (2000)). For non-hermitian ``f``, it spans the same subspace as
+    the Krylov-Schur method (G. W. Stewart, SIAM J. Matrix Anal. Appl. 23, 601 (2001)), but with Ritz vectors instead of
+    Schur vectors, which is less robust for nearly defective spectra. All operations are done by the backend.
 
     Parameters
     ----------
-        f: function
+        f: Callable[[vector], vector]
             define an action of a 'square matrix' on the 'vector' ``v0``.
             ``f(v0)`` should preserve the signature of ``v0``.
 
-        v0: Tensor
+        v0: vector
             Initial guess, 'vector' to span the Krylov space.
 
         k: int
             Number of desired eigenvalues and eigenvectors. The default is 1.
+            If ``v0`` spans an invariant subspace of ``f`` of dimension smaller than ``k``, all its eigenpairs are returned.
 
         which: str
             One of [``'LM'``, ``'LR'``, ``'SM'``, ``'SR'``] specifying which `k` eigenvectors and eigenvalues to find:
@@ -200,51 +214,152 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
             ``'SM'`` : smallest magnitude,
             ``'LR'`` : largest real part,
             ``'SR'`` : smallest real part.
+            Note that ``'SM'`` typically targets interior eigenvalues, for which Krylov methods (without shift-and-invert) converge slowly.
 
         ncv: int
             Dimension of the employed Krylov space. The default is 10.
-            Must be greated than `k`.
+            Must be greater than ``k``, and greater than ``k + 1`` for ``maxiter > 1``.
 
-        maxiter: int
-            Maximal number of restarts; (not implemented for now)
+        maxiter: int | None
+            Maximal number of Krylov spaces built, i.e., of restarts plus one.
+            The default is ``None``, i.e., a single Krylov space without restarts.
 
         tol: float
-            Stopping criterion for an expansion of the Krylov subspace.
-            The default is ``1e-13``. (not implemented for now)
+            Convergence criterion for restarts: the ``k`` eigenpairs are converged if the residual
+            :math:`\|f(y) - \theta y\| \leq tol \max(|\theta|, 1)`.
+            The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``.
+            The default is ``1e-13``.
 
         hermitian: bool
-            Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
-            Otherwise Arnoldi iterations are used to span the Krylov space.
+            Assume that ``f`` is a Hermitian operator.
+            Without restarts, Lanczos iterations are used; otherwise, Arnoldi iterations (with reorthogonalization).
+
+        return_info: bool
+            If ``True``, returns ``(vals, vecs, info)``, where ``info`` is a dict with fields
+            ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``),
+            ``residuals`` (residual norms of the returned eigenpairs, estimated from the Krylov decomposition),
+            and ``converged`` (whether all residuals satisfy the criterion given by ``tol``).
+
+    Returns
+    -------
+        vals, vecs
+            Eigenvalues (as a backend array) and the list of corresponding eigenvectors.
     """
-    # Maximal number of restarts - NOT IMPLEMENTED FOR NOW.
-    # ONLY A SINGLE ITERATION FOR NOW
-    backend = v0.config.backend
+    if which not in EIGS_WHICH:
+        raise YastnError(f"eigs: which should be one of {EIGS_WHICH}.")
+    if maxiter is not None and maxiter < 1:
+        raise YastnError("eigs: maxiter should be None or a positive integer.")
+    restarted = maxiter is not None and maxiter > 1
+    if ncv < k + 1 or (restarted and ncv < k + 2):
+        raise YastnError("eigs: ncv should be larger than k, and larger than k + 1 with restarts.")
     normv = v0.norm()
     if normv == 0:
         raise YastnError('Initial vector v0 of eigs should be nonzero.')
 
+    backend = v0.config.backend
+    V, H, happy = [v0 / normv], None, False
+    steps, restarts = 0, 0
+    while True:
+        # without restarts, Lanczos for hermitian f; with restarts, Arnoldi iterations with reorthogonalization
+        lenV = len(V)
+        V, H, happy = v0.expand_krylov_space(f, tol, ncv, hermitian and not restarted, V, H,
+                                             reorthogonalize=restarted, **kwargs)
+        steps += len(V) - lenV + happy
+        m = _krylov_dim(V, happy)
+        T = backend.square_matrix_from_dict(H, m, device=v0.device)
+        beta = 0. if happy else H[(m, m - 1)]
+        if hermitian and restarted:
+            T = (T + backend.conj(T).T) / 2
+        val, vr = _ritz(T, which, hermitian, backend)
+        kk = min(k, m)
+        if not (restarted or return_info):
+            break
+        residuals, converged = _residuals(val, vr, beta, kk, tol)
+        if not restarted or converged or happy or restarts + 1 >= maxiter:
+            break
+        V, H = _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs)
+        restarts += 1
 
-    V = [v0 / normv]
-    V, H, happy = v0.expand_krylov_space(f, 1e-13, ncv, hermitian, V, **kwargs)  # tol=1e-13
-    m = len(V) if happy else len(V) - 1
-    V = V[:m]
+    Y = [_combine(V, vr[:, it], **kwargs) for it in range(kk)]
+    if not return_info:
+        return val[:kk], Y
+    info = {'restarts': restarts, 'krylov_steps': steps, 'residuals': residuals, 'converged': converged}
+    return val[:kk], Y, info
 
-    T = backend.square_matrix_from_dict(H, m, device=v0.device)
+
+def _krylov_dim(V, happy):
+    """ Dimension of the Krylov space spanned by V; without a happy breakdown, the last vector is the next residual direction. """
+    return len(V) if happy else len(V) - 1
+
+
+def _combine(V, coeffs, **kwargs):
+    """ Linear combination of the first len(coeffs) vectors in V. """
+    return V[0].add(*V[1:len(coeffs)], amplitudes=coeffs, **kwargs)
+
+
+def _ritz(T, which, hermitian, backend):
+    """ Ritz values and vectors of the projected matrix T, ordered according to ``which``. """
     val, vr = backend.eigh(T) if hermitian else backend.eig(T)
     ind = backend.argsort_which(val, which)
-
-    val, vr = val[ind], vr[:, ind]
-    Y = []
-    for it in range(k):
-        sit = vr[:, it]
-        Y.append(V[0].add(*V[1:], amplitudes=sit, **kwargs))
-    return val[:k], Y
+    return val[ind], vr[:, ind]
 
 
-def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **kwargs) -> tuple[Sequence[float], Sequence[Vector]]:
+def _residuals(val, vr, beta, kk, tol):
+    r"""
+    Residuals :math:`\|f(y) - \theta y\|` of the first kk Ritz pairs, following from the Krylov decomposition
+    with beta the coupling to the next Krylov vector, and whether all of them are below ``tol`` relative to max(|theta|, 1).
+    """
+    m = vr.shape[0]
+    residuals = [float(abs(beta * vr[m - 1, it])) for it in range(kk)]
+    converged = all(r <= tol * max(float(abs(val[it])), 1.) for it, r in enumerate(residuals))
+    return residuals, converged
+
+
+def _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs):
+    """
+    Keep p = k + (m - k) // 2 (at most m - 1) Ritz vectors, orthonormalized, and the next Krylov vector V[m].
+    The Krylov decomposition f(V Q) = V Q (Q^dag T Q) + beta V[m] (e_m^T Q) holds for the invariant subspace Q of T.
+    For hermitian T, Q are its eigenvectors (thick-restart Lanczos). Otherwise, Q is an orthonormal basis of the wanted
+    eigenvectors; for real T, of the real and imaginary parts of one eigenvector of each complex-conjugate pair,
+    so that the basis stays real. Returns the new basis and the projected matrix, as dict of backend scalars.
+    """
+    m = vr.shape[0]
+    p = min(k + (m - k) // 2, m - 1)
+    if hermitian:
+        Q, Tn = vr[:, :p], backend.diag_create(val[:p])
+    else:
+        if backend.is_complex(T):
+            Y = vr[:, :p]
+        else:  # real T: a complex-conjugate pair gives two real vectors; it is kept or dropped together
+            scale = max(float(abs(val[0])), 1.)
+            ind_re, ind_im = [], []
+            for it in range(m):
+                n = len(ind_re) + len(ind_im)
+                if n >= p:
+                    break
+                im = float(backend.imag(val[it]))
+                if abs(im) <= 1e-12 * scale:
+                    ind_re.append(it)
+                elif im > 0:  # one eigenvector per pair
+                    if n + 2 > m - 1:
+                        break
+                    ind_re.append(it)
+                    ind_im.append(it)
+            cols = [backend.real(vr[:, ind_re])] + ([backend.imag(vr[:, ind_im])] if ind_im else [])
+            Y = backend.concatenate(cols, axis=1)
+        Q, _ = backend.qr(Y)
+        Tn = backend.conj(Q).T @ T @ Q
+        p = Q.shape[1]
+    H = {(i, j): Tn[i, j] for i in range(p) for j in range(p)}
+    H.update({(p, j): beta * Q[m - 1, j] for j in range(p)})
+    return [_combine(V, Q[:, i], **kwargs) for i in range(p)] + [V[m]], H
+
+
+def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **kwargs) -> tuple[Vector, Number]:
     r"""
     Search for solution of the linear equation ``f(x) = b``, where ``x`` is estimated vector and ``f(x)`` is matrix-vector operation.
-    Implementation based on pseudoinverse of Krylov expansion [1].
+    Implementation based on pseudoinverse of Krylov expansion [1], i.e., minimizing the residual in the Krylov space
+    spanned by the initial residual ``b - f(v0)``.
 
     Ref.[1] https://www.math.iit.edu/~fass/577_ch4_app.pdf
 
@@ -258,14 +373,14 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **k
             free term for the linear equation.
 
         v0: Tensor
-            Initial guess span the Krylov space.
+            Initial guess.
 
         ncv: int
             Dimension of the employed Krylov space. The default is 10.
 
         tol: float
-            Stopping criterion for an expansion of the Krylov subspace.
-            The default is ``1e-13``. TODO Not implemented yet.
+            The Krylov space is not expanded further if it becomes invariant under ``f`` within ``tol``;
+            the solution is then exact up to ``pinv_tol``. The default is ``1e-13``.
 
         pinv_tol: float
             Cutoff for pseudoinverse. Sets lower bound on inverted Schmidt values.
@@ -275,8 +390,8 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **k
             Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
             Otherwise Arnoldi iterations are used to span the Krylov space.
 
-    Results
-    ----------
+    Returns
+    -------
         vf: Tensor
             Approximation of ``v`` in ``f(v) = b`` problem.
 
@@ -287,29 +402,27 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **k
 
     q0 = b - f(v0)
     normv = q0.norm()
-    if normv == 0:
-        raise YastnError('Initial vector v0 of lin_solver should be nonzero.')
+    if normv == 0:  # v0 is the solution
+        return v0, normv
     Q = [q0 / normv]
     Q, H, happy = q0.expand_krylov_space(f, tol, ncv, hermitian, Q, **kwargs)
-    m = len(Q) if happy else len(Q) - 1
-    H[(m,m-1)] = H[(0,0)] * 0 + tol if happy else H[(m,m-1)]
-    Q = Q[:m]
+    m = _krylov_dim(Q, happy)
+    # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
+    rows = m if happy else m + 1
+    T = backend.square_matrix_from_dict(H, rows, device=v0.device)[:rows, :m]
+    dtype = 'complex128' if backend.is_complex(T) else 'float64'
+    be1 = backend.to_tensor([float(normv)] + [0] * (rows - 1), dtype=dtype, device=v0.device)
 
-    T = backend.square_matrix_from_dict(H, m+1, device = v0.device)
-    T = T[:(m+1),:m]
-
-    be1 = backend.to_tensor([normv]+[0]*(m), device = v0.device)
-
-    Tpinv = backend.pinv(T, rcond = pinv_tol)
+    Tpinv = backend.pinv(T, rcond=pinv_tol)
     y = Tpinv @ be1
 
-    vf = v0.add(*Q, amplitudes = [1,*y], **kwargs)
+    vf = _combine([v0, *Q], [1, *y], **kwargs)
     res = f(vf) - b
     return vf, res.norm()
 
 
 def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, maxiter=None, return_singular_vectors=True, \
-         solver='arpack', rng=None, options=None, **kwargs) -> tuple[Tensor, Tensor, Tensor]:
+         solver='arpack', options=None, **kwargs) -> tuple[Tensor, Tensor, Tensor]:
     r"""
     Search for dominant singular values of tensor A using Arnoldi algorithm.
 
@@ -319,8 +432,8 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
             Specify two groups of legs between which to perform SVD, as well as
             their final order.
 
-        v0: Tensor
-            Initial guess, 'vector' to span the Krylov space.
+        v0: None
+            Initial guess is not supported yet; should be ``None``.
 
         k: int = float('inf')
             Number of singular values and singular vectors to compute. Must satisfy 1 <= k <= kmax,
@@ -399,6 +512,8 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
                 custom truncation-mask function.
                 If provided, it overrides all other truncation-related arguments.
     """
+    if v0 is not None:
+        raise YastnError("svds: initial guess v0 is not supported.")
     sym = A.config.sym
     k = max(kwargs.get('D_total', 1), k)
     return_singular_vectors= kwargs.get('compute_uv', return_singular_vectors)
@@ -417,7 +532,6 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
     rows, cols = Amat.get_legs()
 
     def make_dummy_leg(l):
-        from dataclasses import replace
         if type(l) is Leg:
             return Leg(sym=l.sym, s=l.s, t=l.t, D= (1,)*len(l.t))
         if type(l) is LegMeta:
@@ -553,7 +667,7 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
             if np.sum(mask) > 1: # it's a part of a multiplet
                 if kwargs.get('largest_gap', False):
                     continue
-                YastnError('Last singular triple is part of a multiplet without well-defined charge')
+                raise YastnError('Last singular triple is part of a multiplet without well-defined charge')
         U_sorted[index_to_charge[np.argmax(np.abs(U[:, i]))]].append(i)
 
     # Step X: construct internal leg

@@ -1,4 +1,11 @@
 26-11-2026
+- `yastn.eigs` supports thick restarts (thick-restart Lanczos for hermitian operators) with `maxiter > 1`,
+  converging to `tol` in the relative residual, and a new argument `return_info`; the default `maxiter=None` keeps
+  a single Krylov space as before. Invalid `which` or `ncv <= k` now raise `YastnError`.
+- `yastn.Tensor.expand_krylov_space` has a new argument `reorthogonalize` for Arnoldi iterations.
+- `yastn.lin_solver` works for complex problems with the torch backend, returns an initial guess that is already
+  the solution instead of raising, and solves the projected problem exactly if the Krylov space becomes invariant.
+- `yastn.svds`: the unused argument `rng` is removed, and `v0` other than `None` raises `YastnError` (it was ignored).
 - new `yastn.is_full_rank` (also `yastn.Tensor.is_full_rank`) checking if a tensor, as a matrix between two groups of legs,
   spans the space of the legs on one side, including charge sectors allowed by the legs but without blocks in the tensor.
 - `yastn.tn.mps.tdvp_` with `method='krylov'`: the default `opts_krylov['tol_krylov']` is 0.1 times the truncation

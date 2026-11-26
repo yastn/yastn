@@ -65,5 +65,28 @@ def test_U1(config_kwargs):
     _, res = yastn.lin_solver(f, b, v0, ncv=sum(leg1.D)*sum(leg2.D), tol=numtol, pinv_tol=pinv_tol, hermitian=False)
     assert res < errtol
 
+
+def test_complex_exact_guess_and_small_space(config_kwargs):
+    """ Complex operator; initial guess that is already the solution; Krylov space invariant under f before ncv. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    config.backend.random_seed(seed=0)
+    leg = yastn.Leg(config, s=-1, t=(-1, 0, 1), D=(2, 3, 4))
+    a = yastn.randC(config=config, legs=[leg, leg.conj()])
+    b = yastn.randC(config=config, legs=[leg])
+    f = lambda x: a @ x
+    for hermitian in (False, True):
+        ah = (a + a.conj().transpose(axes=(1, 0))) / 2 if hermitian else a
+        fh = lambda x: ah @ x
+        x, res = yastn.lin_solver(fh, b, 0 * b, ncv=sum(leg.D), tol=numtol, pinv_tol=pinv_tol, hermitian=hermitian)
+        assert res < errtol
+    #
+    x3, res3 = yastn.lin_solver(f, f(b), b, ncv=4)  # exact initial guess
+    assert res3 == 0 and (x3 - b).norm() == 0
+    #
+    # f = 2 * identity: the Krylov space is one-dimensional, and the solution exact
+    x4, res4 = yastn.lin_solver(lambda z: 2 * z, b, 0 * b, ncv=5)
+    assert res4 < errtol and (2 * x4 - b).norm() < errtol
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--device", "cuda"])
