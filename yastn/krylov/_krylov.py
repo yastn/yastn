@@ -355,11 +355,15 @@ def _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs):
     return [_combine(V, Q[:, i], **kwargs) for i in range(p)] + [V[m]], H
 
 
-def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **kwargs) -> tuple[Vector, Number]:
+def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, maxiter=None, return_info=False,
+               **kwargs) -> tuple[Vector, Number]:
     r"""
     Search for solution of the linear equation ``f(x) = b``, where ``x`` is estimated vector and ``f(x)`` is matrix-vector operation.
-    Implementation based on pseudoinverse of Krylov expansion [1], i.e., minimizing the residual in the Krylov space
-    spanned by the initial residual ``b - f(v0)``.
+
+    The residual is minimized in the Krylov space spanned by the residual of the initial guess (GMRES),
+    with the projected least-squares problem solved by pseudoinverse [1].
+    With ``maxiter`` larger than 1, the Krylov space is restarted from the current residual (restarted GMRES)
+    until the residual is below ``tol`` relative to the norm of ``b``.
 
     Ref.[1] https://www.math.iit.edu/~fass/577_ch4_app.pdf
 
@@ -379,16 +383,27 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **k
             Dimension of the employed Krylov space. The default is 10.
 
         tol: float
-            The Krylov space is not expanded further if it becomes invariant under ``f`` within ``tol``;
-            the solution is then exact up to ``pinv_tol``. The default is ``1e-13``.
+            Target residual :math:`\|f(x) - b\| \leq tol \|b\|` for restarts.
+            The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``;
+            the solution in that space is then exact up to ``pinv_tol``. The default is ``1e-13``.
 
         pinv_tol: float
             Cutoff for pseudoinverse. Sets lower bound on inverted Schmidt values.
             The default is ``1e-13``.
 
         hermitian: bool
-            Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
-            Otherwise Arnoldi iterations are used to span the Krylov space.
+            Not used; Arnoldi iterations with reorthogonalization are used also for hermitian ``f``,
+            as the Lanczos recurrence loses orthogonality, which spoils the least-squares solution.
+            Kept for compatibility.
+
+        maxiter: int | None
+            Maximal number of Krylov spaces built, i.e., of restarts plus one.
+            The default is ``None``, i.e., a single Krylov space without restarts.
+
+        return_info: bool
+            If ``True``, returns ``(vf, res, info)``, where ``info`` is a dict with fields
+            ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``),
+            and ``converged`` (whether the residual is below the target given by ``tol``).
 
     Returns
     -------
@@ -398,27 +413,34 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, **k
         res: float
             norm of the residual vector ``r = norm(f(vf) - b)``.
     """
+    if maxiter is not None and maxiter < 1:
+        raise YastnError("lin_solver: maxiter should be None or a positive integer.")
     backend = v0.config.backend
+    maxiter = 1 if maxiter is None else maxiter
+    target = tol * b.norm().item()
 
-    q0 = b - f(v0)
-    normv = q0.norm()
-    if normv == 0:  # v0 is the solution
-        return v0, normv
-    Q = [q0 / normv]
-    Q, H, happy = q0.expand_krylov_space(f, tol, ncv, hermitian, Q, **kwargs)
-    m = _krylov_dim(Q, happy)
-    # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
-    rows = m if happy else m + 1
-    T = backend.square_matrix_from_dict(H, rows, device=v0.device)[:rows, :m]
-    dtype = 'complex128' if backend.is_complex(T) else 'float64'
-    be1 = backend.to_tensor([float(normv)] + [0] * (rows - 1), dtype=dtype, device=v0.device)
-
-    Tpinv = backend.pinv(T, rcond=pinv_tol)
-    y = Tpinv @ be1
-
-    vf = _combine([v0, *Q], [1, *y], **kwargs)
-    res = f(vf) - b
-    return vf, res.norm()
+    x, r = v0, b - f(v0)
+    normr = r.norm()
+    steps, cycles = 1, 0
+    while normr.item() > target and cycles < maxiter:
+        Q = [r / normr]
+        Q, H, happy = r.expand_krylov_space(f, tol, ncv, False, Q, reorthogonalize=True, **kwargs)
+        steps += len(Q) - 1 + happy
+        m = _krylov_dim(Q, happy)
+        # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
+        rows = m if happy else m + 1
+        T = backend.square_matrix_from_dict(H, rows, device=v0.device)[:rows, :m]
+        e1 = backend.to_tensor([1] + [0] * (rows - 1), dtype='complex128' if backend.is_complex(T) else 'float64',
+                               device=v0.device)
+        y = backend.pinv(T, rcond=pinv_tol) @ (normr * e1)  # normr keeps the dependence on b for autograd
+        x = _combine([x, *Q], [1, *y], **kwargs)
+        r = b - f(x)
+        normr = r.norm()
+        steps, cycles = steps + 1, cycles + 1
+    if not return_info:
+        return x, normr
+    info = {'restarts': max(cycles - 1, 0), 'krylov_steps': steps, 'converged': normr.item() <= target}
+    return x, normr, info
 
 
 def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, maxiter=None, return_singular_vectors=True, \

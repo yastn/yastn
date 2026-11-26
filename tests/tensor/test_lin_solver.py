@@ -13,8 +13,11 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
+import numpy as np
 import pytest
 import yastn
+
+torch_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.")
 
 numtol = 1e-16
 errtol = 1e-12
@@ -57,8 +60,8 @@ def test_U1(config_kwargs):
 
     leg1 = yastn.Leg(config, s=-1, t=(-1, 0, 1), D=(2, 3, 4))
     leg2 = yastn.Leg(config, s=1, t=(-1, 0, 1), D=(3, 2, 2))
-    a = yastn.rand(config=config, legs=[leg, leg.conj(), leg.conj(), leg])
-    b = yastn.rand(config=config, legs=[leg, leg.conj()])
+    a = yastn.rand(config=config, legs=[leg1, leg2, leg1.conj(), leg2.conj()])
+    b = yastn.rand(config=config, legs=[leg1, leg2])
     f = lambda x: a.tensordot(x, axes=((2,3), (0,1)))
 
     v0 = b.copy() * 0
@@ -88,5 +91,47 @@ def test_complex_exact_guess_and_small_space(config_kwargs):
     assert res4 < errtol and (2 * x4 - b).norm() < errtol
 
 
+def test_hermitian_and_restarts(config_kwargs):
+    """
+    Hermitian operator with a large Krylov space: accurate (Arnoldi with reorthogonalization is used).
+    Restarts reach the target residual with a small Krylov space.
+    """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    config.backend.random_seed(seed=0)
+    leg = yastn.Leg(config, s=-1, t=(-1, 0, 1), D=(20, 40, 20))
+    a = yastn.randC(config=config, legs=[leg, leg.conj()])
+    b = yastn.randC(config=config, legs=[leg])
+    ah = a + a.conj().transpose(axes=(1, 0))
+    _, res = yastn.lin_solver(lambda x: ah @ x, b, 0 * b, ncv=40, hermitian=True)
+    assert res < 1e-10 * b.norm()
+    #
+    aw = 0.1 * a / 40 ** 0.5  # well conditioned 1 + aw
+    f = lambda x: x + aw @ x
+    _, res0, info0 = yastn.lin_solver(f, b, 0 * b, ncv=6, return_info=True)
+    assert info0['restarts'] == 0 and info0['krylov_steps'] == 8 and not info0['converged']
+    x, res, info = yastn.lin_solver(f, b, 0 * b, ncv=6, maxiter=20, tol=1e-13, return_info=True)
+    assert info['converged'] and info['restarts'] > 0 and res < 1e-13 * b.norm() < res0
+    assert (f(x) - b).norm() < 1e-12 * b.norm()
+    #
+    with pytest.raises(yastn.YastnError, match="maxiter should be"):
+        yastn.lin_solver(f, b, 0 * b, maxiter=0)
+
+
+@torch_test
+def test_lin_solver_autograd(config_kwargs):
+    """ Gradient of the norm of the solution with respect to b. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    config.backend.random_seed(seed=0)
+    a = yastn.rand(config, s=(-1, 1), D=[6, 6])
+    b = yastn.rand(config, s=(-1,), D=[6])
+    b.requires_grad_(True)
+    x, _ = yastn.lin_solver(lambda z: a @ z, b, 0 * b.detach(), ncv=6)
+    x.norm().backward()
+    an, bn = a.to_numpy(), b.detach().to_numpy()
+    xn = np.linalg.solve(an, bn)
+    gref = np.linalg.solve(an.T, xn / np.linalg.norm(xn))  # d|x|/db = A^{-T} x / |x|
+    assert np.linalg.norm(b.grad().to_numpy() - gref) < 1e-10 * np.linalg.norm(gref)
+
+
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--device", "cuda"])
+    pytest.main([__file__, "-vs", "--durations=0"])

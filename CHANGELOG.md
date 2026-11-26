@@ -1,4 +1,7 @@
 26-11-2026
+- `yastn.lin_solver` supports restarts (restarted GMRES) with new arguments `maxiter` and `return_info`, with `tol`
+  the target residual relative to the norm of `b`; Arnoldi iterations with reorthogonalization are used also for
+  `hermitian=True` (more accurate for large `ncv`), and the solution is differentiable with respect to `b` with torch.
 - `yastn.eigs` supports thick restarts (thick-restart Lanczos for hermitian operators) with `maxiter > 1`,
   converging to `tol` in the relative residual, and a new argument `return_info`; the default `maxiter=None` keeps
   a single Krylov space as before. Invalid `which` or `ncv <= k` now raise `YastnError`.
