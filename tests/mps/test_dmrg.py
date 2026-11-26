@@ -18,6 +18,10 @@ import numpy as np
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import ising_transverse
+except ImportError:  # running the file directly
+    from _model_utils import ising_transverse
 
 
 def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=False):
@@ -262,15 +266,7 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     """
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
     N = 8
-    I = mps.product_mpo(ops.I(), N)
-
-    terms = []
-    for n in range(N):
-        terms.append(mps.Hterm(-1, [n], [ops.z()]))
-        terms.append(mps.Hterm(-1, [n, (n + 1) % N], [ops.x(), ops.x()]))
-
-    # OBC MPO
-    H0 = mps.generate_mpo(I, terms)
+    I, _, H0 = ising_transverse(ops, N, periodic=True)  # OBC MPO of the ring
     P0 = mps.product_mpo(ops.z(), N)
 
     H1 = mps.Mpo(N, periodic=True)
@@ -309,11 +305,8 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
 def test_dmrg_method_change(config_kwargs):
     N = 10  # Consider a system of 10 sites
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
-    I = mps.product_mpo(ops.I(), N)  # identity MPO
-    termsXX = [mps.Hterm(-1, [i, (i + 1) % N], [ops.x(), ops.x()]) for i in range(N)]
-    HXX = mps.generate_mpo(I, termsXX)
-    termsZ = [mps.Hterm(-1, i, ops.z()) for i in range(N)]
-    HZ = mps.generate_mpo(I, termsZ)
+    I, _, HXX = ising_transverse(ops, N, g=0, periodic=True)
+    _, _, HZ = ising_transverse(ops, N, J=0)
 
     psi = mps.random_mps(I, n=0, D_total=8)
     method = yastn.Method('2site')

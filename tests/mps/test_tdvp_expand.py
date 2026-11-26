@@ -18,26 +18,13 @@ import pytest
 import yastn
 import yastn.tn.mps as mps
 try:
-    from ._evolution_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake,
-                                   dense_H, dense_state, exact_evolution, fidelity)
+    from ._model_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake, fermions_nn_hopping,
+                               dense_H, dense_state, exact_evolution, fidelity)
 except ImportError:  # running the file directly
-    from _evolution_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake,
-                                  dense_H, dense_state, exact_evolution, fidelity)
+    from _model_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake, fermions_nn_hopping,
+                              dense_H, dense_state, exact_evolution, fidelity)
 
 opts_expmv = {'hermitian': True, 'tol': 1e-12}
-
-
-def _neel(ops, N):
-    return mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
-
-
-def _infidelities(psi, H, times, dt, Hd, leg, v0, **kwargs):
-    """ Run tdvp_ and return 1 - fidelity with the exact state at each snapshot, and the outputs. """
-    errs, outs = [], []
-    for out in mps.tdvp_(psi, H, times=times, dt=dt, opts_expmv=opts_expmv, **kwargs):
-        errs.append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
-        outs.append(out)
-    return errs, outs
 
 
 @pytest.mark.parametrize("project_right", [True, False])
@@ -49,16 +36,20 @@ def test_cbe_heisenberg_chain(config_kwargs, project_right):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N, D = 8, 8
     _, _, H = heisenberg_nn(ops, N)
-    psi0 = _neel(ops, N)
+    psi0 = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
     Hd, leg = dense_H(H)
     v0 = dense_state(psi0, leg)
     times, opts_svd = (0, 0.25, 0.5, 1.0), {'D_total': D, 'tol': 1e-12}
 
-    psi = psi0.copy()
-    errs2, _ = _infidelities(psi, H, times, 0.05, Hd, leg, v0, method='2site', opts_svd=opts_svd)
-    psi = psi0.copy()
+    psi, errs2 = psi0.copy(), []
+    for out in mps.tdvp_(psi, H, times=times, dt=0.05, method='2site', opts_svd=opts_svd, opts_expmv=opts_expmv):
+        errs2.append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
+    psi, errs, outs = psi0.copy(), [], []
     opts_expand = {'opts': {'project_right': project_right}}
-    errs, outs = _infidelities(psi, H, times, 0.05, Hd, leg, v0, method='1site', opts_svd=opts_svd, opts_expand=opts_expand)
+    for out in mps.tdvp_(psi, H, times=times, dt=0.05, method='1site', opts_svd=opts_svd, opts_expmv=opts_expmv,
+                         opts_expand=opts_expand):
+        errs.append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
+        outs.append(out)
     assert max(psi.get_bond_dimensions()) == D
     assert errs[0] < 1e-8 and errs[-1] < 1e-3
     if project_right:
@@ -102,7 +93,7 @@ def test_cbe_long_range_after_krylov(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N = 8
     _, _, H = heisenberg_long_range(ops, N, alpha=1.0)
-    psi0 = _neel(ops, N)
+    psi0 = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
     Hd, leg = dense_H(H)
     v0 = dense_state(psi0, leg)
     opts_svd = {'D_total': 12, 'tol': 1e-12}
@@ -124,15 +115,15 @@ def test_cbe_fermions_new_sectors(config_kwargs):
     """ Spinless fermions from a domain-wall product state: CBE adds charge sectors absent on the bonds of the initial state. """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     N = 6
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(-1, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
-    H = mps.generate_mpo(I, terms)
+    _, _, H = fermions_nn_hopping(ops, N)
     psi = mps.product_mps([ops.vec_n(1)] * (N // 2) + [ops.vec_n(0)] * (N // 2))
     assert all(len(leg.t) == 1 for leg in psi.get_virtual_legs())
     Hd, leg = dense_H(H)
     v0 = dense_state(psi, leg)
-    errs, _ = _infidelities(psi, H, (0, 0.1, 0.3), 0.05, Hd, leg, v0, method='1site',
-                            opts_svd={'D_total': 8, 'tol': 1e-12}, opts_expand={})
+    errs = []
+    for out in mps.tdvp_(psi, H, times=(0, 0.1, 0.3), dt=0.05, method='1site', opts_svd={'D_total': 8, 'tol': 1e-12},
+                         opts_expmv=opts_expmv, opts_expand={}):
+        errs.append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
     assert max(errs) < 1e-6
     assert all(len(leg.t) > 1 for leg in psi.get_virtual_legs()[1:-1])
 
@@ -142,7 +133,7 @@ def test_cbe_conservation(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N = 6
     _, _, H = heisenberg_nn(ops, N)
-    psi = _neel(ops, N)
+    psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
     E0 = mps.measure_mpo(psi, H, psi)
     outs = list(mps.tdvp_(psi, H, times=(0, 1.0), dt=0.1, method='1site', opts_expand={}, normalize=False,
                           opts_svd={'D_total': 64}, opts_expmv=opts_expmv))
@@ -157,7 +148,8 @@ def test_cbe_env_reuse(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N = 6
     _, _, H = heisenberg_nn(ops, N)
-    psi1, psi2 = _neel(ops, N), _neel(ops, N)
+    psi1 = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
+    psi2 = psi1.copy()
     opts = {'times': (0, 0.5), 'dt': 0.1, 'method': '1site', 'opts_expand': {},
             'opts_svd': {'D_total': 4, 'tol': 1e-12}, 'opts_expmv': opts_expmv}
     out1 = list(mps.tdvp_(psi1, H, **opts))[-1]
@@ -173,11 +165,10 @@ def test_cbe_precompute(config_kwargs):
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     N = 6
-    I = mps.product_mpo(ops.I(), N)
-    hop = [mps.Hterm(-1, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
+    I, hop, Hhop = fermions_nn_hopping(ops, N)
     nn = [mps.Hterm(0.5, [i, i + 1], [ops.n(), ops.n()]) for i in range(N - 1)]
     H = mps.generate_mpo(I, hop + nn)
-    Hs = [mps.generate_mpo(I, hop), mps.generate_mpo(I, nn)]
+    Hs = [Hhop, mps.generate_mpo(I, nn)]
     opts = {'times': (0, 0.2, 0.4), 'dt': 0.05, 'method': '1site', 'opts_expand': {},
             'opts_svd': {'D_total': 6, 'tol': 1e-12}, 'opts_expmv': opts_expmv}
     psi0 = mps.product_mps([ops.vec_n(1)] * (N // 2) + [ops.vec_n(0)] * (N // 2))

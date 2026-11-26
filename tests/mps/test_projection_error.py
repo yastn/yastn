@@ -18,11 +18,11 @@ import pytest
 import yastn
 import yastn.tn.mps as mps
 try:
-    from ._evolution_utils import (heisenberg_nn, heisenberg_long_range, fermions_long_range_hopping,
-                                   dense_projection_errors)
+    from ._model_utils import (heisenberg_nn, heisenberg_long_range, fermions_long_range_hopping,
+                               dense_projection_errors)
 except ImportError:  # running the file directly
-    from _evolution_utils import (heisenberg_nn, heisenberg_long_range, fermions_long_range_hopping,
-                                  dense_projection_errors)
+    from _model_utils import (heisenberg_nn, heisenberg_long_range, fermions_long_range_hopping,
+                              dense_projection_errors)
 
 tol = 1e-8  # pylint: disable=invalid-name
 

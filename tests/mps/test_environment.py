@@ -18,6 +18,10 @@ import numpy as np
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import fermions_nn_hopping
+except ImportError:  # running the file directly
+    from _model_utils import fermions_nn_hopping
 
 
 def test_env2_update(config_kwargs, tol=1e-12):
@@ -125,10 +129,7 @@ def test_env_hole(config_kwargs, sym, tol=1e-12):
     """
     ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
     N = 6
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(1.0, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
-    terms += [mps.Hterm(0.3, [i], [ops.n()]) for i in range(N)]
-    H0 = mps.generate_mpo(I, terms)
+    I, _, H0 = fermions_nn_hopping(ops, N, t=-1.0, mu=-0.3)
     HP = mps.Mpo(N, periodic=True)  # the same operator as MpoPBC
     for i in range(N):
         HP[(i + N // 2) % N] = H0[i].copy()

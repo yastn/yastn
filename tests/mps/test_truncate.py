@@ -17,6 +17,10 @@
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import fermions_nn_hopping, heisenberg_ring
+except ImportError:  # running the file directly
+    from _model_utils import fermions_nn_hopping, heisenberg_ring
 
 
 def test_truncate(config_kwargs, tol=1e-12):
@@ -136,7 +140,7 @@ def test_zipper(config_kwargs, tol=1e-12):
 def test_compression(config_kwargs, tol=1e-12):
     """ Test mps.compression on random input states. """
     N = 13
-    for sym, n, seed in [("dense", (), 0), ("Z2", (1,), 2)]:
+    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
         #
         #  compression for MPO @ MPO; initialize with zipper
         #
@@ -249,8 +253,7 @@ def test_compression_sum(config_kwargs, tol=1e-10):
     """ Compression onto sums of targets; small system where bond dimension 4 is exact. """
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     N = 5
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(1.0, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
+    I, terms, _ = fermions_nn_hopping(ops, N, t=-1.0)
     terms += [mps.Hterm(0.2 * i, [i], [ops.n()]) for i in range(N)]
     H = mps.generate_mpo(I, terms)
     Dmax = 4  # maximal bond dimension of any state on 5 sites with local dimension 2
@@ -273,16 +276,53 @@ def test_compression_sum(config_kwargs, tol=1e-10):
         phi = mps.random_mpo(I, D_total=Dmax)
         mps.compression_(phi, target, method=method, max_sweeps=10, opts_svd={'D_total': Dmax}, normalize=False)
         assert (phi - ref).norm() < tol * ref.norm()
+    #
+    # H acting on the bra side of the MPO; here, H H is the same
+    target = [[H.on_bra(), H], [-2 * H], [I]]
+    for method in ('2site', '1site'):
+        phi = mps.random_mpo(I, D_total=Dmax)
+        mps.compression_(phi, target, method=method, max_sweeps=10, opts_svd={'D_total': Dmax}, normalize=False)
+        assert (phi - ref).norm() < tol * ref.norm()
 
+
+def test_compression_sum_pbc(config_kwargs, tol=1e-10):
+    """
+    Compression onto targets with MpoPBC. The Heisenberg ring is translation-invariant,
+    so its MPO with sites shifted cyclically, i.e., with a non-trivial connecting bond, is the same operator.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N = 5
+    I, _, H = heisenberg_ring(ops, N)
+    HP = mps.Mpo(N, periodic=True)
+    for i in range(N):
+        HP[(i + N // 2) % N] = H[i].copy()
+    assert HP[0].get_shape(axes=0) > 1  # non-trivial connecting bond
+    #
+    Dmax = 4  # maximal bond dimension of any state on 5 sites with local dimension 2
+    opts_svd = {'D_total': Dmax}
+    psi = mps.random_mps(I, n=1, D_total=Dmax)
+    Hpsi = H @ psi
+    phi = mps.zipper(HP, psi, opts_svd={'D_total': 64}, normalize=False)  # no truncation during zipping
+    assert (phi - Hpsi).norm() < tol * Hpsi.norm()
+    #
+    # sum of targets: HP|psi> + 2j|psi> + (-HP + 3HP)|psi>; the last term is a nested Env_sum
+    # a random initial state with U1 symmetry can miss charge sectors, so '2site' is used first;
+    # '1site' starts from the result for a different target, with the right charge sectors
+    target = [[HP, psi], [2j * psi], [[-HP, 3 * HP], psi]]
+    ref = 3 * Hpsi + 2j * psi
+    phi = mps.random_mps(I, n=1, D_total=Dmax)
+    mps.compression_(phi, target, method='2site', max_sweeps=10, opts_svd=opts_svd, normalize=False)
+    assert (phi - ref).norm() < tol * ref.norm()
+    phi = 3 * Hpsi - 2j * psi
+    mps.compression_(phi, target, method='1site', max_sweeps=10, normalize=False)
+    assert (phi - ref).norm() < tol * ref.norm()
 
 
 def test_compression_zero(config_kwargs):
     """ Exactly zero target gives a zero MPS (no NaN from normalization) in zipper and compression_. """
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     N = 5
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(1.0, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
-    H = mps.generate_mpo(I, terms)
+    I, _, H = fermions_nn_hopping(ops, N, t=-1.0)
     H[2] = 0 * H[2]  # H is now exactly zero
     HP = mps.Mpo(N, periodic=True)  # the same, as MpoPBC
     for i in range(N):

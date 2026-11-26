@@ -27,6 +27,7 @@ import numpy as np
 from ._auxiliary import _struct, _clear_axes, _unpack_axes, get_blocks, find_index, argsort_t
 from ._auxiliary import convert_to_tuples_and_slices, find_matching_indices, get_trimmed_struct
 from ._legbasic import LegBasic
+from ._legs import leg_product, undo_leg_product
 from ._merging import _Fusion, _fuse_blocks, _unfuse_blocks
 from ._tests import YastnError, _test_axes_all
 from ._single import remove_zero_blocks
@@ -34,7 +35,7 @@ from ._single import remove_zero_blocks
 if TYPE_CHECKING:
     from . import Tensor
 
-__all__ = ['qr', 'norm', 'entropy', 'truncation_mask', 'truncation_mask_multiplets',
+__all__ = ['qr', 'is_full_rank', 'norm', 'entropy', 'truncation_mask', 'truncation_mask_multiplets',
            'svd', 'svd_with_truncation', 'eig', 'eigh', 'eigh_with_truncation']
 
 logger = logging.getLogger(__name__)
@@ -715,6 +716,104 @@ def truncation_mask(S, which='LR',
             St[inds_t[:common_size]] = Stc[inds_tc[:common_size]] = St[inds_t[:common_size]] & Stc[inds_tc[:common_size]]
 
     return Smask
+
+
+def is_full_rank(a, axes=(0, 1), side='left', tol=None) -> bool:
+    r"""
+    Check if the tensor, as a matrix between two groups of legs, has full rank with respect to one side.
+
+    For each charge sector, the rank of the corresponding block is compared with the dimension of that sector
+    on the selected side. The dimensions follow from the legs of the tensor, i.e., the outer product of legs in each group,
+    so that sectors allowed by the legs but without blocks in the tensor (rank zero) are included.
+
+    With ``side='left'``, the range of the matrix is the whole space of the left legs,
+    i.e., there is no vector of that space orthogonal to it. For an MPS tensor with legs (left virtual, physical, right virtual)
+    and ``axes=((0, 1), 2)``, this means that the right virtual bond cannot be enlarged.
+
+    Parameters
+    ----------
+    axes: tuple[int, int] | tuple[Sequence[int], Sequence[int]]
+        Two groups of legs defining the matrix.
+
+    side: str
+        ``'left'`` (the default) compares the rank with the dimension of the space of the first group of legs,
+        ``'right'`` with the second group, and ``'min'`` with the smaller of the two in each sector.
+
+    tol: float | None
+        If ``None`` (the default), the rank is estimated from the block structure, without linear algebra:
+        in each sector, it is the smaller of the dimensions spanned by the blocks on each side.
+        This assumes generic blocks and is exact, e.g., for isometries.
+        Blocks of hard-fused legs are treated as dense.
+        Otherwise, the rank is the number of singular values larger than ``tol`` times the largest singular value of the tensor.
+
+    Returns
+    -------
+    bool
+    """
+    if side not in ('left', 'right', 'min'):
+        raise YastnError("is_full_rank: side should be 'left', 'right', or 'min'.")
+    if tol is not None and tol < 0:
+        raise YastnError("is_full_rank: tol should be non-negative or None.")
+    if a.isdiag:
+        a = a.diag()
+    _test_axes_all(a, axes)
+    sym = a.config.sym
+    #
+    out_ml, out_mr = _clear_axes(*axes)
+    nl, nr = _unpack_axes(a.mfs, out_ml, out_mr)  # native axes
+    legs_l = [a.get_legs(ax, native=True) for ax in nl]
+    legs_r = [a.get_legs(ax, native=True) for ax in nr]
+    s_l, s_r = legs_l[0].s, legs_r[0].s
+    #
+    # dimensions of charge sectors on both sides, from the legs, including combinations of charges of hard-fused legs
+    leg_l, leg_r = leg_product(*map(_leg_all_sectors, legs_l)), leg_product(*map(_leg_all_sectors, legs_r))
+    D_l, D_r = dict(zip(leg_l.t, leg_l.D)), dict(zip(leg_r.t, leg_r.D))
+    #
+    # pairs of sectors (t_l, t_r) allowed by the total charge
+    pairs = []
+    for t_l in D_l:
+        for t_r in D_r:
+            tt = np.array([[t_l, t_r]], dtype=np.int64)
+            if tuple(sym.fuse(tt, (s_l, s_r), 1)[0].tolist()) == a.struct.n:
+                pairs.append((t_l, t_r))
+    #
+    hl = tuple(a.trans[ax] for ax in nl)
+    hr = tuple(a.trans[ax] for ax in nr)
+    if tol is None:  # structural rank: dimensions spanned by blocks on each side of a sector
+        bl = get_blocks(sym, a.struct)
+        used_l, used_r = {}, {}
+        for t, D in zip(bl.t.tolist(), bl.D.tolist()):
+            cl, cr = tuple(map(tuple, (t[ax] for ax in hl))), tuple(map(tuple, (t[ax] for ax in hr)))
+            t_l = tuple(sym.fuse(np.array([cl], dtype=np.int64), tuple(a.struct.legs[ax].s for ax in hl), s_l)[0].tolist())
+            t_r = tuple(sym.fuse(np.array([cr], dtype=np.int64), tuple(a.struct.legs[ax].s for ax in hr), s_r)[0].tolist())
+            used_l.setdefault(t_l, {})[cl] = int(np.prod([D[ax] for ax in hl], dtype=np.int64))
+            used_r.setdefault(t_r, {})[cr] = int(np.prod([D[ax] for ax in hr], dtype=np.int64))
+        ranks = {(t_l, t_r): min(sum(used_l.get(t_l, {}).values()), sum(used_r.get(t_r, {}).values()))
+                 for t_l, t_r in pairs}
+    else:  # numerical rank; with nU=False and sU=-s_l, the charge of a block of S is the charge t_l of the left sector
+        S = svd(a, axes=axes, sU=-s_l, nU=False, compute_uv=False)
+        Smax = S.norm(p='inf')
+        cut = tol * Smax
+        rank_l = {}
+        for t in S.get_blocks_charge():
+            rank_l[tuple(t[:sym.NSYM])] = int((S[t] > cut).sum()) if Smax > 0 else 0
+        ranks = {(t_l, t_r): rank_l.get(t_l, 0) for t_l, t_r in pairs}
+    #
+    # sectors without a partner on the other side have rank zero
+    if side == 'left':
+        rank_l = {t_l: ranks[(t_l, t_r)] for t_l, t_r in pairs}
+        return all(rank_l.get(t_l, 0) == D for t_l, D in D_l.items())
+    if side == 'right':
+        rank_r = {t_r: ranks[(t_l, t_r)] for t_l, t_r in pairs}
+        return all(rank_r.get(t_r, 0) == D for t_r, D in D_r.items())
+    return all(ranks[(t_l, t_r)] == min(D_l[t_l], D_r[t_r]) for t_l, t_r in pairs)
+
+
+def _leg_all_sectors(leg):
+    """ For a leg from hard fusion (outer product), the product of its sub-legs, with all combinations of their charges. """
+    if leg.history()[0] != 'p':
+        return leg
+    return leg_product(*map(_leg_all_sectors, undo_leg_product(leg)))
 
 
 def qr(a, axes=(0, 1), sQ=1, Qaxis=-1, Raxis=0) -> tuple['Tensor', 'Tensor']:

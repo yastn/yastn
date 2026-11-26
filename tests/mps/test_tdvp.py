@@ -21,8 +21,12 @@ import yastn.tn.mps as mps
 
 try:
     from test_generate_mpo import mpo_hopping_Hterm
+    from _model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
+                              dense_H, dense_state, exact_evolution, fidelity)
 except ModuleNotFoundError:
     from .test_generate_mpo import mpo_hopping_Hterm
+    from ._model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
+                               dense_H, dense_state, exact_evolution, fidelity)
 
 
 @pytest.mark.parametrize('sym', ['U1', 'Z2'])
@@ -405,17 +409,12 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
     #
     # charges missing: U1 product state carries a single charge on each physical leg
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(1.0, [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N) if abs(i - j) == 1]
-    H = mps.generate_mpo(I, terms)
+    _, _, H = fermions_nn_hopping(ops, N, t=-1.0)
     psi = mps.product_mps([ops.vec_n(1), ops.vec_n(0)] * (N // 2))
     #
     # Schmidt values above tol: Z2 random state with small bond dimension and all charges present
     ops2 = yastn.operators.Spin12(sym='Z2', **config_kwargs)
-    I2 = mps.product_mpo(ops2.I(), N)
-    terms2 = [mps.Hterm(-1, [i, i + 1], [ops2.x(), ops2.x()]) for i in range(N - 1)]
-    terms2 += [mps.Hterm(-0.5, [i], [ops2.z()]) for i in range(N)]
-    H2 = mps.generate_mpo(I2, terms2)
+    I2, _, H2 = ising_transverse(ops2, N, g=0.5)
     psi2 = mps.random_mps(I2, n=0, D_total=2).canonize_(to='first')
     #
     for H, psi in [(H, psi), (H2, psi2)]:
@@ -431,13 +430,10 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
         assert (phi - phi2).norm() < tol
         #
         # compare with exact evolution; the error is dominated by the time step dt
-        Hm = H.to_matrix()
-        legs = {0: Hm.get_legs(axes=0)}
-        vpsi = psi.to_matrix().to_numpy(legs=legs)
-        vpsi = vpsi / np.linalg.norm(vpsi)
-        w, v = np.linalg.eigh(Hm.to_numpy())
-        vref = v @ (np.exp(-1j * T * w) * (v.conj().T @ vpsi))
-        assert np.linalg.norm(phi.to_matrix().to_numpy(legs=legs) - vref) < 1e-4
+        Hd, leg = dense_H(H)
+        vpsi = dense_state(psi, leg)
+        vref = exact_evolution(Hd, vpsi / np.linalg.norm(vpsi), T)
+        assert np.linalg.norm(dense_state(phi, leg) - vref) < 1e-4
     #
     # new Schmidt values would be below tol: no 2-site update, so 12site reproduces 1site
     phi1 = psi2.copy()
@@ -464,23 +460,16 @@ def test_tdvp_12site_growth(config_kwargs):
     # global quench from the Neel state
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N, T = 8, 0.5
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(1, [i, i + 1], [op1, op2]) for i in range(N - 1)
-             for op1, op2 in [(ops.sz(), ops.sz()), (0.5 * ops.sp(), ops.sm()), (0.5 * ops.sm(), ops.sp())]]
-    H = mps.generate_mpo(I, terms)
+    _, _, H = heisenberg_nn(ops, N)
     psi0 = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
-    Hm = H.to_matrix()
-    legs = {0: Hm.get_legs(axes=0)}
-    w, v = np.linalg.eigh(Hm.to_numpy(legs={0: legs[0], 1: legs[0].conj()}))
-    v0 = psi0.to_matrix().to_numpy(legs=legs)
-    vT = v @ (np.exp(-1j * T * w) * (v.conj().T @ v0))
+    Hd, leg = dense_H(H)
+    vT = exact_evolution(Hd, dense_state(psi0, leg), T)
     for opts_svd in ({'D_total': 16}, {'D_total': 16, 'tol': 1e-4}):
         errs, bonds = {}, {}
         for method in ('2site', '12site'):
             psi = psi0.copy()
             list(mps.tdvp_(psi, H, times=(0, T), method=method, opts_svd=opts_svd, **opts))
-            vpsi = psi.to_matrix().to_numpy(legs=legs)
-            errs[method] = 1 - abs(np.vdot(vT, vpsi)) ** 2 / np.vdot(vpsi, vpsi).real
+            errs[method] = 1 - fidelity(vT, dense_state(psi, leg))
             bonds[method] = psi.get_bond_dimensions()
         assert bonds['12site'] == bonds['2site'] and max(bonds['12site']) > 2
         assert errs['12site'] < 2 * errs['2site'] + 1e-10
@@ -553,6 +542,25 @@ def test_tdvp_12site_transport(config_kwargs, tol=1e-4):
     assert max(bds[:4] + bds[-4:]) <= 4  # ... but not for modes far from it
 
 
+def test_tdvp_canonize(config_kwargs, tol=1e-10):
+    """ tdvp_ canonizes psi to the first site; the result does not depend on the canonical form of the input. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    ops.random_seed(seed=0)
+    N = 6
+    I, _, H = heisenberg_long_range(ops, N, alpha=0, rmin=1)  # all pairs of sites with equal couplings
+    psi0 = mps.random_mps(I, n=0, D_total=4)
+    opts = {'times': (0, 0.2), 'dt': 0.05, 'opts_svd': {'D_total': 8, 'tol': 1e-12},
+            'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    for method, kwargs in [('1site', {}), ('1site', {'opts_expand': {}}), ('2site', {}), ('12site', {})]:
+        psi_f = psi0.copy().canonize_(to='first')
+        psi_l = psi0.copy().canonize_(to='last')
+        assert not psi_l.is_canonical(to='first')
+        list(mps.tdvp_(psi_f, H, method=method, **opts, **kwargs))
+        list(mps.tdvp_(psi_l, H, method=method, **opts, **kwargs))
+        assert psi_l.is_canonical(to='first')
+        assert (psi_f - psi_l).norm() < tol
+
+
 def test_tdvp_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
     ops.random_seed(seed=0)
@@ -585,10 +593,7 @@ def test_tdvp_time_dependent(config_kwargs, tol=1e-8):
     """ H given as a callable reproduces time-independent evolution; subtract_E only changes the global phase. """
     N = 6
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
-    I = mps.product_mpo(ops.I(), N)
-    terms = [mps.Hterm(-1, [i, i + 1], [ops.x(), ops.x()]) for i in range(N - 1)]
-    terms += [mps.Hterm(-0.5, [i], [ops.z()]) for i in range(N)]
-    H = mps.generate_mpo(I, terms)
+    I, _, H = ising_transverse(ops, N, g=0.5)
     psi = mps.random_mps(I, n=0, D_total=8).canonize_(to='first')  # normalized; bond dimension 8 is exact for 6 sites
     opts = {'times': (0, 0.2), 'dt': 0.05, 'method': '2site',
             'opts_svd': {'D_total': 8}, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
@@ -604,12 +609,9 @@ def test_tdvp_time_dependent(config_kwargs, tol=1e-8):
     assert abs(abs(mps.vdot(phi0, phi1)) - 1) < tol
     #
     # exact evolution
-    Hm = H.to_matrix()
-    legs = {0: Hm.get_legs(axes=0)}  # embed states in the full space of H
-    vpsi = psi.to_matrix().to_numpy(legs=legs)
-    w, v = np.linalg.eigh(Hm.to_numpy())
-    vref = v @ (np.exp(-1j * 0.2 * w) * (v.conj().T @ vpsi))
-    assert np.linalg.norm(phi0.to_matrix().to_numpy(legs=legs) - vref) < tol
+    Hd, leg = dense_H(H)  # embed states in the full space of H
+    vref = exact_evolution(Hd, dense_state(psi, leg), 0.2)
+    assert np.linalg.norm(dense_state(phi0, leg) - vref) < tol
 
 
 if __name__ == '__main__':

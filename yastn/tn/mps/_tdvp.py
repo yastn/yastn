@@ -246,6 +246,9 @@ def tdvp_(psi, H,
 
     get_routine(_method_name(method))  # validate the input before the first step
 
+    if not psi.is_canonical(to='first'):
+        psi.canonize_(to='first', normalize=False)
+
     env, current, routine, warned = None, None, None, False
     if yield_initial:
         yield TDVP_out(times[0], times[0], time_independent, dt, 0, _method_name(method))
@@ -375,14 +378,13 @@ def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd
 GROWTH_SAFETY = 0.1  # 2-site update in '12site' if new Schmidt values are expected above GROWTH_SAFETY * tol
 
 
-def _enlarge_bond_precheck(env, bd, opts_svd, check_rank=True):
+def _enlarge_bond_precheck(env, bd, opts_svd):
     """
     Checks for the choice between 1-site and 2-site updates in '12site' that do not depend on the Schmidt values.
     Returns ``True`` (use 2-site update) if some charges are missing on physical legs of psi,
-    ``False`` (use 1-site update) for a bond outside of the chain or with maximal bond dimension,
+    ``False`` (use 1-site update) for a bond outside of the chain, with maximal bond dimension,
+    or at full rank, i.e., if the bond already spans the space of the legs on its left or right side,
     and ``None`` if undecided.
-    With ``check_rank=False``, the bond dimension is only compared with ``opts_svd['D_total']``.
-    The full-rank check compares dimensions of existing blocks, and can miss charge sectors absent on the bond.
     """
     if bd[0] < 0 or bd[1] >= env.N:
         return False  # do not enlarge bond outside of the chain
@@ -390,14 +392,13 @@ def _enlarge_bond_precheck(env, bd, opts_svd, check_rank=True):
     if env.charges_missing(bd[0]) or env.charges_missing(bd[1]):
         return True  # true if some charges are missing on physical legs of psi
 
+    AL, AR = env.bra[bd[0]], env.bra[bd[1]]
+    if 'D_total' in opts_svd and AL.get_shape(axes=2) >= opts_svd['D_total']:
+        return False  # maximal bond dimension
     indsL = (0, 1) if env.bra.nr_phys == 1 else (0, 1, 3)
     indsR = (1, 2) if env.bra.nr_phys == 1 else (1, 2, 3)
-    shapeL = env.bra[bd[0]].fuse_legs(axes=(indsL, 2)).get_shape()
-    shapeR = env.bra[bd[1]].fuse_legs(axes=(0, indsR)).get_shape()
-    if 'D_total' in opts_svd and shapeL[1] >= opts_svd['D_total']:
-        return False  # maximal bond dimension
-    if check_rank and (shapeL[0] == shapeL[1] or shapeR[0] == shapeR[1]):
-        return False  # full rank (based on existing blocks)
+    if AL.is_full_rank(axes=(indsL, 2), side='left') or AR.is_full_rank(axes=(0, indsR), side='right'):
+        return False  # full rank; no states orthogonal to the bond on one of its sides
     return None
 
 
@@ -428,7 +429,7 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     r"""
     Decide if '12site' sweep should use 2-site update around the bond ``bd``; the central site is in front of it in the direction ``to``.
 
-    After the checks of :func:`_enlarge_bond_precheck` (missing charges, ``D_total`` reached),
+    After the checks of :func:`_enlarge_bond_precheck` (missing charges, ``D_total`` reached, full rank),
     the decision for an MPS is based on the part of :math:`H|\psi\rangle` in the two-site tangent space at the bond
     and outside of the 1-site one, i.e., the doubly projected block :math:`T_b` of :func:`two_site_null_block`.
     A 2-site half-step of size :math:`|du|/2` adds Schmidt states with weights of order :math:`|du| \|T_b\| / 2`,
@@ -439,7 +440,7 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     psi = env.bra
     if psi.nr_phys != 1:
         return _enlarge_bond_schmidt(env, bd, opts_svd)
-    decided = _enlarge_bond_precheck(env, bd, opts_svd, check_rank=False)  # at full rank, T_b = 0
+    decided = _enlarge_bond_precheck(env, bd, opts_svd)
     if decided is not None:
         return decided
     nC = psi[bd[0] if to == 'last' else bd[1]].norm()
@@ -627,6 +628,8 @@ def tdvp_Kraus_(psi, H, K,
 
     time_independent = not callable(H)
 
+    if not psi.is_canonical(to='first'):
+        psi.canonize_(to='first', normalize=False)
 
     env = None
     if yield_initial:

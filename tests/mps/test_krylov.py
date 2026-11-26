@@ -17,6 +17,10 @@
 import pytest
 import yastn.tn.mps as mps
 import yastn
+try:
+    from ._model_utils import ising_transverse
+except ImportError:  # running the file directly
+    from _model_utils import ising_transverse
 
 
 def test_krylov(config_kwargs):
@@ -30,11 +34,8 @@ def test_krylov(config_kwargs):
     #
     # Hterm-s to generate H = -sum_i X_i X_{i+1} - g * Z_i
     #
-    I = mps.product_mpo(ops.I(), N)  # identity MPO
-    termsXX = [mps.Hterm(-1, [i, (i + 1) % N], [ops.x(), ops.x()]) for i in range(N)]
-    HXX = mps.generate_mpo(I, termsXX)
-    termsZ = [mps.Hterm(-1, i, ops.z()) for i in range(N)]
-    HZ = mps.generate_mpo(I, termsZ)
+    I, _, HXX = ising_transverse(ops, N, g=0, periodic=True)
+    _, _, HZ = ising_transverse(ops, N, J=0)
     #
     H = HXX + HZ  # noqa: F841 -- unfinished test; see the commented-out check below
     psi = mps.random_mps(I, D_total=4)  # noqa: F841

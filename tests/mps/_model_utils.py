@@ -14,8 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """
-Shared utilities for tests of MPS time evolution and projection errors:
-model builders, dense references, and dense tangent-space projectors.
+Shared utilities for MPS tests: model builders, dense references, and dense tangent-space projectors.
 """
 import numpy as np
 import scipy.linalg
@@ -48,6 +47,12 @@ def heisenberg_nn(ops, N, J=1.0):
     return _build(ops, N, _heisenberg_terms(ops, couplings))
 
 
+def heisenberg_ring(ops, N, J=1.0):
+    """ Nearest-neighbour Heisenberg ring, i.e., with periodic boundary conditions (written as an MPO with open boundaries). """
+    couplings = {(i, (i + 1) % N): J for i in range(N)}
+    return _build(ops, N, _heisenberg_terms(ops, couplings))
+
+
 def heisenberg_long_range(ops, N, alpha=1.0, rmin=2, J=1.0):
     """ Heisenberg chain with couplings J / r**alpha at distances r >= rmin only (no nearest-neighbour terms for rmin=2). """
     couplings = {(i, i + r): J / r ** alpha for r in range(rmin, N) for i in range(N - r)}
@@ -75,6 +80,28 @@ def fermions_long_range_hopping(ops, N, alpha=1.0, rmin=2, t=1.0, mu=0.0):
             terms.append(mps.Hterm(-t / r ** alpha, [i + r, i], [ops.cp(), ops.c()]))
     if mu:
         terms += [mps.Hterm(-mu, [i], [ops.n()]) for i in range(N)]
+    return _build(ops, N, terms)
+
+
+def fermions_nn_hopping(ops, N, t=1.0, mu=0.0):
+    """ Spinless fermions with nearest-neighbour hopping -t and chemical potential mu, with open boundary conditions. """
+    terms = []
+    for i in range(N - 1):
+        terms.append(mps.Hterm(-t, [i, i + 1], [ops.cp(), ops.c()]))
+        terms.append(mps.Hterm(-t, [i + 1, i], [ops.cp(), ops.c()]))
+    if mu:
+        terms += [mps.Hterm(-mu, [i], [ops.n()]) for i in range(N)]
+    return _build(ops, N, terms)
+
+
+def ising_transverse(ops, N, J=1.0, g=1.0, periodic=False):
+    """
+    Transverse-field Ising chain H = -J sum_i X_i X_{i+1} - g sum_i Z_i, with periodic boundary conditions if periodic=True.
+    Terms with zero amplitude are omitted, e.g., g=0 gives the XX part only.
+    """
+    bonds = [(i, (i + 1) % N) for i in range(N)] if periodic else [(i, i + 1) for i in range(N - 1)]
+    terms = [mps.Hterm(-J, [i, j], [ops.x(), ops.x()]) for i, j in bonds] if J else []
+    terms += [mps.Hterm(-g, [i], [ops.z()]) for i in range(N)] if g else []
     return _build(ops, N, terms)
 
 
