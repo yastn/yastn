@@ -138,5 +138,27 @@ def test_expmv_new_blocks(config_kwargs, hermitian, tol=1e-10):
     assert out.size > 10  # more blocks than v, and than the default ncv
 
 
+def test_expmv_weak_coupling(config_kwargs, tol=1e-6):
+    """
+    v is weakly coupled (1e-7) to the rest of the space, where the evolution in real time t=30 grows.
+    Regression test: the residual below tol was taken as a happy breakdown, neglected over the whole time t.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D, t = 40, 30.
+    X = rng.normal(size=(D, D))
+    Hn = (X + X.T) / (2 * D ** 0.5)
+    Hn[0, :], Hn[:, 0] = 0, 0
+    Hn[0, 0] = 1.
+    Hn[0, 1:] = Hn[1:, 0] = 1e-7 * rng.normal(size=D - 1) / D ** 0.5
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=Hn)
+    v = yastn.Tensor(config=config, s=(-1,))
+    v.set_block(Ds=(D,), val=np.eye(D)[0])
+    out = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=5, hermitian=True)
+    wn = scipy.linalg.expm(t * Hn)[:, 0]
+    assert np.linalg.norm(out.to_numpy() - wn) < tol * np.linalg.norm(wn)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

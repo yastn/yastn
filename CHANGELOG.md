@@ -1,3 +1,7 @@
+28-11-2026
+- `yastn.svds` is rewritten: Golub-Kahan-Lanczos bidiagonalization with thick restarts, done separately in each charge
+  sector, with all operations on the backend (numpy or torch).
+
 26-11-2026
 - `yastn.lin_solver` supports restarts (restarted GMRES) with new arguments `maxiter` and `return_info`, with `tol`
   the target residual relative to the norm of `b`; Arnoldi iterations with reorthogonalization are used also for

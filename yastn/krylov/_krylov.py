@@ -28,7 +28,8 @@ Vector = TypeVar('Vector')
 
 
 # Krylov based methods, handled by anonymous function decribing action of matrix on a vector
-def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, return_info=False, **kwargs) -> Vector:
+def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, return_info=False,
+          **kwargs) -> Vector | tuple[Vector, dict]:
     r"""
     Calculate :math:`e^{(tF)}v`, where :math:`v` is a vector, and :math:`F(v)` is linear operator acting on :math:`v`.
 
@@ -47,11 +48,14 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             exponent amplitude.
 
         tol: number
-           targeted tolerance; it is used to update the time-step and size of Krylov space.
-           The returned result should have better tolerance, as correction is included.
+           targeted tolerance, relative to the norm of the result; it is used to update the time-step
+           and size of Krylov space. The returned result should have better tolerance, as correction is included.
+           The Krylov space is considered invariant under ``f`` (happy breakdown) if the norm of the residual vector
+           is below ``tol / max(1, |t|)``; the error of the remaining evolution, done then in a single step,
+           grows with the time.
 
         ncv: int
-            Initial guess for the size of the Krylov space.
+            Initial guess for the size of the Krylov space; it is adapted during the evolution, up to 30.
 
         hermitian: bool
             Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
@@ -61,15 +65,21 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             Whether to normalize the result to unity using 2-norm.
 
         return_info: bool
-            if ``True``, returns ``(vector, info)``, where
+            if ``True``, returns ``(vector, info)``, where ``info`` is a dict with fields
 
-            * ``info.ncv`` : guess of the Krylov-space size,
-            * ``info.error`` : estimate of error (likely over-estimate)
-            * ``info.krylov_steps`` : number of execution of ``f(x)``,
-            * ``info.steps`` : number of steps to reach ``t``,
+            * ``'ncv'`` : guess of the Krylov-space size for the next call,
+            * ``'error'`` : estimate of the error relative to the norm of the result
+              (sum of the estimates of the time steps; likely an over-estimate),
+            * ``'krylov_steps'`` : number of execution of ``f(x)``,
+            * ``'steps'`` : number of time steps to reach ``t``.
 
         kwargs: any
             Further parameters that are passed to :func:`expand_krylov_space` and :func:`add`.
+
+    Returns
+    -------
+        vector | tuple[vector, dict]
+            :math:`e^{(tF)}v` (normalized if ``normalize``), and ``info`` if ``return_info``.
     """
     backend = v.config.backend
     # Krylov space parameters; ncv_max is not limited by v.size, as f(v) can have blocks absent in v.
@@ -78,6 +88,8 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     t_now, t_out = 0, abs(t)
     sgn = t / t_out if t_out > 0 else 0
     tau = t_out  # initial quess for a time-step
+    # happy breakdown: the residual is neglected over the remaining time, so its threshold is scaled with the time
+    tol_happy = tol / max(1., t_out)
     gamma, delta = 0.8, 1.2  # Safety factors
     V, H = None, None  # reset Krylov space
     ncv_old, tau_old, omega = None, None, None
@@ -96,7 +108,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         if V is None:
             V = [v]
         lenV = len(V)
-        V, H, happy = v.expand_krylov_space(f, tol, ncv, hermitian, V, H, **kwargs)
+        V, H, happy = v.expand_krylov_space(f, tol_happy, ncv, hermitian, V, H, **kwargs)
         info['krylov_steps'] += len(V) - lenV + happy
 
         m = _krylov_dim(V, happy)
@@ -114,7 +126,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         omega_old, omega = omega, (t_out / tau) * (err / tol)
 
         # Estimate order
-        if ncv == ncv_old and tau != tau_old and reject:
+        if ncv == ncv_old and tau != tau_old and reject and omega > 0:
             order = max([1., np.log(omega / omega_old) / np.log(tau / tau_old)])
             order_computed = True
         elif reject and order_computed:
