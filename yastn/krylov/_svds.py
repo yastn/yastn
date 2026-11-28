@@ -26,6 +26,7 @@ from ..tensor._auxiliary import _clear_axes, _unpack_axes, get_blocks
 from ..tensor._merging import _Fusion, _fuse_blocks, _unfuse_blocks
 from ..tensor._tests import _test_axes_all
 from ..tensor.linalg import _meta_svd
+from ._krylov import _check_maxiter
 
 __all__ = ['svds']
 
@@ -147,8 +148,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
         raise YastnError("svds: only which='LM' is supported.")
     if v0 is not None:
         raise YastnError("svds: initial guess v0 is not supported.")
-    if maxiter is not None and maxiter < 1:
-        raise YastnError("svds: maxiter should be None or a positive integer.")
+    _check_maxiter('svds', maxiter)
     for name in ('solver', 'options', 'rng'):
         if name in kwargs:
             warnings.warn(f"svds: argument {name} is no longer used.", DeprecationWarning, stacklevel=2)

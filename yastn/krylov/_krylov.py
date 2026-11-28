@@ -16,7 +16,7 @@
 """ Building Krylov space. """
 from __future__ import annotations
 from numbers import Number
-from typing import Sequence, TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -107,11 +107,8 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     while t_now < t_out:
         if V is None:
             V = [v]
-        lenV = len(V)
-        V, H, happy = v.expand_krylov_space(f, tol_happy, ncv, hermitian, V, H, **kwargs)
-        info['krylov_steps'] += len(V) - lenV + happy
-
-        m = _krylov_dim(V, happy)
+        V, H, happy, m, nf = _expand(f, tol_happy, ncv, hermitian, V, H, **kwargs)
+        info['krylov_steps'] += nf
         if happy:
             tau = t_out - t_now
             h = 0
@@ -187,7 +184,7 @@ EIGS_WHICH = ('LM', 'SM', 'LR', 'SR')
 
 
 def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=False, return_info=False,
-         **kwargs) -> tuple[Sequence[Number], Sequence[Vector]]:
+         **kwargs) -> tuple[Any, list[Vector]] | tuple[Any, list[Vector], dict]:
     r"""
     Search for dominant eigenvalues of linear operator ``f`` using Krylov methods.
 
@@ -224,6 +221,9 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
         ncv: int
             Dimension of the employed Krylov space. The default is 10.
             Must be greater than ``k``, and greater than ``k + 1`` for ``maxiter > 1``.
+            Convergence is checked only for the Ritz pairs in the Krylov space, so for a clustered spectrum
+            (a small gap between the wanted eigenvalues and the rest), restarts can converge to an eigenpair
+            that is not among the wanted ones; a larger ``ncv`` makes this less likely.
 
         maxiter: int | None
             Maximal number of Krylov spaces built, i.e., of restarts plus one.
@@ -249,11 +249,13 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     -------
         vals, vecs
             Eigenvalues (as a backend array) and the list of corresponding eigenvectors.
+
+        info: dict
+            Only if ``return_info``, see above.
     """
     if which not in EIGS_WHICH:
         raise YastnError(f"eigs: which should be one of {EIGS_WHICH}.")
-    if maxiter is not None and maxiter < 1:
-        raise YastnError("eigs: maxiter should be None or a positive integer.")
+    _check_maxiter('eigs', maxiter)
     restarted = maxiter is not None and maxiter > 1
     if ncv < k + 1 or (restarted and ncv < k + 2):
         raise YastnError("eigs: ncv should be larger than k, and larger than k + 1 with restarts.")
@@ -266,11 +268,8 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     steps, restarts = 0, 0
     while True:
         # without restarts, Lanczos for hermitian f; with restarts, Arnoldi iterations with reorthogonalization
-        lenV = len(V)
-        V, H, happy = v0.expand_krylov_space(f, tol, ncv, hermitian and not restarted, V, H,
-                                             reorthogonalize=restarted, **kwargs)
-        steps += len(V) - lenV + happy
-        m = _krylov_dim(V, happy)
+        V, H, happy, m, nf = _expand(f, tol, ncv, hermitian and not restarted, V, H, reorthogonalize=restarted, **kwargs)
+        steps += nf
         T = backend.square_matrix_from_dict(H, m, device=v0.device)
         beta = 0. if happy else H[(m, m - 1)]
         if hermitian and restarted:
@@ -292,9 +291,22 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     return val[:kk], Y, info
 
 
-def _krylov_dim(V, happy):
-    """ Dimension of the Krylov space spanned by V; without a happy breakdown, the last vector is the next residual direction. """
-    return len(V) if happy else len(V) - 1
+def _check_maxiter(name, maxiter):
+    """ Validate the argument maxiter of Krylov methods. """
+    if maxiter is not None and maxiter < 1:
+        raise YastnError(f"{name}: maxiter should be None or a positive integer.")
+
+
+def _expand(f, tol, ncv, hermitian, V, H=None, **kwargs):
+    """
+    Expand the Krylov space V (with projected matrix H) by :meth:`yastn.Tensor.expand_krylov_space`.
+    Returns V, H, happy, the dimension m of the Krylov space (without a happy breakdown, the last vector of V
+    is the next residual direction), and the number of executions of f.
+    """
+    lenV = len(V)
+    V, H, happy = V[0].expand_krylov_space(f, tol, ncv, hermitian, V, H, **kwargs)
+    m = len(V) if happy else len(V) - 1
+    return V, H, happy, m, len(V) - lenV + happy
 
 
 def _combine(V, coeffs, **kwargs):
@@ -361,7 +373,7 @@ def _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs):
 
 
 def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, maxiter=None, return_info=False,
-               **kwargs) -> tuple[Vector, Number]:
+               **kwargs) -> tuple[Vector, Number] | tuple[Vector, Number, dict]:
     r"""
     Search for solution of the linear equation ``f(x) = b``, where ``x`` is estimated vector and ``f(x)`` is matrix-vector operation.
 
@@ -389,8 +401,9 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
 
         tol: float
             Target residual :math:`\|f(x) - b\| \leq tol \|b\|` for restarts.
-            The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``;
-            the solution in that space is then exact up to ``pinv_tol``. The default is ``1e-13``.
+            The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``
+            relative to the estimated norm of ``f``; the solution in that space is then exact up to ``pinv_tol``.
+            The default is ``1e-13``.
 
         pinv_tol: float
             Cutoff for pseudoinverse. Sets lower bound on inverted Schmidt values.
@@ -407,19 +420,23 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
 
         return_info: bool
             If ``True``, returns ``(vf, res, info)``, where ``info`` is a dict with fields
-            ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``),
-            and ``converged`` (whether the residual is below the target given by ``tol``).
+            ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``,
+            including one to estimate its norm), and ``converged`` (whether the residual is below the target
+            given by ``tol``).
 
     Returns
     -------
         vf: Tensor
-            Approximation of ``v`` in ``f(v) = b`` problem.
+            Approximation of ``v`` in ``f(v) = b`` problem; ``v0`` itself if its residual is already below the target.
 
-        res: float
-            norm of the residual vector ``r = norm(f(vf) - b)``.
+        res: scalar
+            Norm of the residual vector ``r = norm(f(vf) - b)``, as a backend scalar (it carries autograd);
+            use ``res.item()`` for a Python float.
+
+        info: dict
+            Only if ``return_info``, see above.
     """
-    if maxiter is not None and maxiter < 1:
-        raise YastnError("lin_solver: maxiter should be None or a positive integer.")
+    _check_maxiter('lin_solver', maxiter)
     backend = v0.config.backend
     maxiter = 1 if maxiter is None else maxiter
     target = tol * b.norm().item()
@@ -427,11 +444,16 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
     x, r = v0, b - f(v0)
     normr = r.norm()
     steps, cycles = 1, 0
+    normf = None  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
     while normr.item() > target and cycles < maxiter:
         Q = [r / normr]
-        Q, H, happy = r.expand_krylov_space(f, tol, ncv, False, Q, reorthogonalize=True, **kwargs)
-        steps += len(Q) - 1 + happy
-        m = _krylov_dim(Q, happy)
+        if normf is None:
+            normf = f(Q[0]).norm().item()
+            steps += 1
+        tol_happy = tol * normf if normf > 0 else tol
+        Q, H, happy, m, nf = _expand(f, tol_happy, ncv, False, Q, reorthogonalize=True, **kwargs)
+        steps += nf
+        normf = max(normf, max(abs(h).item() for h in H.values()))
         # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
         rows = m if happy else m + 1
         T = backend.square_matrix_from_dict(H, rows, device=v0.device)[:rows, :m]

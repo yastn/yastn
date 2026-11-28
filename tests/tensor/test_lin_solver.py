@@ -108,13 +108,30 @@ def test_hermitian_and_restarts(config_kwargs):
     aw = 0.1 * a / 40 ** 0.5  # well conditioned 1 + aw
     f = lambda x: x + aw @ x
     _, res0, info0 = yastn.lin_solver(f, b, 0 * b, ncv=6, return_info=True)
-    assert info0['restarts'] == 0 and info0['krylov_steps'] == 8 and not info0['converged']
+    assert info0['restarts'] == 0 and info0['krylov_steps'] == 9 and not info0['converged']  # 1 + 1 + 6 + 1
     x, res, info = yastn.lin_solver(f, b, 0 * b, ncv=6, maxiter=20, tol=1e-13, return_info=True)
     assert info['converged'] and info['restarts'] > 0 and res < 1e-13 * b.norm() < res0
     assert (f(x) - b).norm() < 1e-12 * b.norm()
     #
     with pytest.raises(yastn.YastnError, match="maxiter should be"):
         yastn.lin_solver(f, b, 0 * b, maxiter=0)
+
+
+def test_lin_solver_scale_invariance(config_kwargs):
+    """
+    The solution does not depend on the scale of f.
+    Regression test: for the norm of f below tol, the Krylov space was taken as invariant after one vector.
+    """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    config.backend.random_seed(seed=0)
+    leg = yastn.Leg(config, s=-1, t=(-1, 0, 1), D=(10, 20, 10))
+    a = yastn.rand(config=config, legs=[leg, leg.conj()])
+    b = yastn.rand(config=config, legs=[leg])
+    for scale in (1., 1e-14):
+        f = lambda x: scale * (a @ x)
+        x, res = yastn.lin_solver(f, b, 0 * b, ncv=40)
+        assert res.item() < 1e-12 * b.norm().item()
+        assert (a @ x - b / scale).norm() < 1e-12 * (b / scale).norm()
 
 
 @torch_test
