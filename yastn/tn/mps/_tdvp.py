@@ -92,6 +92,8 @@ def tdvp_(psi, H,
         For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
         The size of the Krylov space is adapted to reach ``tol_krylov``.
         If this is not possible with ``ncv_max`` vectors, the step is split into substeps (a warning is emitted once per call).
+        If ``tol_krylov`` is not reached even with ``2 ** max_halvings`` substeps, the step is completed anyway,
+        and a separate warning is emitted once per call; the error estimates are given in ``info``.
         The final superposition of the Krylov vectors is truncated with ``opts_svd``, at a cost of :math:`O((m D)^3)` per bond
         for :math:`m` vectors of bond dimension :math:`D`.
         This makes the method suitable mainly for the initial stage of the evolution, e.g., from a product state,
@@ -256,7 +258,7 @@ def tdvp_(psi, H,
     if not psi.is_canonical(to='first'):
         psi.canonize_(to='first', normalize=False)
 
-    env, current, routine, warned = None, None, None, False
+    env, current, routine, warned = None, None, None, set()  # warnings are emitted once per call
     if yield_initial:
         yield TDVP_out(times[0], times[0], time_independent, dt, 0, _method_name(method))
     # perform time-steps
@@ -273,10 +275,16 @@ def tdvp_(psi, H,
                 info = {'t': t}
                 env = routine(t + ds / 2, ds, info)  # midpoint H for time-dependent problem; returns None
                 infos.append(info)
-                if info['substeps'] > 1 and not warned:
+                if any(err >= opts_krylov['tol_krylov'] for err in info['err']):
+                    if 'unconverged' not in warned:
+                        warnings.warn("TDVP: Krylov error estimate did not reach opts_krylov['tol_krylov'] with "
+                                      "opts_krylov['ncv_max'] vectors and at most 2 ** opts_krylov['max_halvings'] substeps; "
+                                      "see 'err' in TDVP_out.info.", RuntimeWarning, stacklevel=2)
+                        warned.add('unconverged')
+                elif info['substeps'] > 1 and 'substeps' not in warned:
                     warnings.warn("TDVP: Krylov error did not converge within opts_krylov['ncv_max'] vectors; "
                                   "the time step was split into substeps.", RuntimeWarning, stacklevel=2)
-                    warned = True
+                    warned.add('substeps')
             else:
                 step_info.clear()
                 if order == '2nd':

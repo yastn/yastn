@@ -144,7 +144,10 @@ def _krylov_basis(v0, Hs, ds, u, opts):
             _, err = _krylov_coefficients(G[:k + 1, :k + 1], Hm[:k + 1, :k + 1], ds, u, opts['thresh_G'])
             if err < opts['tol_krylov']:
                 break
-        # target w = H v_k - sum_j Hm_jk v_j, over j = k, k - 1 (hermitian) or all j <= k
+        # target w = H v_k - sum_j Hm_jk v_j, over j = k, k - 1 (hermitian) or all j <= k.
+        # The recurrence assumes orthonormal vectors (G = I), which compression breaks; the Galerkin solve in
+        # _expm_coefficients uses the explicit G and Hm, which corrects for it. Coefficients G_js^{-1} Hm[js, k]
+        # (orthogonal to v_j for j in js) were tested and gave no gain in accuracy.
         js = range(max(k - 1, 0), k + 1) if hermitian else range(k + 1)
         target = [[H, vs[k]]] + [[vs[j] * _to_scalar(-Hm[j, k])] for j in js]
         guess = add(*[zipper(h, vs[k], opts_svd=opts_svd_k) for h in Hs])

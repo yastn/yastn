@@ -13,7 +13,7 @@
 
 22-11-2026
 - `yastn.tn.mps.tdvp_` has a new argument `opts_expand` for bond expansion in `method='1site'`;
-  the first variant is controlled bond expansion (CBE).
+  the first variant is controlled bond expansion (CBE). `TDVP_out.info` is also filled for steps with expansion.
 
 19-11-2026
 - new `yastn.tn.mps.projection_error` estimating the projection error of 1-site TDVP for MPS and splitting it into

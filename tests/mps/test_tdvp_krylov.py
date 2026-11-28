@@ -63,8 +63,9 @@ def test_krylov_convergence(config_kwargs):
     errs = []
     for ncv in (3, 5, 7):
         psi = psi0.copy()
-        outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
-                              opts_krylov={'ncv_max': ncv, 'tol_krylov': 1e-15, 'max_halvings': 0}))
+        with pytest.warns(RuntimeWarning, match="did not reach"):  # fixed ncv; tol_krylov is not reachable
+            outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
+                                  opts_krylov={'ncv_max': ncv, 'tol_krylov': 1e-15, 'max_halvings': 0}))
         errs.append(np.linalg.norm(dense_state(psi, leg) - vT))
         assert len(outs[-1].info) == outs[-1].steps == 2
         assert all(info['ncv'] == [ncv] and info['substeps'] == 1 for info in outs[-1].info)
@@ -144,8 +145,9 @@ def test_krylov_loose_vector_compression(config_kwargs):
     vT = exact_evolution(Hd, dense_state(psi0, leg), T)
     for D in (2, 3):
         psi = psi0.copy()
-        infos = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
-                               opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0}))[-1].info
+        with pytest.warns(RuntimeWarning, match="did not reach"):  # the estimate is limited by the compression
+            infos = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
+                                   opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0}))[-1].info
         G_offdiag = max(info['G_offdiag'][0] for info in infos)
         disc_k = max(max(info['discarded_k'][0]) for info in infos)
         err = np.linalg.norm(dense_state(psi, leg) - vT)
@@ -172,7 +174,7 @@ def test_krylov_step_halving(config_kwargs):
 
     # with strongly truncated Krylov vectors, tol_krylov cannot be reached; the number of substeps is still bounded
     psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
-    with pytest.warns(RuntimeWarning, match="split into substeps"):
+    with pytest.warns(RuntimeWarning, match="did not reach"):
         outs = list(mps.tdvp_(psi, H, times=(0, 0.2), dt=0.2, method='krylov', opts_svd={'D_total': 2},
                               opts_krylov={'ncv_max': 4, 'max_halvings': 3}))
     assert outs[-1].info[0]['substeps'] == 2 ** 3
