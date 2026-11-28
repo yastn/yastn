@@ -13,6 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
+import numpy as np
 import pytest
 import yastn
 
@@ -95,8 +96,6 @@ def test_svds_U1_rank4(config_kwargs, dtype):
 @pytest.mark.parametrize('reltol', [0, 1.0e-14])
 def test_svds_U1_kernel(config_kwargs, dtype, reltol):
     """ check lowrank svd vs full-rank svd with truncation. """
-    if reltol == 0:
-        pytest.xfail("reltol=0 will fail to resolve degeneracies due to dim(kernel)>1.")
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2, 3, 4, 5), D=(1, 2, 4, 8, 64, 128))
     config_U1.backend.random_seed(seed=0)  # fix seed for testing
@@ -206,7 +205,6 @@ def test_svds_U1_truncate_multiplets(config_kwargs,part_of_multiplet):
     #
     # There is a multiplet boundary at D=12, so 13th singular triple is part of a multiplet
     if part_of_multiplet == 2:
-        pytest.xfail("Will fail to resolve degeneracies due to partial multiplet.")
         opts = {'reltol': 0.01, 'D_total': 12+part_of_multiplet, 'eps_multiplet': 1e-3}
     else:
         opts = {'reltol': 0.01, 'k': 15, 'D_total': 12+part_of_multiplet, 'eps_multiplet': 1e-3}
@@ -274,13 +272,180 @@ def test_svds_Z2xU1_rank4(config_kwargs, dtype):
     assert l1 == l2
 
 
+def test_svds_gkl_rank4(config_kwargs):
+    """
+    Sectors large enough for Golub-Kahan-Lanczos bidiagonalization, with fused legs of the same signature
+    (a case where the previous implementation, based on scipy, returned inaccurate results).
+    """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_U1.backend.random_seed(seed=0)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(4, 6, 8))
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg, leg.conj(), leg])
+    for nU, sU in ((True, 1), (False, -1)):
+        U1, S1, V1, info = yastn.svds(a, axes=((0, 1), (2, 3)), sU=sU, nU=nU, D_total=8, return_info=True)
+        U0, S0, V0 = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), sU=sU, nU=nU, D_total=8)
+        assert info['krylov_steps'] > 0 and info['converged']
+        assert (S1 - S0).norm() < tol
+        assert (yastn.ncon([U1, S1, V1], [(-0, -1, 1), (1, 2), (2, -2, -3)]) -
+                yastn.ncon([U0, S0, V0], [(-0, -1, 1), (1, 2), (2, -2, -3)])).norm() < tol
+        assert type(S1._data) is type(a._data)  # computed by the backend
+
+
+def test_svds_degenerate_sectors(config_kwargs):
+    """ Identical blocks in sectors -1 and 1: degenerate singular values in different sectors are all found. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_U1.backend.random_seed(seed=0)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(60, 60, 60))
+    b = yastn.rand(config_U1, legs=[leg.conj(), leg])
+    a = yastn.Tensor(config=config_U1, s=(-1, 1))
+    a.set_block(ts=(-1, -1), Ds=(60, 60), val=b[(1, 1)])
+    a.set_block(ts=(1, 1), Ds=(60, 60), val=b[(1, 1)])
+    a.set_block(ts=(0, 0), Ds=(60, 60), val=1e-3 * b[(0, 0)])  # weak, so that the cut does not split a degenerate pair
+    U1, S1, V1 = yastn.svds(a, D_total=10)
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_total=10)
+    assert S1.get_legs(axes=0).D == S0.get_legs(axes=0).D == (5, 5)  # both copies of each pair
+    assert (S1 - S0).norm() < tol
+    assert (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
+
+
+def test_svds_precision(config_kwargs):
+    """ Singular values from 1 down to 1e-12 are resolved to about machine precision times the largest one. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    config.backend.random_seed(seed=0)
+    D, k = 300, 40
+    a = yastn.rand(config, s=(-1, 1), D=[D, D])
+    U, S, V = yastn.linalg.svd(a)
+    vals = [10 ** (-12 * i / (k - 1)) for i in range(k)] + [1e-14] * (D - k)
+    S.set_block(Ds=D, val=vals)
+    a = U @ S @ V
+    U1, S1, V1, info = yastn.svds(a, D_total=k, tol=1e-14, return_info=True)
+    assert info['krylov_steps'] > 0
+    s1 = sorted(S1.to_numpy().diagonal().tolist(), reverse=True)
+    assert max(abs(x - y) for x, y in zip(s1, vals[:k])) < 1e-13
+
+
+def test_svds_edge_cases(config_kwargs):
+    """ compute_uv=False, D_total above the rank, low rank and zero tensors, fused input, Uaxis and Vaxis. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_U1.backend.random_seed(seed=0)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 4, 5))
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg], n=1)
+    for nU in (True, False):
+        S1 = yastn.svds(a, D_total=4, nU=nU, compute_uv=False)
+        U1, S2, V1 = yastn.svds(a, D_total=4, nU=nU)
+        U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_total=4, nU=nU)
+        assert (S1 - S0).norm() < tol and (S2 - S0).norm() < tol and (U1 @ S2 @ V1 - U0 @ S0 @ V0).norm() < tol
+    #
+    U1, S1, V1 = yastn.svds(a, D_total=100)  # all singular triples
+    assert S1.get_shape(axes=0) == yastn.linalg.svd(a)[1].get_shape(axes=0) and (U1 @ S1 @ V1 - a).norm() < tol
+    #
+    U1, S1, V1 = yastn.svds(a, D_total=4, Uaxis=0, Vaxis=-1)
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_total=4)
+    assert (U1.transpose(axes=(1, 0)) @ S1 @ V1.transpose(axes=(1, 0)) - U0 @ S0 @ V0).norm() < tol
+    #
+    # low-rank tensor in a sector large enough for GKL: the Krylov space becomes invariant
+    leg2 = yastn.Leg(config_U1, s=1, t=(0,), D=(200,))
+    x = yastn.rand(config_U1, legs=[leg2.conj(), yastn.Leg(config_U1, s=1, t=(0,), D=(3,))])
+    y = yastn.rand(config_U1, legs=[yastn.Leg(config_U1, s=-1, t=(0,), D=(3,)), leg2])
+    U1, S1, V1 = yastn.svds(x @ y, D_total=10)
+    assert S1.get_shape(axes=0) <= 10 and (U1 @ S1 @ V1 - x @ y).norm() < tol * (x @ y).norm()
+    #
+    U1, S1, V1 = yastn.svds(0 * (x @ y), D_total=10)  # zero tensor
+    assert S1.norm() == 0
+    #
+    b = yastn.rand(config_U1, legs=[leg.conj(), leg, leg.conj(), leg])
+    for mode in ('hard', 'meta'):
+        bf = b.fuse_legs(axes=((0, 1), 2, 3), mode=mode)
+        U1, S1, V1 = yastn.svds(bf, axes=(0, (1, 2)), D_total=5)
+        U0, S0, V0 = yastn.linalg.svd_with_truncation(bf, axes=(0, (1, 2)), D_total=5)
+        assert (S1 - S0).norm() < tol
+        assert (yastn.ncon([U1, S1, V1], [(-0, 1), (1, 2), (2, -1, -2)]) -
+                yastn.ncon([U0, S0, V0], [(-0, 1), (1, 2), (2, -1, -2)])).norm() < tol
+
+
+def test_svds_adaptive(config_kwargs):
+    """ The adaptive number of triples per sector gives the same result as computing max(k, D_total) in every sector. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_U1.backend.random_seed(seed=0)
+    leg = yastn.Leg(config_U1, s=1, t=(-3, -2, -1, 0, 1, 2, 3), D=(50, 60, 70, 80, 70, 60, 50))
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg])
+    for opts in ({'D_total': 30}, {'D_total': 30, 'reltol': 0.5}):
+        U1, S1, V1, info1 = yastn.svds(a, return_info=True, **opts)
+        U2, S2, V2, info2 = yastn.svds(a, return_info=True, adaptive=False, **opts)
+        U0, S0, V0 = yastn.linalg.svd_with_truncation(a, tol=opts.get('reltol', 0), **opts)
+        assert S1.get_legs(axes=0) == S2.get_legs(axes=0) == S0.get_legs(axes=0)
+        assert (S1 - S0).norm() < tol and (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
+        assert sum(info1['k_per_sector'].values()) < sum(info2['k_per_sector'].values())
+    #
+    # largest_gap depends on all computed singular values: no adaptation, i.e., as adaptive=False
+    for opts in ({'D_total': 30, 'largest_gap': True}, {'k': 40, 'D_total': 30, 'largest_gap': True}):
+        U1, S1, V1, info1 = yastn.svds(a, return_info=True, **opts)
+        U2, S2, V2 = yastn.svds(a, adaptive=False, **opts)
+        assert all(n == max(opts.get('k', 1), 30) for n in info1['k_per_sector'].values())
+        assert S1.get_legs(axes=0) == S2.get_legs(axes=0) and (S1 - S2).norm() < tol
+    #
+    # tol=0 (machine precision in the scipy-based version) converges
+    _, S1, _, info1 = yastn.svds(a, D_total=30, tol=0, return_info=True)
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_total=30)
+    assert info1['converged'] and (S1 - S0).norm() < tol
+    #
+    # maxiter limits the number of Krylov spaces of a sector, including continuations of its run
+    for maxiter in (1, 3):
+        _, _, _, info1 = yastn.svds(a, D_total=30, maxiter=maxiter, return_info=True)
+        assert info1['restarts'] <= (maxiter - 1) * 7 and not info1['converged']
+
+
+def test_svds_exact_low_rank(config_kwargs):
+    """
+    A sector of exactly low rank (diagonal): the Krylov space becomes invariant, with M v in the span of U.
+    In the adaptive scheme, the sector starts with fewer triples than its rank, and is continued after the breakdown.
+    A sector with k_block=0 is skipped.
+    """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_U1.backend.random_seed(seed=0)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(100, 100, 100))
+    b = yastn.rand(config_U1, legs=[leg.conj(), leg])
+    a = yastn.Tensor(config=config_U1, s=(-1, 1))
+    a.set_block(ts=(-1, -1), Ds=(100, 100), val=0.05 * b[(-1, -1)])  # largest singular value about 1
+    a.set_block(ts=(1, 1), Ds=(100, 100), val=0.05 * b[(1, 1)])
+    d = [1.4 + 0.02 * i for i in range(10)] + [0] * 90  # rank 10, singular values above the other sectors
+    a.set_block(ts=(0, 0), Ds=(100, 100), val=np.diag(d))
+    U1, S1, V1, info = yastn.svds(a, D_total=12, return_info=True)
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_total=12)
+    assert info['k_per_sector'][(0,)] == 10 and info['converged']
+    assert (S1 - S0).norm() < tol and (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
+    #
+    U1, S1, V1 = yastn.svds(a, D_total=100, k_block={(0,): 0, (-1,): 3, (1,): 3})
+    assert S1.get_legs(axes=0).t == ((-1,), (1,)) and S1.get_legs(axes=0).D == (3, 3)
+    S0 = yastn.linalg.svd_with_truncation(a, D_block=3)[1]
+    for t in ((-1, -1), (1, 1)):
+        assert np.allclose(S1[t].tolist(), S0[t].tolist(), atol=tol)
+
+
+def test_svd_policy_krylov(config_kwargs):
+    """ yastn.linalg.svd with policy='krylov' computes k_block leading singular triples in each sector. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_U1.backend.random_seed(seed=0)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(30, 60, 30))
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg])
+    U1, S1, V1 = yastn.linalg.svd(a, policy='krylov', k_block=5)
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_block=5)
+    assert S1.get_shape(axes=0) == 15 and (S1 - S0).norm() < tol
+    assert (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
+
+
 def test_svds_raise(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 3))
     a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
     with pytest.raises(yastn.YastnError, match="v0 is not supported"):
         yastn.svds(a, D_total=2, v0=a)
-
+    with pytest.raises(yastn.YastnError, match="only which='LM'"):
+        yastn.svds(a, D_total=2, which='SM')
+    with pytest.raises(yastn.YastnError, match="maxiter should be"):
+        yastn.svds(a, D_total=2, maxiter=0)
+    with pytest.warns(DeprecationWarning, match="solver is no longer used"):
+        yastn.svds(a, D_total=2, solver='arpack')
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

@@ -90,6 +90,29 @@ def test_eigs_real_nonhermitian(config_kwargs):
             assert (f(y) - th.item() * y).norm() < 1e-8
 
 
+def test_eigs_restart_conjugate_pair(config_kwargs):
+    """
+    Real non-hermitian operator with eigenvalues 5, 4, 3 +- 1j, ..., and the smallest Krylov space allowed for restarts.
+    At a restart, the complex pair following the two real eigenvalues does not fit in the kept space, and is dropped.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 30
+    T = np.diag(np.concatenate([[5., 4., 3., 3.], rng.uniform(-0.5, 0.5, D - 4)]))
+    T[2, 3], T[3, 2] = 1., -1.  # eigenvalues 3 +- 1j
+    Q = rng.normal(size=(D, D))
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=Q @ T @ np.linalg.inv(Q))
+    f = lambda x: A @ x
+    v0 = yastn.Tensor(config=config, s=(-1,))
+    v0.set_block(Ds=(D,), val=rng.normal(size=D))
+    vals, vecs, info = yastn.eigs(f, v0, k=2, which='LM', ncv=4, maxiter=500, tol=1e-10, return_info=True)
+    assert info['converged'] and info['restarts'] > 0
+    assert np.allclose(sorted(np.real(vals.tolist())), [4, 5], atol=1e-8)
+    for th, y in zip(vals, vecs):
+        assert (f(y) - th.item() * y).norm() < 1e-8 * y.norm()
+
+
 def test_eigs_default_and_small_space(config_kwargs):
     """ Without maxiter, a single Krylov space is built; a small invariant subspace gives exact eigenpairs. """
     config = yastn.make_config(sym='U1', **config_kwargs)

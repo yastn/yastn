@@ -395,7 +395,12 @@ def dtype_to_complex(data):
     return tmp.dtype
 
 
-def svd(data, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
+def svd(data, meta=None, sizes=None, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
+    if meta is None:  # a single dense matrix; reduced SVD
+        if data.device.type == 'mps':
+            U, S, Vh = torch.linalg.svd(data.cpu(), full_matrices=False)
+            return U.to(data.device), S.to(data.device), Vh.to(data.device)
+        return torch.linalg.svd(data, full_matrices=False)
     return kernel_svd.apply(data, meta, sizes, fullrank_uv, ad_decomp_reg, driver, diagnostics)
 
 

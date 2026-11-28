@@ -249,16 +249,12 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     # 2. Global solvers
     verbosity = kwargs.get('verbosity', 0)
     if policy == "krylov":
-        from ..krylov._krylov import svds
+        from ..krylov._svds import svds
         if 'k_block' not in kwargs:
             raise YastnError(policy + " policy in svd requires passing argument k_block.")
-        # Sparse global SVD cannot initialize an all-zero sector. Its partial
-        # result is allowed to omit such sectors.
+        # The partial result is allowed to omit all-zero sectors.
         a = remove_zero_blocks(a)
-        # WIP: BUG for SVDS
-        k_block = min(kwargs['k_block'], min(a.get_shape(axes=0), a.get_shape(axes=1)))
-        U, S, Vh = svds(a, axes=axes, sU=sU, nU=nU, k=k_block, ncv=None, tol=0, which='LM', solver='arpack')
-        return U, S, Vh
+        return svds(a, axes=axes, sU=sU, nU=nU, k_block=kwargs['k_block'], D_total=float('inf'), compute_uv=compute_uv)
 
     # 3. Continue with block-wise SVD
     out_ml, out_mr = _clear_axes(*axes)

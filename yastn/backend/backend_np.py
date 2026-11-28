@@ -391,7 +391,9 @@ def svds_scipy(data, meta, sizes, thresh=None, solver='arpack', **kwargs):
     return Udata, Sdata, Vdata
 
 
-def svd(data, meta, sizes, **kwargs):
+def svd(data, meta=None, sizes=None, **kwargs):
+    if meta is None:  # a single dense matrix; reduced SVD
+        return safe_svd(data)
     real_dtype = data.real.dtype if np.iscomplexobj(data) else data.dtype
     Udata = np.empty((sizes[0],), dtype=data.dtype)
     Sdata = np.empty((sizes[1],), dtype=real_dtype)
