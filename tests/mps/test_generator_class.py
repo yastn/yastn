@@ -230,6 +230,9 @@ def test_generator_raise(config_kwargs):
     with pytest.raises(yastn.YastnError, match="do not contain identity"):
         mps.Generator(N, ops, Is={i: 'Id' for i in range(N)})
         # MPS: operators do not contain identity specified in Is.
+    with pytest.raises(yastn.YastnError, match="single index"):
+        generate.mpo_from_latex("n_{0,1}")
+        # Operator has to have single index as defined by self._map
 
 
 if __name__ == '__main__':

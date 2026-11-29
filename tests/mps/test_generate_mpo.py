@@ -178,7 +178,7 @@ def test_generate_mpo_raise(config_kwargs):
 
     with pytest.raises(yastn.YastnError,
                        match="Hterm: positions should be in 0, 1, ..., N-1."):
-        Hterms = [mps.Hterm(1., positions=[20], operators=[ops.sz()])]
+        Hterms = [mps.Hterm(1., positions=[7], operators=[ops.sz()])]
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,

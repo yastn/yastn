@@ -23,7 +23,7 @@ from ._mps_obc import MpsMpoOBC, MpoPBC
 from ...initialize import ones, eye
 from ...tensor import YastnError
 
-logger = logging.Logger('compression')
+logger = logging.getLogger(__name__)
 
 
 class compression_out(NamedTuple):
@@ -169,7 +169,7 @@ def _compression_(psi, target, method,
             Schmidt_old = Schmidt.copy()
             converged.append(max_dS < Schmidt_tol)
 
-        logger.info('Sweep = %03d  overlap = %0.14f  doverlap = %0.4f  dSchmidt = %0.4f', sweep, overlap, doverlap, max_dS)
+        logger.info('Sweep = %03d  overlap = %s  doverlap = %0.4e  dSchmidt = %s', sweep, overlap, abs(doverlap), max_dS)
 
         if len(converged) > 0 and all(converged):
             break
@@ -254,7 +254,7 @@ def _compression_2site_sweep_(env, opts_svd=None, Schmidt=None):
 
 def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMpoOBC:
     """
-    Apply MPO ``a`` on MPS/MPS ``b``, performing SVD compression during the sweep.
+    Apply MPO ``a`` on MPS/MPO ``b``, performing SVD compression during the sweep.
 
     Perform canonization of ``b`` to the last site.
     Next, sweep back, attaching to it elements of ``a`` one at a time,
@@ -263,7 +263,11 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
 
     Parameters
     ----------
-    a, b: yastn.tn.mps.MpsMpoOBC
+    a: yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC
+        MPO; MpoPBC can only be applied on MPS.
+
+    b: yastn.tn.mps.MpsMpoOBC
+        MPS or MPO.
 
     opts_svd: dict
         truncation parameters for :meth:`yastn.linalg.truncation_mask`.
@@ -278,8 +282,12 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
         The default is ``False``, i.e., returns only MPS/MPO.
         Discarded weight approximates norm of truncated elements normalized by the norm of the untruncated state.
     """
+    if not (isinstance(a, MpoPBC) or (isinstance(a, MpsMpoOBC) and a.nr_phys == 2)):
+        raise YastnError('Zipper: the first argument should be an MPO; applying MPS on MPS/MPO is not supported.')
     if a.N != b.N:
         raise YastnError('Zipper: Mpo and Mpo/Mps must have the same number of sites to be multiplied.')
+    if isinstance(a, MpoPBC) and b.nr_phys != 1:
+        raise YastnError("Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.")
 
     psi = b.shallow_copy()
     psi.canonize_(to='last', normalize=normalize)
@@ -287,11 +295,8 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
         psi.factor = psi.factor * a.factor
 
     if isinstance(a, MpoPBC):
-        if psi.nr_phys != 1:
-            raise YastnError("Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.")
         psi, discarded = _zipper_MpoPBC(a, psi, opts_svd, normalize)
-
-    if isinstance(a, MpsMpoOBC) and a.nr_phys == 2:
+    else:  # MpsMpoOBC with nr_phys == 2
         psi, discarded = _zipper_MpoOBC(a, psi, opts_svd, normalize)
 
     if return_discarded:

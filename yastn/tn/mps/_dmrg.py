@@ -24,7 +24,7 @@ from ._mps_obc import MpsMpoOBC
 from ...krylov import eigs
 from ...tensor import YastnError
 
-logger = logging.Logger('dmrg')
+logger = logging.getLogger(__name__)
 
 
 #################################
@@ -190,7 +190,7 @@ def _dmrg_(psi, H : MpsMpoOBC | Sequence[tuple[MpsMpoOBC, float]], project, meth
             Schmidt_old = Schmidt.copy()
             converged.append(max_dS < Schmidt_tol)
 
-        logger.info(f'Sweep = {sweep:03d}  energy = {E:0.14f}  dE = {dE:0.4f}  dSchmidt = {max_dS}')
+        logger.info('Sweep = %03d  energy = %0.14f  dE = %0.4e  dSchmidt = %s', sweep, E, dE, max_dS)
 
         if len(converged) > 0 and all(converged):
             break

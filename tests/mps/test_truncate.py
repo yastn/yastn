@@ -216,7 +216,7 @@ def test_compression(config_kwargs, tol=1e-12):
         assert 0.6 < vca / vaa  < 1
 
 
-def test_comression_raise(config_kwargs):
+def test_compression_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
     N = 7
     I = mps.product_mpo(ops.I(), N=N)
@@ -247,6 +247,12 @@ def test_comression_raise(config_kwargs):
         H_pbc = mps.Mpo(N, periodic=True)
         mps.zipper(H_pbc, psi0)
         # Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.
+
+    psi = mps.random_mps(I, D_total=4)
+    with pytest.raises(yastn.YastnError, match="first argument should be an MPO"):
+        mps.zipper(psi, psi, opts_svd={'tol': 1e-12})
+    with pytest.raises(yastn.YastnError, match="first argument should be an MPO"):
+        mps.zipper(psi, I, opts_svd={'tol': 1e-12})
 
 
 def test_compression_sum(config_kwargs, tol=1e-10):

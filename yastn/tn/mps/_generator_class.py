@@ -130,7 +130,7 @@ class Generator:
             Options passed to :meth:`yastn.linalg.truncation_mask`.
             It includes information on how to truncate the Schmidt values.
         """
-        parameters = {**self.parameters, **parameters}
+        parameters = {**self.parameters, **(parameters or {})}
         c2 = latex2term(H_str, parameters)
         c3 = self._term2Hterm(c2, self._ops.to_dict(), parameters)
         if opts is None:
@@ -154,7 +154,7 @@ class Generator:
         -------
         yastn.tn.mps.MpsMpoOBC
         """
-        parameters = {**self.parameters, **parameters}
+        parameters = {**self.parameters, **(parameters or {})}
         c3 = self._term2Hterm(templete, self._ops.to_dict(), parameters)
         return generate_mpo(self._I, c3)
 
@@ -187,7 +187,9 @@ class Generator:
                     amplitude *= obj_number[element] if mapindex is None else obj_number[element][mapindex]
                 elif element in obj_yast:
                     # is always a single index for each site
-                    mapindex = self._map[indicies[0]] if len(indicies) == 1 else YastnError("Operator has to have single index as defined by self._map")
+                    if len(indicies) != 1:
+                        raise YastnError("Operator has to have single index as defined by self._map")
+                    mapindex = self._map[indicies[0]]
                     positions.append(mapindex)
                     operators.append(obj_yast[element](mapindex))
                 else:
