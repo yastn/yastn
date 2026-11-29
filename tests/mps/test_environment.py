@@ -77,6 +77,7 @@ def test_env3_update(config_kwargs, tol=1e-12):
     op = mps.random_mpo(I, D_total=16)
     #
     check_env3_measure(psi1, op, psi2, tol)
+    check_env3_measure(psi1, op, psi2, tol, precompute=True)
     check_env3_measure(op, op, op, tol)
     #
     # also for MpoPBC
@@ -86,10 +87,10 @@ def test_env3_update(config_kwargs, tol=1e-12):
     check_env3_measure(psi1, op_pbc, psi2, tol)
 
 
-def check_env3_measure(psi1, op, psi2, tol):
-    """ Test if different overlaps of psi1 and psi2 give consistent results. """
+def check_env3_measure(psi1, op, psi2, tol, precompute=False):
+    """ Test if different overlaps of psi1 and psi2 give consistent results, including measure over several bonds. """
     N = psi1.N
-    env = mps.Env(psi1, [op, psi2])
+    env = mps.Env(psi1, [op, psi2], precompute=precompute)
     env.setup_(to='first')
     env.setup_(to='last')
 
@@ -203,6 +204,48 @@ def test_env_raise(config_kwargs):
         with pytest.raises(yastn.YastnError, match="to should be 'first' or 'last'"):
             env.update_env_(0, to='right')
             # Env: to should be 'first' or 'last'.
+    env = mps.Env(psi12, psi12).setup_(to='first')
+    with pytest.raises(yastn.YastnError, match="to should be 'first' or 'last'"):
+        env.update_env_op_(0, ops.n(spin='u'), to='right')
+        # Env: to should be 'first' or 'last'.
+
+
+def test_env_precompute_cache(config_kwargs, tol=1e-12):
+    """
+    Env with precompute=True caches environments contracted with the MPO tensor of the neighbouring site.
+    Updating the environment drops the cache derived from it, also if clear_site_ was not called.
+    """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    ops.random_seed(seed=0)
+    N = 6
+    I, _, H = fermions_nn_hopping(ops, N, t=-1.0, mu=-0.3)
+    bra = mps.random_mps(I, n=3, D_total=6)
+    ket = mps.random_mps(I, n=3, D_total=5)
+    env = mps.Env(bra, [H, ket], precompute=True).setup_(to='first').setup_(to='last')
+    assert type(env).__name__ == 'Env_mps_mpo_mps_precompute'
+
+    bd = (2, 3)
+    AA = ket.pre_2site(bd, precompute=True)
+    env.Heff2(AA, bd)  # caches F[1, 2, 2] built from F[1, 2], and F[4, 3, 3] built from F[4, 3]
+    assert (1, 2, 2) in env.F and (4, 3, 3) in env.F
+
+    bra[1] = bra[1] * 2.0
+    ket[1] = ket[1] * 3.0
+    bra[4] = bra[4] * 0.5
+    env.update_env_(1, to='last')  # no clear_site_(1)
+    env.update_env_(4, to='first')  # no clear_site_(4)
+    assert (1, 2, 2) not in env.F and (4, 3, 3) not in env.F
+
+    ref_env = mps.Env(bra, [H, ket]).setup_(to='first').setup_(to='last')
+    ref = ref_env.Heff2(ket.pre_2site(bd), bd).fuse_legs(axes=((0, 1), (2, 3)))
+    out = env.Heff2(AA, bd)
+    assert (out - ref).norm() < tol * ref.norm()
+    #
+    # update with the cached environments gives the same result
+    env.update_env_(2, to='last')
+    env.update_env_(3, to='first')
+    for key in [(2, 3), (3, 2)]:
+        assert (env.F[key] - ref_env.F[key]).norm() < tol * ref_env.F[key].norm()
 
 
 if __name__ == '__main__':

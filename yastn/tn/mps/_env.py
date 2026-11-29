@@ -90,9 +90,29 @@ def Env(bra, target, **kwargs):
 
 
 class EnvParent(metaclass=abc.ABCMeta):
+    # Developer notes (internal conventions, not part of the public documentation).
+    #
+    # Environment tensors are stored in the dictionary self.F:
+    #   * F[n - 1, n] is the left environment, contracting all sites up to n - 1;
+    #     F[-1, 0] is the trivial environment at the first edge.
+    #   * F[n + 1, n] is the right environment, contracting all sites from n + 1;
+    #     F[N, N - 1] is the trivial environment at the last edge.
+    #   * Env_mps_mpo_mps_precompute adds cached keys (n - 1, n, n) and (n + 1, n, n), see its get_FL and get_FR.
+    #
+    # Legs of the environment tensors are ordered as:
+    #   * <bra|ket>:                left (bra, ket), right (ket, bra).
+    #   * <bra|mpo|ket>, OBC MPO:   left and right (ket, mpo, bra).
+    #   * <bra|mpo|ket>, PBC MPO:   left and right (ket, mpo, mpo boundary, bra),
+    #                               where the third leg carries the MPO bond closing the periodic boundary.
+    # Code outside of this module relies on this layout: mps.rdm, fpeps/envs/_env_cluster_approximate.py,
+    # and fpeps/envs/_env_ctm_measure.py index env.F directly.
+    #
+    # update_env_ is the only method storing environments in F. It calls update_env_to_last / update_env_to_first,
+    # which return the new environment without modifying F, so that measure can also apply them to
+    # intermediate environments that are not stored.
 
     def __init__(self, bra=None) -> None:
-        """
+        r"""
         Interface for environments of 1D TNs.
         """
         self.config = bra.config
@@ -167,6 +187,22 @@ class EnvParent(metaclass=abc.ABCMeta):
             self.F[n, n - 1] = self.update_env_to_first(self.F[n + 1, n], n)
         else:
             raise YastnError("Env: to should be 'first' or 'last'.")
+
+    @abc.abstractmethod
+    def update_env_to_last(self, vecL, n) -> Tensor:
+        r"""
+        Return the left environment including site ``n``, given the left environment ``vecL`` up to site ``n - 1``.
+
+        It does not modify ``self.F``.
+        """
+
+    @abc.abstractmethod
+    def update_env_to_first(self, vecR, n) -> Tensor:
+        r"""
+        Return the right environment including site ``n``, given the right environment ``vecR`` from site ``n + 1``.
+
+        It does not modify ``self.F``.
+        """
 
     @abc.abstractmethod
     def Heff0(self, C, bd) -> Tensor:
@@ -260,6 +296,12 @@ class Env_sum(EnvParent):
     def update_env_(self, n, to='last'):
         for env in self.envs:
             env.update_env_(n, to)
+
+    def update_env_to_last(self, vecL, n):  # pragma: no cover
+        raise NotImplementedError("Env_sum updates the environments of its terms in update_env_.")
+
+    def update_env_to_first(self, vecR, n):  # pragma: no cover
+        raise NotImplementedError("Env_sum updates the environments of its terms in update_env_.")
 
     def measure(self, bd=(-1, 0)):
         return sum(env.measure(bd) for env in self.envs)
@@ -360,6 +402,8 @@ class Env2(EnvParent):
         Conventions are adapted to application in measure_1site, measure_2site,
         and measure_nsite, consistently with fermionic order.
         """
+        if to not in ('first', 'last'):
+            raise YastnError("Env: to should be 'first' or 'last'.")
         if to == 'first':
             tmp = tensordot(self.ket.A[n], self.F[n + 1, n], axes=(2, 0))
             tmp = tensordot(op, tmp, axes=(1, 1))
@@ -490,11 +534,18 @@ class Env_mps_mpo_mps(EnvParent_3_obc):
         return tmp
 
 
-class Env_mps_mpo_mps_precompute(EnvParent_3_obc):
+class Env_mps_mpo_mps_precompute(Env_mps_mpo_mps):
+    r"""
+    Variant of :class:`Env_mps_mpo_mps` that caches the environments contracted with the MPO tensor of the neighbouring site:
+    ``F[n - 1, n, n]`` is ``F[n - 1, n]`` contracted with ``op[n]`` (see :meth:`get_FL`),
+    and ``F[n + 1, n, n]`` is ``F[n + 1, n]`` contracted with ``op[n]`` (see :meth:`get_FR`).
+    They are reused in consecutive applications of :meth:`Heff1` and :meth:`Heff2`, and in :meth:`update_env_`.
+    """
 
     def clear_site_(self, *args):
         r"""
-        Clear environments pointing from sites whose indices are provided in args.
+        Clear environments pointing from sites whose indices are provided in args,
+        including the cached environments derived from them.
         """
         for n in args:
             self.F.pop((n, n - 1), None)
@@ -503,30 +554,27 @@ class Env_mps_mpo_mps_precompute(EnvParent_3_obc):
             self.F.pop((n, n + 1, n + 1), None)
 
     def update_env_(self, n, to='last'):
-        if to == 'last':
-            if (n - 1, n, n) in self.F:
-                Aket = self.ket.A[n].fuse_legs(axes=((0, 1), 2))
-                Abra = self.bra.A[n].fuse_legs(axes=((0, 1), 2))
-                tmp = tensordot(Aket, self.F[n - 1, n, n], axes=(0, 0))
-                tmp = tmp @ Abra.conj()
-            else:
-                tmp = self.F[n - 1, n] @ self.bra.A[n].conj()
-                tmp = tensordot(self.op.A[n], tmp, axes=((0, 1), (1, 2)))
-                tmp = tensordot(self.ket.A[n], tmp, axes=((0, 1), (2, 1)))
-            self.F[n, n + 1] = tmp
-        elif to == 'first':
-            if (n + 1, n, n) in self.F:
-                Aket = self.ket.A[n].fuse_legs(axes=(0, (1, 2)))
-                Abra = self.bra.A[n].fuse_legs(axes=(0, (1, 2)))
-                tmp = Aket @ self.F[n + 1, n, n]
-                tmp = tensordot(tmp, Abra.conj(), axes=(2, 1))
-            else:
-                tmp = self.ket.A[n] @ self.F[n + 1, n]
-                tmp = tensordot(tmp, self.op.A[n], axes=((2, 1), (2, 3)))
-                tmp = tensordot(tmp, self.bra.A[n].conj(), axes=((3, 1), (1, 2)))
-            self.F[n, n - 1] = tmp
+        r"""
+        Update environment including site ``n``, in the direction given by ``to``.
+
+        Use the cached environment from :meth:`get_FL` or :meth:`get_FR` if it exists.
+        The cached environment derived from the previous ``F[n, n + 1]`` (or ``F[n, n - 1]``) is dropped,
+        so that it gets recalculated from the updated one.
+        """
+        if to == 'last' and (n - 1, n, n) in self.F:
+            Aket = self.ket.A[n].fuse_legs(axes=((0, 1), 2))
+            Abra = self.bra.A[n].fuse_legs(axes=((0, 1), 2))
+            tmp = tensordot(Aket, self.F[n - 1, n, n], axes=(0, 0))
+            self.F[n, n + 1] = tmp @ Abra.conj()
+        elif to == 'first' and (n + 1, n, n) in self.F:
+            Aket = self.ket.A[n].fuse_legs(axes=(0, (1, 2)))
+            Abra = self.bra.A[n].fuse_legs(axes=(0, (1, 2)))
+            tmp = Aket @ self.F[n + 1, n, n]
+            self.F[n, n - 1] = tensordot(tmp, Abra.conj(), axes=(2, 1))
         else:
-            raise YastnError("Env: to should be 'first' or 'last'.")
+            super().update_env_(n, to=to)  # validates to
+        m = n + 1 if to == 'last' else n - 1
+        self.F.pop((n, m, m), None)
 
     def get_FL(self, n):
         if (n - 1, n, n) not in self.F:
