@@ -157,6 +157,23 @@ def test_switch_signature(config_kwargs, remove_blocks):
         # Cannot flip charges of a diagonal tensor. Use diag() first.
 
 
+def test_switch_signature_dense(config_kwargs):
+    config_dense = yastn.make_config(sym='none', **config_kwargs)
+    leg = yastn.Leg(config_dense, s=1, D=(3,))
+    a = yastn.rand(config=config_dense, legs=[leg, leg, leg.conj()])
+    b = a.switch_signature(axes=(0, 2))
+    assert b.s == (-1, 1, 1)
+    assert b.get_legs() == (leg.conj(), leg, leg)
+    assert b.is_consistent()
+    assert yastn.are_independent(a, b)
+    assert (a - b.switch_signature(axes=(0, 2))).norm() < tol
+    assert (a.to_dense() == b.to_dense()).all()  # without charges, the data is unchanged
+    #
+    d = a.fuse_legs(axes=((0, 1), 2), mode='hard')
+    e = d.switch_signature(axes=0)
+    assert (e.unfuse_legs(axes=0) - a.switch_signature(axes=(0, 1))).norm() < tol
+
+
 def test_conj_Z2xU1(config_kwargs):
     #
     # create random complex-valued symmetric tensor with symmetry Z2 x U1

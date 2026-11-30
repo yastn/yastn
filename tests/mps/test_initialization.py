@@ -282,6 +282,25 @@ def test_product_mpo_fermionic(config_kwargs, sym):
         H = mps.product_mpo(term)
         assert (H.to_tensor() - ref.to_tensor()).norm() < 1e-12 * ref.to_tensor().norm()
 
+def test_conj_keep_virtual_signature(config_kwargs):
+    """ conj() and conjugate_transpose() with keep_virtual_signature=True, for fermionic MPS/MPO with a central block. """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 5
+    I = mps.product_mpo(ops.I(), N)
+    for psi in [mps.random_mps(I, n=2, D_total=4, dtype='complex128'),
+                mps.random_mpo(I, D_total=4, dtype='complex128')]:
+        psi.orthogonalize_site_(2, to='last', normalize=False)  # central block A[pC] is present
+        for f in ['conj', 'conjugate_transpose']:
+            phi = getattr(psi, f)(keep_virtual_signature=True)
+            ref = getattr(psi, f)()
+            # signatures of virtual legs are kept; their charges are flipped, as phi carries the conjugate charge
+            assert all(phi[n].s[ax] == psi[n].s[ax] for n in psi.sweep() for ax in (0, 2))
+            assert phi[phi.pC].s == psi[psi.pC].s
+            phi.absorb_central_(to='last')
+            ref.absorb_central_(to='last')
+            assert (phi.to_tensor() - ref.to_tensor()).norm() < 1e-12 * ref.norm()
+
+
 def test_mixed_dims_mpo_and_transpose(config_kwargs):
     N = 5
     config = yastn.make_config(sym='none', **config_kwargs)
@@ -319,6 +338,12 @@ def test_mixed_dims_mpo_and_transpose(config_kwargs):
     assert abs(tmp.imag) < 1e-7
     assert (H.conj().T - H.H).norm() < 1e-12 * H.norm()
     assert (psi_bra.conj() - psi_bra.H).norm() < 1e-12 * psi_bra.norm()
+    #
+    # with keep_virtual_signature=True, the result can be combined with the original MPS/MPO
+    Hc = H.conjugate_transpose(keep_virtual_signature=True)
+    assert all(Hc[n].s[ax] == H[n].s[ax] for n in H.sweep() for ax in (0, 2))
+    assert (H.conj(keep_virtual_signature=True).T - Hc).norm() < 1e-12 * H.norm()
+    assert (Hc.to_tensor() - H.H.to_tensor()).norm() < 1e-12 * H.norm()
     assert (psi_bra.T - psi_bra).norm() < 1e-12 * psi_bra.norm()
     #
     # final tests of transpose

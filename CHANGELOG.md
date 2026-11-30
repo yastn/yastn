@@ -1,6 +1,8 @@
 30-11-2026
 - `yastn.linalg.svd_with_truncation` (also `yastn.Tensor.svd_with_truncation`) has a new argument `return_discarded`;
   if `True`, it also returns the discarded weight, i.e., the norm of truncated singular values divided by the norm of all.
+- `yastn.tn.mps.MpsMpoOBC.conj` and `conjugate_transpose` have a new argument `keep_virtual_signature`;
+  if `True`, signatures of virtual legs are switched back to the original ones, e.g., to allow `H + H.conjugate_transpose(keep_virtual_signature=True)`.
 
 26-11-2026
 - new `yastn.is_full_rank` (also `yastn.Tensor.is_full_rank`) checking if a tensor, as a matrix between two groups of legs,

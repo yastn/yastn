@@ -26,6 +26,14 @@ TENSOR_CLASSES = {"Tensor": Tensor,
                   "DoublePepsTensor": DoublePepsTensor}
 
 
+def _conj_site(ten, keep_virtual_signature):
+    """ Conjugate site tensor or central block; optionally switch signatures of virtual legs back. """
+    ten = ten.conj()
+    if keep_virtual_signature:
+        ten = ten.switch_signature(axes=(0, 1) if ten.ndim == 2 else (0, 2))
+    return ten
+
+
 class _MpsMpoParent:
     r"""
     Parent class with elements common to MPS/MPO with open boundaries, :class:`yastn.tn.mps.MpsMpoOBC`,
@@ -184,16 +192,24 @@ class _MpsMpoParent:
             phi.A[ind] = ten.copy()
         return phi
 
-    def conj(self) -> _MpsMpoParent:
+    def conj(self, keep_virtual_signature=False) -> _MpsMpoParent:
         r"""
         Complex conjugation of MPS/MPO, conjugating all tensors (including the central block, if present).
 
         As in :meth:`yastn.Tensor.conj`, it also flips the signatures of all legs and the charges.
         ``factor`` is real and positive, so it is not changed.
+
+        Parameters
+        ----------
+        keep_virtual_signature : bool
+            If ``True``, switch the signatures of virtual legs back to the original ones,
+            using :meth:`yastn.Tensor.switch_signature`, which is more expensive than conjugation alone.
+            Charges on virtual legs are flipped, consistently with the conjugated total charge.
+            The default is ``False``.
         """
         phi = self.shallow_copy()
         for ind, ten in phi.A.items():
-            phi.A[ind] = ten.conj()
+            phi.A[ind] = _conj_site(ten, keep_virtual_signature)
         return phi
 
     def to_nonsymmetric(self, native=False, key=None) -> _MpsMpoParent:
@@ -246,13 +262,28 @@ class _MpsMpoParent:
             phi.A[n] = phi.A[n].transpose(axes=(0, 3, 2, 1))
         return phi
 
-    def conjugate_transpose(self) -> _MpsMpoParent:
-        """ Transpose and conjugate MPO. For MPS, return self.conj()."""
+    def conjugate_transpose(self, keep_virtual_signature=False) -> _MpsMpoParent:
+        r"""
+        Transpose and conjugate MPO. For MPS, return self.conj().
+
+        As in :meth:`conj<yastn.tn.mps.MpsMpoOBC.conj>`, the signatures of all legs are flipped, including the virtual ones.
+        Hence, by default the result cannot be directly added to an MPO with the original signatures,
+        e.g., ``H + H.H`` raises an error; use ``H + H.conjugate_transpose(keep_virtual_signature=True)``.
+
+        Parameters
+        ----------
+        keep_virtual_signature : bool
+            If ``True``, switch the signatures of virtual legs back to the original ones,
+            using :meth:`yastn.Tensor.switch_signature`, which is more expensive than conjugation alone.
+            The default is ``False``.
+        """
         if self.nr_phys == 1:
-            return self.conj()
+            return self.conj(keep_virtual_signature=keep_virtual_signature)
         phi = self.shallow_copy()
-        for n in phi.sweep(to='last'):
-            phi.A[n] = phi.A[n].transpose(axes=(0, 3, 2, 1)).conj()
+        for ind, ten in phi.A.items():  # includes the central block A[pC], if present
+            if ten.ndim == 4:
+                ten = ten.transpose(axes=(0, 3, 2, 1))
+            phi.A[ind] = _conj_site(ten, keep_virtual_signature)
         return phi
 
     @property
@@ -265,6 +296,7 @@ class _MpsMpoParent:
     @property
     def H(self) -> _MpsMpoParent:
         r""" Transpose and conjugate of MPO. For MPS, return self.conj().
+        Signatures of virtual legs are flipped.
 
         Same as :meth:`self.conjugate_transpose()<yastn.tn.mps.MpsMpoOBC.conjugate_transpose>` """
         return self.conjugate_transpose()

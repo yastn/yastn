@@ -260,7 +260,7 @@ def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
           [0,   0,    0,    0,    1,    0.5j],
           [0,   0,    0,    0,    0,   -1   ]]
     H0 = mpo_hopping_Hterm(config_kwargs, sym, J0)
-    # assert (H0 - H0.H).norm() < tol * H0.norm()  # flip signature of virtual legs?
+    assert (H0 - H0.conjugate_transpose(keep_virtual_signature=True)).norm() < tol * H0.norm()  # H0 is hermitian
     #
     Dmax = 8
     opts_svd = {'tol': 1e-15, 'D_total': Dmax}
