@@ -45,7 +45,7 @@ def Mpo(N, periodic=False) -> MpsMpoOBC | MpoPBC:
     return MpsMpoOBC(N, nr_phys=2)
 
 
-def add(*states, amplitudes=None, **kwargs) -> MpsMpoOBC:
+def add(*states, amplitudes=None) -> MpsMpoOBC:
     r"""
     Linear superposition of several MPS/MPOs with specific amplitudes, i.e., :math:`\sum_j \textrm{amplitudes[j]}{\times}\textrm{states[j]}`.
 
@@ -178,6 +178,8 @@ class MpoPBC(_MpsMpoParent):
     """
 
     def __init__(self, N=1, nr_phys=2):
+        if nr_phys != 2:
+            raise YastnError("MpoPBC: nr_phys should be 2.")
         super().__init__(N=N, nr_phys=2)
 
     def to_tensor(self) -> Tensor:
@@ -202,7 +204,7 @@ class MpoPBC(_MpsMpoParent):
         if self.N == 1:
             return self.factor * ten.trace(axes=(0, 2))
         for n in self.sweep(to='last', df=1):
-            ind = n + 1 if self.nr_phys == 1 else 2 * n
+            ind = 2 * n
             if n == self.last:
                 ten = tensordot(ten, self.A[n], axes=((ind, 0), (0, 2)))
             else:

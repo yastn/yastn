@@ -658,8 +658,7 @@ def tdvp_Kraus_(psi, H, K,
             t = t + ds / 2
             Ht = H if time_independent else H(t)
             Kt = lambda n, dt: K(n, t, dt)
-            envt = env if time_independent else None
-            _tdvp_sweep_2site_Kraus_(psi, Ht, Kt, ds, envt, opts_expmv, opts_svd, opts_svdK)
+            env = _tdvp_sweep_2site_Kraus_(psi, Ht, Kt, ds, env if time_independent else None, opts_expmv, opts_svd, opts_svdK)
             t = t + ds / 2
         yield TDVP_out(t0, t, time_independent, ds, steps)
 

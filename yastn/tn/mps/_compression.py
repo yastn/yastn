@@ -73,8 +73,9 @@ def compression_(psi, target, method='1site',
         * or the sum of the above, e.g., [[MPS], [MPO, MPS], [[MPO, MPO], MPS]].
         * If ``psi`` and ``target`` are MPOs, the MPS in above list is replaced by MPO.
 
-    method : str
+    method : str | yastn.Method
         Which optimization variant to use from ``'1site'``, ``'2site'``.
+        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called after each sweep.
     overlap_tol : float | None
         Convergence tolerance for the change of relative overlap in a single sweep.
         By default is ``None``, in which case overlap convergence is not checked.
@@ -104,7 +105,7 @@ def compression_(psi, target, method='1site',
             * :code:`doverlap` absolute value of relative overlap change in the last sweep.
             * :code:`max_dSchmidt` norm of Schmidt values change on the worst cut in the last sweep.
             * :code:`max_discarded_weight` the largest discarded weight among the bonds in the last '2site' sweep,
-              see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`.
+              see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`; ``None`` for '1site'.
     """
     kwargs["iterator_step"] = kwargs.get("iterator_step", int(iterator))
     tmp = _compression_(psi, target, method,
@@ -138,16 +139,15 @@ def _compression_(psi, target, method,
     if overlap_tol is not None and not overlap_tol > 0:
         raise YastnError('Compression: overlap_tol has to be positive or None.')
 
-    if opts_svd is None and method == '2site':
-        raise YastnError(f"Compression: provide opts_svd for {method} method.")
-
-    if method not in ('1site', '2site'):
-        raise YastnError(f"Compression: method {method} not recognized.")
+    _check_method(str(method), opts_svd)  # validate the input before the first sweep
 
     for sweep in range(1, max_sweeps + 1):
-        if method == '1site':
+        name = str(method)  # method can be yastn.Method updated in place between sweeps
+        _check_method(name, opts_svd)
+        if name == '1site':
+            max_dw = None
             _compression_1site_sweep_(env, Schmidt=Schmidt)
-        else:  # method == '2site'
+        else:  # name == '2site'
             max_dw = _compression_2site_sweep_(env, opts_svd=opts_svd, Schmidt=Schmidt)
 
         psi.factor = 1
@@ -177,6 +177,14 @@ def _compression_(psi, target, method,
         if iterator_step and sweep % iterator_step == 0 and sweep < max_sweeps:
             yield compression_out(sweep, overlap, doverlap, max_dS, max_dw)
     yield compression_out(sweep, overlap, doverlap, max_dS, max_dw)
+
+
+def _check_method(name, opts_svd):
+    """ Validate the name of the compression method; '2site' requires opts_svd. """
+    if name not in ('1site', '2site'):
+        raise YastnError(f"Compression: method {name} not recognized.")
+    if opts_svd is None and name == '2site':
+        raise YastnError(f"Compression: provide opts_svd for {name} method.")
 
 
 def _compression_1site_sweep_(env, Schmidt=None):
@@ -258,8 +266,9 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
         MPO; MpoPBC can only be applied on MPS.
     b : yastn.tn.mps.MpsMpoOBC
         MPS or MPO.
-    opts_svd : dict
+    opts_svd : dict | None
         Truncation parameters for :meth:`yastn.linalg.truncation_mask`.
+        The default is None, which sets truncation tolerance to 1e-14.
     normalize : bool
         Whether to keep track of the norm of the initial state projected on
         the direction of the truncated state; default is ``True``, i.e., sets the norm to :math:`1`.
@@ -280,6 +289,8 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
         raise YastnError('Zipper: Mpo and Mpo/Mps must have the same number of sites to be multiplied.')
     if isinstance(a, MpoPBC) and b.nr_phys != 1:
         raise YastnError("Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.")
+    if opts_svd is None:
+        opts_svd = {'tol': 1e-14}
 
     psi = b.shallow_copy()
     psi.canonize_(to='last', normalize=normalize)

@@ -367,6 +367,14 @@ class Env_sum(EnvParent):
     def charges_missing(self, n):
         return any(env.charges_missing(n) for env in self.envs)
 
+    def shallow_copy(self):
+        r"""
+        A shallow copy of environment class, with shallow copies of the constituent environments.
+        """
+        env = copy.copy(self)
+        env.envs = [x.shallow_copy() for x in self.envs]
+        return env
+
 
 class Env2(EnvParent):
     r"""

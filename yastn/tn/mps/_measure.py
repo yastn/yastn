@@ -16,7 +16,7 @@
 """ Expectation values, overlaps, sampling, and reduced density matrices of MPS/MPO. """
 from __future__ import annotations
 from itertools import groupby, accumulate
-from numbers import Number
+from numbers import Integral, Number
 from typing import Sequence
 
 import numpy as np
@@ -131,7 +131,9 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
     return_float = False
     if sites is None:
         sites = list(range(ket.N))
-    elif isinstance(sites, int):  # single site
+    elif isinstance(sites, Integral):  # single site
+        if not 0 <= sites < ket.N:
+            raise YastnError(f"In mps.measure_1site, site {sites} is outside of the MPS.")
         sites = [sites]
         return_float = True
     else:
@@ -140,6 +142,8 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
     if isinstance(O, dict):
         op = {k: O[k] for k in sites if k in O}
         if len(op) == 0:
+            if return_float:
+                raise YastnError(f"In mps.measure_1site, O has no operator at site {sites[0]}.")
             return {}
         O0 = next(iter(op.values()))
         if any(O0.n != x.n for x in op.values()):
@@ -199,7 +203,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
     return_float = False
     if isinstance(bonds, str):
         pairs = _parse_2site_bonds(bonds, ket.N)
-    elif isinstance(bonds[0], int):  # single bond
+    elif isinstance(bonds[0], Integral):  # single bond
         pairs = [bonds]
         return_float = True
     else:
@@ -270,7 +274,11 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
         env.update_env_op_(n0, O[n0] @ P[n0], to='first')
         results[(n0, n0)] = env.measure(bd=(n0 - 1, n0))
 
-    return results.popitem()[1] if return_float and len(results) > 0 else results
+    if return_float:
+        if len(results) == 0:
+            raise YastnError(f"In mps.measure_2site, O or P has no operator at the sites of bond {tuple(bonds)}.")
+        return results.popitem()[1]
+    return results
 
 
 def _parse_2site_bonds(bonds, N):

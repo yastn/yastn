@@ -157,17 +157,15 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
     if energy_tol is not None and not energy_tol > 0:
         raise YastnError('DMRG: energy_tol has to be positive or None.')
 
-    if method not in ('1site', '2site'):
-        raise YastnError(f"DMRG: dmrg method {method} not recognized.")
-
-    if opts_svd is None and method == '2site':
-        raise YastnError(f"DMRG: provide opts_svd for {method} method.")
+    _check_method(str(method), opts_svd)  # validate the input before the first sweep
 
     for sweep in range(1, max_sweeps + 1):
-        if method == '1site':
+        name = str(method)  # method can be yastn.Method updated in place between sweeps
+        _check_method(name, opts_svd)
+        if name == '1site':
             _dmrg_sweep_1site_(env, opts_eigs=opts_eigs, Schmidt=Schmidt, precompute=precompute)
             max_dw = None
-        else:  # method == '2site'
+        else:  # name == '2site'
             max_dw = _dmrg_sweep_2site_(env, opts_eigs=opts_eigs,
                                         opts_svd=opts_svd, Schmidt=Schmidt, precompute=precompute)
 
@@ -188,8 +186,16 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
         if len(converged) > 0 and all(converged):
             break
         if iterator_step and sweep % iterator_step == 0 and sweep < max_sweeps:
-            yield DMRG_out(sweep, str(method), E, dE, max_dS, max_dw)
-    yield DMRG_out(sweep, str(method), E, dE, max_dS, max_dw)
+            yield DMRG_out(sweep, name, E, dE, max_dS, max_dw)
+    yield DMRG_out(sweep, name, E, dE, max_dS, max_dw)
+
+
+def _check_method(name, opts_svd):
+    """ Validate the name of the DMRG method; '2site' requires opts_svd. """
+    if name not in ('1site', '2site'):
+        raise YastnError(f"DMRG: dmrg method {name} not recognized.")
+    if opts_svd is None and name == '2site':
+        raise YastnError(f"DMRG: provide opts_svd for {name} method.")
 
 
 def _dmrg_sweep_1site_(env, opts_eigs=None, Schmidt=None, precompute=False):

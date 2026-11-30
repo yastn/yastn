@@ -135,6 +135,11 @@ def test_zipper(config_kwargs, tol=1e-12):
         #
         vcab = mps.vdot(c, ab)
         assert abs(vcab ** 2 / vabab + discarded**2 - 1)  <  0.1  # discarded is only an estimate
+        #
+        #  default opts_svd truncates only at tol=1e-14, which is exact here
+        #
+        c = mps.zipper(a, b, normalize=False)
+        assert (c - ab).norm() < 1e-10 * ab.norm()
 
 
 def test_compression(config_kwargs, tol=1e-12):
@@ -239,6 +244,15 @@ def test_compression_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.compression_(psi1, [H, psi0], method='2site')
         # Compression: provide opts_svd for 2site method.
+    for new, msg in [('2site', "provide opts_svd for 2site method"),
+                     ('one-site', "method one-site not recognized")]:
+        # yastn.Method updated in between sweeps is validated before each sweep
+        method = yastn.Method('1site')
+        gen = mps.compression_(psi1, [H, psi0], method=method, max_sweeps=3, iterator=True)
+        next(gen)
+        method.update_(new)
+        with pytest.raises(yastn.YastnError, match=msg):
+            next(gen)
     with pytest.raises(yastn.YastnError):
         psi_Np1 = mps.Mps(N=N+1)
         mps.zipper(H, psi_Np1)

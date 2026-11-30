@@ -433,11 +433,14 @@ def test_MpsMpoOBC_to_tensor(config_kwargs, N):
     if N > 1:
         assert all(not op2.is_canonical(to=to) for to in ['first', 'last'])
 
+    with pytest.raises(yastn.YastnError, match="canonize should be 'first', 'last', or 'balance'"):
+        mps.mps_from_tensor(tpsi, canonize='left')
+
 
 
 def test_MpoPBC_to_tensor(config_kwargs):
     """ Test turning MPS/MPO into a single tensor and back. """
-    config = yastn.make_config(syn='dense', **config_kwargs)
+    config = yastn.make_config(sym='dense', **config_kwargs)
     op = mps.MpoPBC(N=3)
     op[0] = yastn.rand(config, s=(-1, 1, 1, -1), D=(2, 3, 4, 5))
     op[1] = yastn.rand(config, s=(-1, 1, 1, -1), D=(4, 6, 3, 7))
@@ -453,6 +456,9 @@ def test_MpoPBC_to_tensor(config_kwargs):
     assert top.shape == (3, 5)
     mop = op.to_matrix()
     assert mop.shape == (3, 5)
+
+    with pytest.raises(yastn.YastnError, match="MpoPBC: nr_phys should be 2."):
+        mps.MpoPBC(N=3, nr_phys=1)
 
 
 

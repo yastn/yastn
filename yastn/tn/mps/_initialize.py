@@ -323,6 +323,8 @@ def mps_from_tensor(ten, nr_phys=1, canonize='first', opts_svd=None) -> MpsMpoOB
     yastn.tn.mps.MpsMpoOBC
         MPS or MPO representing ``ten``.
     """
+    if canonize not in ('first', 'last', 'balance'):
+        raise YastnError(f"mps_from_tensor: canonize should be 'first', 'last', or 'balance'; got {canonize!r}.")
     N = ten.ndim // nr_phys
     psi = MpsMpoOBC(N, nr_phys=nr_phys)
     ten = ten.add_leg(axis=0, s=-1).add_leg(axis=-nr_phys, s=1)

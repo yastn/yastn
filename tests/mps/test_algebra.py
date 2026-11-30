@@ -216,6 +216,8 @@ def test_add_multiply_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.add(H8c, H8c)
         #  Absorb central block of MpsMpoOBC-s before calling add.
+    with pytest.raises(TypeError):
+        mps.add(psi8, psi8, amplitude=[1, 2])  # misspelled keyword is not silently ignored
 
     with pytest.raises(yastn.YastnError):
         H8 @ psi7

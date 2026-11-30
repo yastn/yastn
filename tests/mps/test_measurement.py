@@ -379,8 +379,8 @@ def test_measure_syntax_raises(config_kwargs):
     out = mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=[(0, 2)])
     assert len(out) == 0 # empty dict
     #
-    out = mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=(0, 2))
-    assert len(out) == 0 # empty dict as well
+    out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=(np.int64(0), np.int64(2)))
+    assert abs(out + 1.0) < 1e-12  # numpy integers also give a single bond
     #
     #  measure_1site syntax
     #
@@ -391,6 +391,9 @@ def test_measure_syntax_raises(config_kwargs):
     assert len(out) == 0
     #
     out = mps.measure_1site(psi3, ops.n(), psi3, sites=1)
+    assert isinstance(out.item(), float)
+    #
+    out = mps.measure_1site(psi3, ops.n(), psi3, sites=np.int64(1))  # numpy integer is a single site
     assert isinstance(out.item(), float)
     #
     #  measure_1site measure_2site raises
@@ -404,6 +407,15 @@ def test_measure_syntax_raises(config_kwargs):
     with pytest.raises(yastn.YastnError,
                        match="In mps.measure_2site, all operators in P should have the same charge."):
         mps.measure_2site(psi3, ops.cp(), {1: ops.n(), 2: ops.c()}, psi3)
+    with pytest.raises(yastn.YastnError,
+                       match="In mps.measure_1site, O has no operator at site 2."):
+        mps.measure_1site(psi3, {1: ops.n()}, psi3, sites=2)
+    with pytest.raises(yastn.YastnError,
+                       match="In mps.measure_1site, site 4 is outside of the MPS."):
+        mps.measure_1site(psi3, ops.n(), psi3, sites=4)
+    with pytest.raises(yastn.YastnError,
+                       match=r"In mps.measure_2site, O or P has no operator at the sites of bond \(0, 2\)."):
+        mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=(0, 2))
     with pytest.raises(yastn.YastnError,
                        match="Number of operators and sites should match."):
         mps.measure_nsite(psi3, ops.cp(), ket=psi3, sites=(1, 2))

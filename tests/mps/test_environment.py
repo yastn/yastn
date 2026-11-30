@@ -170,6 +170,13 @@ def test_env_raise(config_kwargs):
     # miscalcullus
     env = mps.Env(psi12, [[H12, H12], psi12])  # Env_sum
     assert env.factor() == 1
+    #
+    # shallow_copy of Env_sum does not share the environments of its terms
+    env.setup_(to='first')
+    env_copy = env.shallow_copy()
+    env_copy.update_env_(0, to='last')
+    assert all((0, 1) in e.F for e in env_copy.envs)
+    assert all((0, 1) not in e.F for e in env.envs)
 
     with pytest.raises(yastn.YastnError):
         mps.Env(psi12, [psi12, psi12])

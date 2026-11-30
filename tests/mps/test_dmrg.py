@@ -339,6 +339,18 @@ def test_dmrg_raise(config_kwargs):
         # DMRG: provide opts_svd for 2site method.
     with pytest.raises(yastn.YastnError, match="Env_project works only for MPS"):
         mps.dmrg_(psi, H, method='1site', project=[mps.random_mpo(I, D_total=2)])
+    #
+    # yastn.Method updated in between sweeps is validated before each sweep
+    H = mps.generate_mpo(I, [mps.Hterm(-1, [n, n + 1], [ops.z(), ops.z()]) for n in range(6)])
+    for new, msg in [('2site', "provide opts_svd for 2site method"),
+                     ('one-site', "dmrg method one-site not recognized")]:
+        phi = mps.random_mps(I, D_total=4)
+        method = yastn.Method('1site')
+        gen = mps.dmrg_(phi, H, method=method, max_sweeps=3, iterator=True)
+        assert next(gen).method == '1site'
+        method.update_(new)
+        with pytest.raises(yastn.YastnError, match=msg):
+            next(gen)
 
 
 if __name__ == '__main__':
