@@ -71,7 +71,8 @@ def svd_with_truncation(a, axes=(0, 1),
                         eps_multiplet=None,
                         hermitian=False,
                         mask_f=None,
-                        **kwargs) -> tuple['Tensor', 'Tensor', 'Tensor']:
+                        return_discarded=False,
+                        **kwargs) -> tuple['Tensor', 'Tensor', 'Tensor'] | tuple['Tensor', 'Tensor', 'Tensor', Number]:
     r"""
     Split a tensor using an exact singular value decomposition (SVD) into :math:`a = U S V`,
     where the columns of `U` and the rows of `V` form orthonormal bases
@@ -141,9 +142,15 @@ def svd_with_truncation(a, axes=(0, 1),
         If provided, it overrides the default function, and all other parameters are ignored.
         The default is None.
 
+    return_discarded: bool
+        Whether to also return the discarded weight, i.e., the norm of truncated singular values
+        divided by the norm of all singular values, :math:`\|S_{\rm discarded}\| / \|S\|`; it is 0 if :math:`\|S\| = 0`.
+        For a partial SVD (``policy`` other than ``'fullrank'``), it is relative to the computed singular values only.
+        The default is ``False``.
+
     Returns
     -------
-    `U`, `S`, `V`
+    `U`, `S`, `V`, or `U`, `S`, `V`, `discarded` if ``return_discarded=True``.
     """
     verbosity = kwargs.get('verbosity', 0)
     U, S, V = svd(a, axes=axes, sU=sU, nU=nU, policy=policy, D_block=D_block,
@@ -156,9 +163,15 @@ def svd_with_truncation(a, axes=(0, 1),
                             mask_f=mask_f,
                             verbosity=verbosity)
 
+    if return_discarded:
+        nS = S.norm()
+        discarded = Smask.bitwise_not().apply_mask(S, axes=0).norm() / nS if nS else 0.
+
     U, S, V = Smask.apply_mask(U, S, V, axes=(-1, 0, 0))
     U = U.moveaxis(source=-1, destination=Uaxis)
     V = V.moveaxis(source=0, destination=Vaxis)
+    if return_discarded:
+        return U, S, V, discarded
     return U, S, V
 
 
