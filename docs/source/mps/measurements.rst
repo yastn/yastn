@@ -56,6 +56,11 @@ The entropy is counted in bits, i.e., using base-2 logarithm.
 
 .. automethod:: yastn.tn.mps.MpsMpoOBC.get_entropy
 
+Reduced density matrix
+----------------------
+
+.. autofunction:: yastn.tn.mps.rdm
+
 Sampling
 --------
 

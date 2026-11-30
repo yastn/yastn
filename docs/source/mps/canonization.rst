@@ -13,6 +13,10 @@ of the virtual spaces of MPS/MPO.
 
 .. automethod:: yastn.tn.mps.MpsMpoOBC.canonize_
 
+The canonical form can be verified with
+
+.. automethod:: yastn.tn.mps.MpsMpoOBC.is_canonical
+
 The canonization by SVD allows truncating virtual dimension/spaces
 with the lowest weights (smallest singular values).
 

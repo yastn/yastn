@@ -5,6 +5,11 @@ Geometry
 --------
 
 The number of sites of MPS/MPO :code:`psi` can be read as :code:`psi.N` or :code:`len(psi)`.
+
+.. autoproperty:: yastn.tn.mps.MpsMpoOBC.N
+.. autoproperty:: yastn.tn.mps.MpsMpoOBC.first
+.. autoproperty:: yastn.tn.mps.MpsMpoOBC.last
+
 Iterating through sites is supported by
 
 .. automethod:: yastn.tn.mps.MpsMpoOBC.sweep
@@ -19,12 +24,16 @@ as they are contracted along the virtual dimension.
 As such, the global MPS/MPO symmetry is a consequence of the symmetry of local tensors.
 Config of MPS/MPO :code:`psi` can be accessed via property :code:`psi.config`.
 
+.. autoproperty:: yastn.tn.mps.MpsMpoOBC.config
+
 Index convention
 ----------------
 
 MPS is built from tensors with a single physical index and two virtual indices.
 MPO tensors have an additional physical index. The number of physical indices
 can be accessed through the property :code:`psi.nr_phys`.
+
+.. autoproperty:: yastn.tn.mps.MpsMpoOBC.nr_phys
 
 The index convention for MPS/MPO tensors is: `0th` index corresponds to the left virtual space,
 i.e, in the direction of the first MPS/MPO site. `1st` index is physical (ket), and `2nd` index
@@ -71,3 +80,4 @@ A number of functions allow extracting this information directly from MPS/MPO:
 .. automethod:: yastn.tn.mps.MpsMpoOBC.get_bond_charges_dimensions
 .. automethod:: yastn.tn.mps.MpsMpoOBC.get_virtual_legs
 .. automethod:: yastn.tn.mps.MpsMpoOBC.get_physical_legs
+.. automethod:: yastn.tn.mps.MpsMpoOBC.virtual_leg

@@ -172,9 +172,12 @@ class MpoPBC(_MpsMpoParent):
     MPO with `N` sites and periodic boundary conditions,
     where the virtual legs of the first and the last site are connected.
 
-    It can be applied on an MPS with OBC in :meth:`yastn.tn.mps.Env`
-    (and so in :meth:`yastn.tn.mps.measure_mpo`, :meth:`yastn.tn.mps.dmrg_`, or :meth:`yastn.tn.mps.tdvp_`)
-    and in :meth:`yastn.tn.mps.zipper`. Initialize it with :meth:`yastn.tn.mps.Mpo` with ``periodic=True``.
+    It can be applied on an MPS (not an MPO) with OBC in :meth:`yastn.tn.mps.Env`,
+    and so in :meth:`yastn.tn.mps.measure_mpo`, :meth:`yastn.tn.mps.dmrg_`, :meth:`yastn.tn.mps.tdvp_`,
+    and in targets of :meth:`yastn.tn.mps.compression_`; and in :meth:`yastn.tn.mps.zipper`.
+    It is not supported by :meth:`yastn.tn.mps.projection_error`,
+    nor by :meth:`yastn.tn.mps.add` and :meth:`yastn.tn.mps.multiply`.
+    Initialize it with :meth:`yastn.tn.mps.Mpo` with ``periodic=True``.
     """
 
     def __init__(self, N=1, nr_phys=2):

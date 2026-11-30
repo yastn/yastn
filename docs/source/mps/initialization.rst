@@ -15,6 +15,11 @@ The new instances start without any tensors defined.
 .. autofunction:: yastn.tn.mps.Mps
 .. autofunction:: yastn.tn.mps.Mpo
 
+MPO with periodic boundary conditions, created with :code:`yastn.tn.mps.Mpo(N, periodic=True)`,
+is a separate class, supported as an operator acting on MPS in a few functions listed below.
+
+.. autoclass:: yastn.tn.mps.MpoPBC
+
 
 Setting MPS/MPO tensors by hand
 -------------------------------
@@ -133,5 +138,6 @@ For very small systems, it is possible to turn MPS/MPO into a single tensor and
 generate MPS/MPO from a tensor.
 
 .. automethod:: yastn.tn.mps.MpsMpoOBC.to_tensor
+.. automethod:: yastn.tn.mps.MpsMpoOBC.to_matrix
 .. autofunction:: yastn.tn.mps.mps_from_tensor
 .. autofunction:: yastn.tn.mps.mpo_from_tensor
