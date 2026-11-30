@@ -26,7 +26,7 @@ from ...tensor import YastnError
 logger = logging.getLogger(__name__)
 
 
-class compression_out(NamedTuple):
+class Compression_out(NamedTuple):
     r""" Output of :meth:`yastn.tn.mps.compression_`; see there for the description of the fields. """
     sweeps: int = 0
     overlap: float = None
@@ -97,7 +97,7 @@ def compression_(psi, target, method='1site',
 
     Returns
     -------
-    compression_out(NamedTuple) | Generator[compression_out]
+    Compression_out(NamedTuple) | Generator[Compression_out]
         Generator if ``iterator=True``. NamedTuple with fields
 
             * :code:`sweeps` number of performed sweeps.
@@ -146,9 +146,9 @@ def _compression_(psi, target, method,
         _check_method(name, opts_svd)
         if name == '1site':
             max_dw = None
-            _compression_1site_sweep_(env, Schmidt=Schmidt)
+            _compression_sweep_1site_(env, Schmidt=Schmidt)
         else:  # name == '2site'
-            max_dw = _compression_2site_sweep_(env, opts_svd=opts_svd, Schmidt=Schmidt)
+            max_dw = _compression_sweep_2site_(env, opts_svd=opts_svd, Schmidt=Schmidt)
 
         psi.factor = 1
         overlap = env.measure()
@@ -175,8 +175,8 @@ def _compression_(psi, target, method,
         if len(converged) > 0 and all(converged):
             break
         if iterator_step and sweep % iterator_step == 0 and sweep < max_sweeps:
-            yield compression_out(sweep, overlap, doverlap, max_dS, max_dw)
-    yield compression_out(sweep, overlap, doverlap, max_dS, max_dw)
+            yield Compression_out(sweep, overlap, doverlap, max_dS, max_dw)
+    yield Compression_out(sweep, overlap, doverlap, max_dS, max_dw)
 
 
 def _check_method(name, opts_svd):
@@ -187,7 +187,7 @@ def _check_method(name, opts_svd):
         raise YastnError(f"Compression: provide opts_svd for {name} method.")
 
 
-def _compression_1site_sweep_(env, Schmidt=None):
+def _compression_sweep_1site_(env, Schmidt=None):
     r"""
     A single sweep of 1-site variational compression, from the first site to the last and back.
 
@@ -219,11 +219,11 @@ def _compression_1site_sweep_(env, Schmidt=None):
     env.update_env_(n, to=to)
 
 
-def _compression_2site_sweep_(env, opts_svd=None, Schmidt=None):
+def _compression_sweep_2site_(env, opts_svd=None, Schmidt=None):
     r"""
     A single sweep of 2-site variational compression, from the first site to the last and back.
 
-    Analogous to :meth:`_compression_1site_sweep_`, but the bond dimensions are updated
+    Analogous to :meth:`_compression_sweep_1site_`, but the bond dimensions are updated
     and truncated using ``opts_svd``, see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`.
 
     Returns

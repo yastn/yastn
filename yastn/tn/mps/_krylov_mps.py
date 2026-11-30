@@ -30,7 +30,7 @@ from ._measure import measure_overlap, measure_mpo
 from ._mps_obc import add
 from ...tensor import YastnError
 
-KRYLOV_DEFAULTS = {'ncv_max': 8, 'tol_krylov': None, 'thresh_G': 1e-12, 'opts_svd_k': None,
+KRYLOV_DEFAULTS = {'ncv_max': 8, 'krylov_tol': None, 'thresh_G': 1e-12, 'opts_svd_k': None,
                    'max_sweeps_k': 2, 'hermitian': True, 'max_halvings': 4}
 
 
@@ -44,8 +44,8 @@ def _parse_opts_krylov(opts_krylov, opts_svd):
         opts.update(opts_krylov)
     if opts['opts_svd_k'] is None:
         opts['opts_svd_k'] = opts_svd
-    if opts['tol_krylov'] is None:
-        opts['tol_krylov'] = default_tol_krylov(opts_svd, opts['opts_svd_k'])
+    if opts['krylov_tol'] is None:
+        opts['krylov_tol'] = default_krylov_tol(opts_svd, opts['opts_svd_k'])
     if opts['ncv_max'] < 2:
         raise YastnError("TDVP: opts_krylov['ncv_max'] should be at least 2.")
     return opts
@@ -55,7 +55,7 @@ TOL_KRYLOV_FACTOR = 0.1
 TOL_KRYLOV_MIN = 1e-10
 
 
-def default_tol_krylov(opts_svd, opts_svd_k):
+def default_krylov_tol(opts_svd, opts_svd_k):
     r"""
     Default target error of a Krylov step: ``TOL_KRYLOV_FACTOR`` times the largest truncation tolerance ``tol``
     in ``opts_svd`` and ``opts_svd_k``, but not below ``TOL_KRYLOV_MIN``; ``TOL_KRYLOV_MIN`` if neither gives ``tol``.
@@ -76,7 +76,7 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
 
     ``H`` is an MPO or a list of MPOs. ``opts_krylov`` should be already parsed by :func:`_parse_opts_krylov`.
     The time step is split into substeps only if the Krylov error estimate does not converge within ``ncv_max`` vectors.
-    Then, the substep is halved until the estimate, re-evaluated with the same Krylov vectors, is below ``tol_krylov``;
+    Then, the substep is halved until the estimate, re-evaluated with the same Krylov vectors, is below ``krylov_tol``;
     the resulting substep is used for the rest of the step, and halved further if needed,
     but never below ``ds / 2 ** max_halvings``, so that a step has at most ``2 ** max_halvings`` substeps.
     If ``info`` is a dict, it is updated with the details of the step.
@@ -100,11 +100,11 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
         a, err = _krylov_coefficients(G, Hm, dsub, u, opts_krylov['thresh_G'])
         if exact:  # Krylov space is invariant under H
             err = 0.
-        elif err >= opts_krylov['tol_krylov'] and m == opts_krylov['ncv_max']:
+        elif err >= opts_krylov['krylov_tol'] and m == opts_krylov['ncv_max']:
             while dsub > ds_min * (1 + 1e-12):  # the vectors do not depend on dsub
                 dsub = dsub / 2
                 a, err = _krylov_coefficients(G, Hm, dsub, u, opts_krylov['thresh_G'])
-                if err < opts_krylov['tol_krylov']:
+                if err < opts_krylov['krylov_tol']:
                     break
 
         phi = add(*vs, amplitudes=[nrm * x for x in _to_scalars(a)])
@@ -146,7 +146,7 @@ def _krylov_basis(v0, Hs, ds, u, opts):
     for k in range(ncv_max - 1):
         if k > 0:
             _, err = _krylov_coefficients(G[:k + 1, :k + 1], Hm[:k + 1, :k + 1], ds, u, opts['thresh_G'])
-            if err < opts['tol_krylov']:
+            if err < opts['krylov_tol']:
                 break
         # target w = H v_k - sum_j Hm_jk v_j, over j = k, k - 1 (hermitian) or all j <= k.
         # The recurrence assumes orthonormal vectors (G = I), which compression breaks; the Galerkin solve in

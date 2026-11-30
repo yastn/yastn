@@ -211,7 +211,7 @@ def truncate_site_(psi, n, to, opts_svd, normalize=True):
     Returns the norm of the truncated singular values, normalized by the norm of all singular values.
     """
     if psi.pC is not None:
-        raise YastnError('Only one central block is allowed. Attach the existing central block before orthogonalizing site.')
+        raise YastnError('TDVP: only one central block is allowed. Attach the existing central block before truncating site.')
     A = psi[n]
     if to == 'last':
         U, S, V, discarded = svd_with_truncation(A, axes=((0, 1), 2), sU=A.s[2], **opts_svd, return_discarded=True)

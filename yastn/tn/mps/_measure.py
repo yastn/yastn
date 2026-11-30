@@ -133,7 +133,7 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
         sites = list(range(ket.N))
     elif isinstance(sites, Integral):  # single site
         if not 0 <= sites < ket.N:
-            raise YastnError(f"In mps.measure_1site, site {sites} is outside of the MPS.")
+            raise YastnError(f"measure_1site: site {sites} is outside of the MPS.")
         sites = [sites]
         return_float = True
     else:
@@ -143,11 +143,11 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
         op = {k: O[k] for k in sites if k in O}
         if len(op) == 0:
             if return_float:
-                raise YastnError(f"In mps.measure_1site, O has no operator at site {sites[0]}.")
+                raise YastnError(f"measure_1site: O has no operator at site {sites[0]}.")
             return {}
         O0 = next(iter(op.values()))
         if any(O0.n != x.n for x in op.values()):
-            raise YastnError("In mps.measure_1site, all operators in O should have the same charge.")
+            raise YastnError("measure_1site: all operators in O should have the same charge.")
     else:
         op = {k: O for k in sites}
         O0 = O
@@ -212,7 +212,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
     if isinstance(O, dict):
         O0 = next(iter(O.values()))
         if any(O0.n != x.n for x in O.values()):
-            raise YastnError("In mps.measure_2site, all operators in O should have the same charge.")
+            raise YastnError("measure_2site: all operators in O should have the same charge.")
     else:  # is a tensor
         O0 = O
         O = {k: O for k in range(ket.N)}
@@ -220,7 +220,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
     if isinstance(P, dict):
         P0 = next(iter(P.values()))
         if any(P0.n != x.n for x in P.values()):
-            raise YastnError("In mps.measure_2site, all operators in P should have the same charge.")
+            raise YastnError("measure_2site: all operators in P should have the same charge.")
     else:  # is a tensor
         P0 = P
         P = {k: P for k in range(ket.N)}
@@ -276,7 +276,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
 
     if return_float:
         if len(results) == 0:
-            raise YastnError(f"In mps.measure_2site, O or P has no operator at the sites of bond {tuple(bonds)}.")
+            raise YastnError(f"measure_2site: O or P has no operator at the sites of bond {tuple(bonds)}.")
         return results.popitem()[1]
     return results
 
@@ -332,7 +332,7 @@ def measure_nsite(bra, *operators, ket, sites=None) -> Number:
         The expectation value.
     """
     if sites is None or len(operators) != len(sites):
-        raise YastnError("Number of operators and sites should match.")
+        raise YastnError("measure_nsite: number of operators and sites should match.")
     sign = sign_canonical_order(*operators, sites=sites, f_ordered=lambda s0, s1: s0 <= s1)
     n_left = bra.config.sym.add_charges(*(op.n for op in operators), new_signature=-1)
 
@@ -411,15 +411,15 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[
     if not isinstance(projectors, dict) or all(isinstance(x, Tensor) for x in projectors.values()):
         projectors = {site: projectors for site in sites}  # spread projectors over sites
     if set(sites) != set(projectors.keys()):
-        raise YastnError("Projectors not defined for some sites.")
+        raise YastnError("sample: projectors not defined for some sites.")
 
     # change each list of projectors into keys and projectors
     projs_sites = {}
     for k, v in projectors.items():
         if isinstance(v, dict):
             projs_sites[k, 'k'] = list(v.keys())
-            if not all(isinstance(k, int) for k in projs_sites[k, 'k']):
-                raise YastnError("Use integer numbers for projector keys.")
+            if not all(isinstance(k, Integral) for k in projs_sites[k, 'k']):
+                raise YastnError("sample: use integer numbers for projector keys.")
             projs_sites[k, 'p'] = list(v.values())
         else:
             projs_sites[k, 'k'] = list(range(len(v)))
@@ -428,13 +428,13 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[
         for j, pr in enumerate(projs_sites[k, 'p']):
             if pr.ndim == 1:  # vectors need conjugation
                 if abs(pr.norm() - 1) > 1e-10:
-                    raise YastnError("Local states to project on should be normalized.")
+                    raise YastnError("sample: local states to project on should be normalized.")
                 projs_sites[k, 'p'][j] = pr.conj()
             elif pr.ndim == 2:
                 if (pr.n != pr.config.sym.zero()) or abs(pr @ pr - pr).norm() > 1e-10:
-                    raise YastnError("Matrix projectors should be projectors, P @ P == P.")
+                    raise YastnError("sample: matrix projectors should be projectors, P @ P == P.")
             else:
-                raise YastnError("Projectors should consist of vectors with ndim=1 or matrices with ndim=2.")
+                raise YastnError("sample: projectors should consist of vectors with ndim=1 or matrices with ndim=2.")
 
     samples = np.zeros((number, psi.N), dtype=np.int64)
     probabilities = np.ones(number, dtype=np.float64)
@@ -497,7 +497,7 @@ def rdm(psi, *sites) -> Tensor:
     """
     ni, nf = min(sites), max(sites)
     if len(sites) != len(set(sites)) or ni < psi.first or nf > psi.last:
-        raise YastnError("Repeated site or some sites outside of psi.")
+        raise YastnError("rdm: repeated site or some sites outside of psi.")
 
     env = Env2(psi, psi)
     env.setup_(to=(ni - 1, nf + 1))

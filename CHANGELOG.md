@@ -5,7 +5,7 @@
 26-11-2026
 - new `yastn.is_full_rank` (also `yastn.Tensor.is_full_rank`) checking if a tensor, as a matrix between two groups of legs,
   spans the space of the legs on one side, including charge sectors allowed by the legs but without blocks in the tensor.
-- `yastn.tn.mps.tdvp_` with `method='krylov'`: the default `opts_krylov['tol_krylov']` is 0.1 times the truncation
+- `yastn.tn.mps.tdvp_` with `method='krylov'`: the default `opts_krylov['krylov_tol']` is 0.1 times the truncation
   tolerance `opts_svd['tol']` (or `opts_krylov['opts_svd_k']['tol']`, if larger), but not below the previous default 1e-10.
 
 25-11-2026

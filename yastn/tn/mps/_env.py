@@ -17,7 +17,7 @@
 from __future__ import annotations
 import abc
 import copy
-from numbers import Number
+from numbers import Integral, Number
 
 from ._mps_obc import MpsMpoOBC, MpoPBC
 from ...initialize import eye
@@ -154,7 +154,7 @@ class EnvParent(metaclass=abc.ABCMeta):
             for n in self.bra.sweep(to=to):
                 self.update_env_(n, to=to)
         else:
-            if isinstance(to, int):
+            if isinstance(to, Integral):
                 to = (to - 1, to + 1)
             # assume to is a tuple
             for n in range(to[0] + 1):
@@ -476,7 +476,7 @@ class Env_project(Env2):
         super().__init__(bra, proj)
         self.penalty = penalty
         if self.nr_phys != 1:
-            raise YastnError("Env_project works only for MPS, i.e., bra.nr_phys==1. Ask developers if extension needed.")
+            raise YastnError("Env: Env_project works only for MPS, i.e., bra.nr_phys==1. Ask developers if extension needed.")
 
     def Heff1(self, A, n):
         tmp = self.ket.A[n] @ self.F[n + 1, n]

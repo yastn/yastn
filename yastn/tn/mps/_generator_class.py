@@ -63,12 +63,12 @@ class Generator:
         self._ops = operators
         self._map = {i: i for i in range(N)} if map is None else map
         if len(self._map) != N or sorted(self._map.values()) != list(range(N)):
-            raise YastnError("MPS: Map is inconsistent with mps of N sites.")
+            raise YastnError("Generator: map is inconsistent with mps of N sites.")
         self._Is = {k: 'I' for k in self._map.keys()} if Is is None else Is
         if self._Is.keys() != self._map.keys():
-            raise YastnError("MPS: Is is inconsistent with map.")
+            raise YastnError("Generator: Is is inconsistent with map.")
         if not all(hasattr(self._ops, v) and callable(getattr(self._ops, v)) for v in self._Is.values()):
-            raise YastnError("MPS: operators do not contain identity specified in Is.")
+            raise YastnError("Generator: operators do not contain identity specified in Is.")
 
         self._I = Mpo(self.N)
         for label, site in self._map.items():
@@ -195,7 +195,7 @@ class Generator:
                 elif element in obj_yast:
                     # is always a single index for each site
                     if len(indices) != 1:
-                        raise YastnError("Operator has to have single index as defined by self._map")
+                        raise YastnError("Generator: operator has to have single index as defined by self._map.")
                     mapindex = self._map[indices[0]]
                     positions.append(mapindex)
                     operators.append(obj_yast[element](mapindex))

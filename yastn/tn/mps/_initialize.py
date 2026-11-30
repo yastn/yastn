@@ -104,9 +104,9 @@ def _product_MpsMpoOBC(vectors, N=None, nr_phys=1) -> MpsMpoOBC:
     psi = MpsMpoOBC(N=N, nr_phys=nr_phys)
 
     if nr_phys == 1 and any(vec.ndim != 1 for vec in vectors):
-        raise YastnError("Vector should have ndim = 1.")
+        raise YastnError("product_mps: vector should have ndim = 1.")
     if nr_phys == 2 and any(vec.ndim != 2 for vec in vectors):
-        raise YastnError("Operator should have ndim = 2.")
+        raise YastnError("product_mpo: operator should have ndim = 2.")
 
     Nv = len(vectors)
     if Nv != N:
@@ -192,16 +192,16 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
     elif an.size == config.sym.NSYM * (I.N + 1):
         n_profile = an.reshape(I.N + 1, config.sym.NSYM)
     else:
-        raise YastnError("Wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")
+        raise YastnError("random_mps: wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")
 
     nr = tuple(np.round(n_profile[I.N]).astype(np.int64).tolist())
     if nr != config.sym.zero():
-        raise YastnError("The charge on the last virtual leg should be zero.")
+        raise YastnError("random_mps: the charge on the last virtual leg should be zero.")
     n0 = np.round(n_profile[0]).astype(np.int64)
     fn0 = config.sym.fuse(n0.reshape(1, 1, config.sym.NSYM), (1,), 1).ravel()
     n0, fn0 = tuple(n0.tolist()), tuple(fn0.tolist())
     if n0 != fn0:
-        raise YastnError("Charge on the first virtual leg is not consistent with tensor symmetry.")
+        raise YastnError("random_mps: charge on the first virtual leg is not consistent with tensor symmetry.")
 
     psi = Mps(I.N)
     lr = Leg(config, s=1, t=(nr,), D=(1,))
@@ -216,7 +216,7 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
         lr = psi.A[site].get_legs(axes=0).conj()
     if sum(lr.D) == 1:
         return psi
-    raise YastnError("Random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
+    raise YastnError("random_mps: random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
 
 
 def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **kwargs) -> MpsMpoOBC:
@@ -266,7 +266,7 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
         lr = psi.A[site].get_legs(axes=0).conj()
     if sum(lr.D) == 1:
         return psi
-    raise YastnError("Random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
+    raise YastnError("random_mpo: random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
 
 
 def random_dense_mps(N, D, d, **kwargs) -> MpsMpoOBC:

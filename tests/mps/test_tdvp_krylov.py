@@ -63,9 +63,9 @@ def test_krylov_convergence(config_kwargs):
     errs = []
     for ncv in (3, 5, 7):
         psi = psi0.copy()
-        with pytest.warns(RuntimeWarning, match="did not reach"):  # fixed ncv; tol_krylov is not reachable
+        with pytest.warns(RuntimeWarning, match="did not reach"):  # fixed ncv; krylov_tol is not reachable
             outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
-                                  opts_krylov={'ncv_max': ncv, 'tol_krylov': 1e-15, 'max_halvings': 0}))
+                                  opts_krylov={'ncv_max': ncv, 'krylov_tol': 1e-15, 'max_halvings': 0}))
         errs.append(np.linalg.norm(dense_state(psi, leg) - vT))
         assert len(outs[-1].info) == outs[-1].steps == 2
         assert all(info['ncv'] == [ncv] and info['substeps'] == 1 for info in outs[-1].info)
@@ -82,13 +82,13 @@ def test_krylov_convergence(config_kwargs):
 
     # single step without truncation: the error estimate agrees with the true error within an order of magnitude
     ds, v1 = 0.1, exact_evolution(Hd, v0, 0.1)
-    for tol_krylov in (1e-6, 1e-8, 1e-10):
+    for krylov_tol in (1e-6, 1e-8, 1e-10):
         psi = psi0.copy()
         outs = list(mps.tdvp_(psi, H, times=(0, ds), dt=ds, method='krylov', opts_svd=opts_exact,
-                              opts_krylov={'tol_krylov': tol_krylov}))
+                              opts_krylov={'krylov_tol': krylov_tol}))
         info = outs[-1].info[0]
         err = np.linalg.norm(dense_state(psi, leg) - v1)
-        assert info['err'][0] < tol_krylov and 0.1 < info['err'][0] / err < 10
+        assert info['err'][0] < krylov_tol and 0.1 < info['err'][0] / err < 10
     assert abs(info['E'] - np.vdot(v0, Hd @ v0).real) < tol
     assert abs(info['variance'] - (np.linalg.norm(Hd @ v0) ** 2 - info['E'] ** 2)) < tol
 
@@ -166,13 +166,13 @@ def test_krylov_step_halving(config_kwargs):
     vT = exact_evolution(Hd, dense_state(psi, leg), T)
     with pytest.warns(RuntimeWarning, match="split into substeps"):
         outs = list(mps.tdvp_(psi, H, times=(0, T), dt=T, method='krylov', opts_svd=opts_exact,
-                              opts_krylov={'ncv_max': 5, 'tol_krylov': 1e-8, 'max_halvings': 5}))
+                              opts_krylov={'ncv_max': 5, 'krylov_tol': 1e-8, 'max_halvings': 5}))
     info = outs[-1].info[0]
     assert 1 < info['substeps'] <= 2 ** 5 and abs(sum(info['ds']) - T) < 1e-12
     assert all(err < 1e-8 for err in info['err'])
     assert np.linalg.norm(dense_state(psi, leg) - vT) < 1e-7
 
-    # with strongly truncated Krylov vectors, tol_krylov cannot be reached; the number of substeps is still bounded
+    # with strongly truncated Krylov vectors, krylov_tol cannot be reached; the number of substeps is still bounded
     psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
     with pytest.warns(RuntimeWarning, match="did not reach"):
         outs = list(mps.tdvp_(psi, H, times=(0, 0.2), dt=0.2, method='krylov', opts_svd={'D_total': 2},
@@ -229,7 +229,7 @@ def test_krylov_time_dependent_and_imaginary_time(config_kwargs):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)  # substeps are possible for dt = 0.5
         for _ in mps.tdvp_(psi, H, times=np.linspace(0, 5, 6), dt=0.5, u=1, method='krylov', normalize=False,
-                           opts_svd={'tol': 1e-12, 'D_total': 8}, opts_krylov={'tol_krylov': 1e-8}):
+                           opts_svd={'tol': 1e-12, 'D_total': 8}, opts_krylov={'krylov_tol': 1e-8}):
             Es.append(mps.measure_mpo(psi, H, psi).real / mps.measure_overlap(psi, psi).real)
     assert all(e1 < e0 for e0, e1 in zip(Es[:-1], Es[1:]))
     assert 0 < Es[-1] - E0 < 1e-2
@@ -253,16 +253,16 @@ def test_krylov_eigenstate(config_kwargs):
 
 def test_krylov_default_tol(config_kwargs):
     """
-    The default tol_krylov follows the truncation tolerance: fewer Krylov vectors,
+    The default krylov_tol follows the truncation tolerance: fewer Krylov vectors,
     with the error of the evolution still below the truncation tolerance.
     """
     from yastn.tn.mps._krylov_mps import _parse_opts_krylov
-    assert _parse_opts_krylov(None, {'tol': 1e-6})['tol_krylov'] == pytest.approx(1e-7)
-    assert _parse_opts_krylov({'opts_svd_k': {'tol': 1e-4}}, {'tol': 1e-6})['tol_krylov'] == pytest.approx(1e-5)
-    assert _parse_opts_krylov({'opts_svd_k': {'D_total': 4}}, {'tol': 1e-6})['tol_krylov'] == pytest.approx(1e-7)
-    assert _parse_opts_krylov(None, {'D_total': 8})['tol_krylov'] == 1e-10  # no tol
-    assert _parse_opts_krylov(None, {'tol': 1e-14})['tol_krylov'] == 1e-10  # not below the previous default
-    assert _parse_opts_krylov({'tol_krylov': 1e-12}, {'tol': 1e-6})['tol_krylov'] == 1e-12  # explicit value is kept
+    assert _parse_opts_krylov(None, {'tol': 1e-6})['krylov_tol'] == pytest.approx(1e-7)
+    assert _parse_opts_krylov({'opts_svd_k': {'tol': 1e-4}}, {'tol': 1e-6})['krylov_tol'] == pytest.approx(1e-5)
+    assert _parse_opts_krylov({'opts_svd_k': {'D_total': 4}}, {'tol': 1e-6})['krylov_tol'] == pytest.approx(1e-7)
+    assert _parse_opts_krylov(None, {'D_total': 8})['krylov_tol'] == 1e-10  # no tol
+    assert _parse_opts_krylov(None, {'tol': 1e-14})['krylov_tol'] == 1e-10  # not below the previous default
+    assert _parse_opts_krylov({'krylov_tol': 1e-12}, {'tol': 1e-6})['krylov_tol'] == 1e-12  # explicit value is kept
     #
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N, T = 8, 0.5
@@ -273,7 +273,7 @@ def test_krylov_default_tol(config_kwargs):
     list(mps.tdvp_(psi, H, times=(0, 1.0), dt=0.1, method='2site', opts_svd=opts_svd))
     vT = exact_evolution(Hd, dense_state(psi, leg), T)
     ncv = {}
-    for name, opts_krylov in (('strict', {'tol_krylov': 1e-10}), ('default', None)):
+    for name, opts_krylov in (('strict', {'krylov_tol': 1e-10}), ('default', None)):
         phi = psi.copy()
         outs = list(mps.tdvp_(phi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_svd, opts_krylov=opts_krylov))
         ncv[name] = sum(info['ncv'][0] for info in outs[-1].info)

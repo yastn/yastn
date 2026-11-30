@@ -55,23 +55,23 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
                        match="MpsMpoOBC: n should be an integer in 0, 1, ..., N-1."):
         psi3[9] = T3
     with pytest.raises(yastn.YastnError,
-                       match=re.escape("MpsMpoOBC does not have site with index (4, 5).")):
+                       match=re.escape("MpsMpoOBC: does not have site with index (4, 5).")):
         psi3[(4, 5)]
     #
     #  raising in MpsMpoOBC
     with pytest.raises(yastn.YastnError,
-                       match="Number of Mps sites N should be a positive integer."):
+                       match="MpsMpoOBC: number of sites N should be a positive integer."):
         mps.Mps(N=0)
     with pytest.raises(yastn.YastnError,
-                       match="Number of Mps sites N should be a positive integer."):
+                       match="MpsMpoOBC: number of sites N should be a positive integer."):
         mps.Mps(N=3.)
     with pytest.raises(yastn.YastnError,
-                       match="Number of physical legs, nr_phys, should be 1 or 2."):
+                       match="MpsMpoOBC: number of physical legs, nr_phys, should be 1 or 2."):
         mps.MpsMpoOBC(N=5, nr_phys=3)
     #
     #  raising in sweep
     with pytest.raises(yastn.YastnError,
-                       match='"to" in sweep should be in "first" or "last".'):
+                       match="MpsMpoOBC.sweep: to should be 'first' or 'last'."):
         psi = mps.Mps(5)
         psi.sweep(to='center')
 
@@ -110,7 +110,7 @@ def test_product_mps(config_kwargs, tol=1e-12):
         assert mps.measure_1site(psi, ops.n(), psi) == {0: 1.0, 1: 0.0, 2: 1.0, 3: 0.0, 4: 0.0, 5: 1.0, 6: 1.0}
 
         with pytest.raises(yastn.YastnError,
-                           match="Vector should have ndim = 1."):
+                           match="product_mps: vector should have ndim = 1."):
             psi = mps.product_mps(v1.add_leg(), N=4)
 
     psi = mps.random_dense_mps(N=5, D=4, d=3, **config_kwargs)
@@ -137,11 +137,11 @@ def test_product_mpo(config_kwargs, tol=1e-12):
         assert all(I[site].s == (-1, 1, 1, -1) for site in I.sweep())
 
         with pytest.raises(yastn.YastnError,
-                           match="virtual_leg: ind should be 'first' or 'last'"):
+                           match="virtual_leg: to should be 'first' or 'last'"):
             I.virtual_leg('middle')
 
         with pytest.raises(yastn.YastnError,
-                           match="Operator should have ndim = 2."):
+                           match="product_mpo: operator should have ndim = 2."):
             mps.product_mpo(ops.vec_z(val=1), N=8)
 
 
@@ -238,18 +238,18 @@ def test_generate_random_mps(config_kwargs):
     assert psi.get_bond_charges_dimensions() != phi.get_bond_charges_dimensions()
     #
     with pytest.raises(yastn.YastnError,
-                       match="Random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
+                       match="random_mps: random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
         # Impossible number of particles for given N.
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=20)
 
     with pytest.raises(yastn.YastnError,
-                       match=re.escape("Wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")):
+                       match=re.escape("random_mps: wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")):
         n_profile = [5, 4, 3]
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
         # Profile should speficy the first, or all virtual charges.
 
     with pytest.raises(yastn.YastnError,
-                       match="The charge on the last virtual leg should be zero."):
+                       match="random_mps: the charge on the last virtual leg should be zero."):
         n_profile = [0, 0.5, 1, 1, 1.5, 2]
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
         # correct profile is e.g., [2, 1.5, 1, 1, 1, 0]
@@ -258,13 +258,13 @@ def test_generate_random_mps(config_kwargs):
     random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
 
     with pytest.raises(yastn.YastnError,
-                       match="Charge on the first virtual leg is not consistent with tensor symmetry."):
+                       match="random_mps: charge on the first virtual leg is not consistent with tensor symmetry."):
         n_profile = [2, 1.5, 1, 1, 1, 0]
         random_mps_spinless_fermions(config_kwargs, 'Z2', N=5, D_total=4, n=n_profile)
         # for Z2 symmetry, the charge on first virtual leg should be 0 or 1.
 
     with pytest.raises(yastn.YastnError,
-                       match="Random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
+                       match="random_mpo: random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
         ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
         ops.random_seed(seed=0)  # fix seed
         I = mps.product_mpo(ops.I(), 100)  # identity MPS

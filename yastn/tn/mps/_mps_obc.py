@@ -78,19 +78,19 @@ def add(*states, amplitudes=None) -> MpsMpoOBC:
         amplitudes = [1] * len(states)
 
     if len(states) != len(amplitudes):
-        raise YastnError('Number of MpsMpoOBC-s to add must be equal to the number of coefficients in amplitudes.')
+        raise YastnError('add: number of MpsMpoOBC-s to add must be equal to the number of coefficients in amplitudes.')
 
     if any(not isinstance(state, MpsMpoOBC) for state in states):
-        raise YastnError('All added states should be MpsMpoOBC-s.')
+        raise YastnError('add: all added states should be MpsMpoOBC-s.')
 
     phi = MpsMpoOBC(N=states[0].N, nr_phys=states[0].nr_phys)
 
     if any(psi.N != phi.N for psi in states):
-        raise YastnError('All MpsMpoOBC to add must have equal number of sites.')
+        raise YastnError('add: all MpsMpoOBC to add must have equal number of sites.')
     if any(psi.nr_phys != phi.nr_phys for psi in states):
-        raise YastnError('All states to add should be either Mps or Mpo.')
+        raise YastnError('add: all states to add should be either Mps or Mpo.')
     if any(psi.pC is not None for psi in states):
-        raise YastnError('Absorb central block of MpsMpoOBC-s before calling add.')
+        raise YastnError('add: absorb central block of MpsMpoOBC-s before calling add.')
 
     amplitudes = [x * psi.factor for x, psi in zip(amplitudes, states)]
 
@@ -150,18 +150,18 @@ def multiply(a, b, mode=None) -> MpsMpoOBC:
         MPS if ``b`` is an MPS, or MPO if ``b`` is an MPO.
     """
     if not isinstance(a, MpsMpoOBC) or not isinstance(b, MpsMpoOBC):
-        raise YastnError('multiply requires two MpsMpoOBC-s.')
+        raise YastnError('multiply: requires two MpsMpoOBC-s.')
 
     if a.N != b.N:
-        raise YastnError('MpsMpoOBC-s to multiply must have equal number of sites.')
+        raise YastnError('multiply: MpsMpoOBC-s to multiply must have equal number of sites.')
 
     if a.pC is not None or b.pC is not None:
-        raise YastnError('Absorb central blocks of MpsMpoOBC-s before calling multiply.')
+        raise YastnError('multiply: absorb central blocks of MpsMpoOBC-s before calling multiply.')
 
     nr_phys = a.nr_phys + b.nr_phys - 2
 
     if a.nr_phys == 1:
-        raise YastnError(' Multiplication by MPS from left is not supported.')
+        raise YastnError('multiply: multiplication by MPS from left is not supported.')
 
     phi = MpsMpoOBC(N=a.N, nr_phys=nr_phys)
 
@@ -296,7 +296,7 @@ class MpsMpoOBC(_MpsMpoParent):
             The central block at the end of the procedure is normalized to unity.
         """
         if self.pC is not None:
-            raise YastnError('Only one central block is allowed. Attach the existing central block before orthogonalizing site.')
+            raise YastnError('orthogonalize_site_: only one central block is allowed. Attach the existing central block before orthogonalizing site.')
 
         if to == 'first':
             self.pC = (n - 1, n)
@@ -311,7 +311,7 @@ class MpsMpoOBC(_MpsMpoParent):
             #                                 --Q---2            --
             self.A[n], R = self.A[n].qr(axes=(self._ax_lp, self._ax_r), sQ=1, Qaxis=self._ax_r)
         else:
-            raise YastnError('"to" should be in "first" or "last"')
+            raise YastnError("orthogonalize_site_: to should be 'first' or 'last'.")
         nR = R.norm()
         self.A[self.pC] = R / nR if nR else R
         self.factor = 1 if normalize else self.factor * nR

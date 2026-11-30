@@ -87,9 +87,9 @@ def tdvp_(psi, H,
         It is not limited by the projection on the tangent space of the MPS manifold, see :meth:`yastn.tn.mps.projection_error`,
         and has no time-step splitting error for time-independent :math:`H`; ``order`` and ``opts_expmv`` are then ignored.
         For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
-        The size of the Krylov space is adapted to reach ``tol_krylov``.
+        The size of the Krylov space is adapted to reach ``krylov_tol``.
         If this is not possible with ``ncv_max`` vectors, the step is split into substeps (a warning is emitted once per call).
-        If ``tol_krylov`` is not reached even with ``2 ** max_halvings`` substeps, the step is completed anyway,
+        If ``krylov_tol`` is not reached even with ``2 ** max_halvings`` substeps, the step is completed anyway,
         and a separate warning is emitted once per call; the error estimates are given in ``info``.
         The final superposition of the Krylov vectors is truncated with ``opts_svd``, at a cost of :math:`O((m D)^3)` per bond
         for :math:`m` vectors of bond dimension :math:`D`.
@@ -157,7 +157,7 @@ def tdvp_(psi, H,
         Options for ``method='krylov'``. Unspecified options take the default values:
 
             * ``ncv_max`` maximal size of the Krylov space in a time step; the default is 8.
-            * ``tol_krylov`` target error of a time step.
+            * ``krylov_tol`` target error of a time step.
               With :math:`\delta_m` the change of the solution after adding the :math:`m`-th Krylov vector,
               the error is estimated as :math:`\delta_m^2 / \delta_{m-1}`, assuming its geometric decrease with :math:`m`.
               The default is 0.1 times the larger of ``tol`` in ``opts_svd`` and in ``opts_svd_k``, but not below 1e-10,
@@ -263,9 +263,9 @@ def tdvp_(psi, H,
                 info = {'t': t}
                 env = routine(t + ds / 2, ds, info)  # midpoint H for time-dependent problem; returns None
                 infos.append(info)
-                if any(err >= opts_krylov['tol_krylov'] for err in info['err']):
+                if any(err >= opts_krylov['krylov_tol'] for err in info['err']):
                     if 'unconverged' not in warned:
-                        warnings.warn("TDVP: Krylov error estimate did not reach opts_krylov['tol_krylov'] with "
+                        warnings.warn("TDVP: Krylov error estimate did not reach opts_krylov['krylov_tol'] with "
                                       "opts_krylov['ncv_max'] vectors and at most 2 ** opts_krylov['max_halvings'] substeps; "
                                       "see 'err' in TDVP_out.info.", RuntimeWarning, stacklevel=2)
                         warned.add('unconverged')

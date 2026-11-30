@@ -34,9 +34,9 @@ class _MpsMpoParent:
 
     def __init__(self, N=1, nr_phys=1):
         if not isinstance(N, Integral) or N <= 0:
-            raise YastnError('Number of Mps sites N should be a positive integer.')
+            raise YastnError(f'{type(self).__name__}: number of sites N should be a positive integer.')
         if nr_phys not in (1, 2):
-            raise YastnError('Number of physical legs, nr_phys, should be 1 or 2.')
+            raise YastnError(f'{type(self).__name__}: number of physical legs, nr_phys, should be 1 or 2.')
         self._N = N
         self.A = {i: None for i in range(N)}  # dict of mps tensors; indexed by integers
         self.pC = None  # index of the central block, None if it does not exist
@@ -113,14 +113,14 @@ class _MpsMpoParent:
             return range(df, self.N - dl)
         if to == 'first':
             return range(self.N - 1 - dl, df - 1, -1)
-        raise YastnError('"to" in sweep should be in "first" or "last".')
+        raise YastnError(f"{type(self).__name__}.sweep: to should be 'first' or 'last'.")
 
     def __getitem__(self, n) -> Tensor:
         """ Return tensor corresponding to n-th site."""
         try:
             return self.A[n]
         except KeyError as e:
-            raise YastnError(f"MpsMpoOBC does not have site with index {n}.") from e
+            raise YastnError(f"{type(self).__name__}: does not have site with index {n}.") from e
 
     def __setitem__(self, n, tensor):
         """
@@ -129,9 +129,9 @@ class _MpsMpoParent:
         Assigning central block is not supported.
         """
         if not isinstance(n, Integral) or n < self.first or n > self.last:
-            raise YastnError("MpsMpoOBC: n should be an integer in 0, 1, ..., N-1.")
+            raise YastnError(f"{type(self).__name__}: n should be an integer in 0, 1, ..., N-1.")
         if tensor.ndim != self.nr_phys + 2:
-            raise YastnError(f"MpsMpoOBC: Tensor rank should be {self.nr_phys + 2}.")
+            raise YastnError(f"{type(self).__name__}: Tensor rank should be {self.nr_phys + 2}.")
         self.A[n] = tensor
 
     def shallow_copy(self) -> _MpsMpoParent:
@@ -309,7 +309,7 @@ class _MpsMpoParent:
         if ufunc.__name__ == 'multiply':
             lhs, rhs = inputs
             return rhs.__mul__(lhs)
-        raise YastnError(f"Only np.float * Mps is supported; {ufunc.__name__} was called.")
+        raise YastnError(f"{type(self).__name__}: only np.float * Mps is supported; {ufunc.__name__} was called.")
 
     def __neg__(self) -> _MpsMpoParent:
         """ New MPS/MPO multiplied by -1. """
@@ -319,24 +319,24 @@ class _MpsMpoParent:
         """ Divide MPS/MPO by a scalar. """
         return self.__mul__(1 / number)
 
-    def virtual_leg(self, ind):
+    def virtual_leg(self, to):
         r"""
         Return the virtual :class:`yastn.Leg` at the edge of MPS/MPO.
 
         Parameters
         ----------
-        ind : str
+        to : str
             ``'first'`` for the left leg of the first site, or ``'last'`` for the right leg of the last site.
 
         Returns
         -------
         yastn.Leg
         """
-        if ind == 'first':
+        if to == 'first':
             return self.A[self.first].get_legs(axes=0)
-        if ind == 'last':
+        if to == 'last':
             return self.A[self.last].get_legs(axes=2)
-        raise YastnError(f"virtual_leg: ind should be 'first' or 'last'; got {ind!r}.")
+        raise YastnError(f"virtual_leg: to should be 'first' or 'last'; got {to!r}.")
 
     def get_bond_dimensions(self) -> Sequence[int]:
         r"""
@@ -416,7 +416,7 @@ class _MpsMpoParent:
         """
         if d['dict_ver'] == 1:
             if cls.__name__ != d['type']:
-                raise YastnError(f"{cls.__name__} does not match d['type'] == {d['type']}")
+                raise YastnError(f"{cls.__name__}.from_dict: class does not match d['type'] == {d['type']}.")
             psi = cls(N=d['N'], nr_phys=d['nr_phys'])
             psi.factor = d['factor']
             psi.pC = d['pC']

@@ -221,18 +221,18 @@ def test_generator_raise(config_kwargs):
     generate = mps.Generator(N, ops)
     assert (generate.I() - mps.product_mpo(ops.I(), N)).norm() < 1e-12
 
-    with pytest.raises(yastn.YastnError, match="Map is inconsistent"):
+    with pytest.raises(yastn.YastnError, match="Generator: map is inconsistent"):
         mps.Generator(N, ops, map={0: 0, 1: 1, 2: 2, 3: 4})
-        # MPS: Map is inconsistent with mps of N sites.
+        # Generator: map is inconsistent with mps of N sites.
     with pytest.raises(yastn.YastnError, match="Is is inconsistent"):
         mps.Generator(N, ops, Is={0: 'I', 1: 'I'})
-        # MPS: Is is inconsistent with map.
+        # Generator: Is is inconsistent with map.
     with pytest.raises(yastn.YastnError, match="do not contain identity"):
         mps.Generator(N, ops, Is={i: 'Id' for i in range(N)})
-        # MPS: operators do not contain identity specified in Is.
+        # Generator: operators do not contain identity specified in Is.
     with pytest.raises(yastn.YastnError, match="single index"):
         generate.mpo_from_latex("n_{0,1}")
-        # Operator has to have single index as defined by self._map
+        # Generator: operator has to have single index as defined by self._map.
 
 
 if __name__ == '__main__':
