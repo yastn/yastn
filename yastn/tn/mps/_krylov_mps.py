@@ -16,6 +16,10 @@
 """
 Global Krylov time step for MPS: the state is evolved in the span of a few MPS Krylov vectors,
 with all overlaps and matrix elements computed explicitly (no orthogonality assumed).
+
+The small Gram and H matrices in the Krylov space are built and solved with NumPy/SciPy on the CPU,
+outside of the backend. The overlaps are moved there as Python numbers, so the 'krylov' method is not differentiable
+with the torch backend.
 """
 from __future__ import annotations
 import numpy as np

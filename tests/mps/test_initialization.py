@@ -238,7 +238,7 @@ def test_generate_random_mps(config_kwargs):
     assert psi.get_bond_charges_dimensions() != phi.get_bond_charges_dimensions()
     #
     with pytest.raises(yastn.YastnError,
-                       match="Random mps is a zero state. Check parameters, or try running again in this is due to randomness of the initialization."):
+                       match="Random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
         # Impossible number of particles for given N.
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=20)
 
@@ -264,7 +264,7 @@ def test_generate_random_mps(config_kwargs):
         # for Z2 symmetry, the charge on first virtual leg should be 0 or 1.
 
     with pytest.raises(yastn.YastnError,
-                       match="Random mpo is a zero state. Check parameters, or try running again in this is due to randomness of the initialization."):
+                       match="Random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
         ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
         ops.random_seed(seed=0)  # fix seed
         I = mps.product_mpo(ops.I(), 100)  # identity MPS
@@ -419,8 +419,9 @@ def test_MpsMpoOBC_to_tensor(config_kwargs, N):
         assert (psi - psi2).norm() < 1e-10
         assert psi2.is_canonical(to=to)
 
-    psi2 = mps.mps_from_tensor(tpsi, opts_svd={'tol': 1e-13})  # explicit truncation
+    psi2 = mps.mps_from_tensor(tpsi, opts_svd={'tol': 1e-13})  # explicit truncation; canonize = 'first'
     assert (psi - psi2).norm() < 1e-10
+    assert psi2.is_canonical(to='first')
 
     for to in ['first', 'last']:
         op2 = mps.mpo_from_tensor(top, canonize=to)

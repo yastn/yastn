@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 class compression_out(NamedTuple):
+    r""" Output of :meth:`yastn.tn.mps.compression_`; see there for the description of the fields. """
     sweeps: int = 0
     overlap: float = None
     doverlap: float = None
@@ -35,8 +36,8 @@ class compression_out(NamedTuple):
 
 
 def compression_(psi, target, method='1site',
-                overlap_tol=None, Schmidt_tol=None, max_sweeps=1,
-                iterator=False, opts_svd=None, normalize=True, **kwargs):
+                 overlap_tol=None, Schmidt_tol=None, max_sweeps=1,
+                 iterator=False, opts_svd=None, normalize=True, **kwargs):
     r"""
     Perform variational optimization sweeps until convergence to best approximate the target, starting from MPS/MPO :code:`psi`.
 
@@ -59,12 +60,11 @@ def compression_(psi, target, method='1site',
 
     Parameters
     ----------
-    psi: yastn.tn.mps.MpsMpoOBC
+    psi : yastn.tn.mps.MpsMpoOBC
         Initial state. It is updated during execution.
         It is first canonized to the first site, if not provided in such a form.
         State resulting from ``compression_`` is canonized to the first site.
-
-    target: MPS or MPO
+    target : yastn.tn.mps.MpsMpoOBC | Sequence
         Defines target state. The target can be:
 
         * an MPS, e.g. target = MPS or [MPS],
@@ -73,37 +73,38 @@ def compression_(psi, target, method='1site',
         * or the sum of the above, e.g., [[MPS], [MPO, MPS], [[MPO, MPO], MPS]].
         * If ``psi`` and ``target`` are MPOs, the MPS in above list is replaced by MPO.
 
-    method: str
-        Which optimization variant to use from `'1site'`, `'2site'`
-
-    overlap_tol: float
+    method : str
+        Which optimization variant to use from ``'1site'``, ``'2site'``.
+    overlap_tol : float | None
         Convergence tolerance for the change of relative overlap in a single sweep.
-        By default is `None`, in which case overlap convergence is not checked.
-
-    Schmidt_tol: float
+        By default is ``None``, in which case overlap convergence is not checked.
+    Schmidt_tol : float | None
         Convergence tolerance for the change of Schmidt values on the worst cut/bond in a single sweep.
-        By default is `None`, in which case Schmidt values convergence is not checked.
-
-    max_sweeps: int
+        By default is ``None``, in which case Schmidt values convergence is not checked.
+    max_sweeps : int
         Maximal number of sweeps.
-
-    iterator: bool
-        If True, :code:`compression_` returns a generator that would yield output after every sweep.
-        The default is False, in which case  :code:`compression_` sweeps are performed immediately.
-
-    opts_svd: dict
-        Options passed to :meth:`yastn.linalg.svd` used to truncate virtual spaces in :code:`method='2site'`.
+    iterator : bool
+        If ``True``, :code:`compression_` returns a generator that would yield output after every sweep.
+        The default is ``False``, in which case :code:`compression_` sweeps are performed immediately.
+    opts_svd : dict | None
+        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        used to truncate virtual spaces in :code:`method='2site'`. Required for that method.
+    normalize : bool
+        If ``True`` (the default), the resulting ``psi`` is normalized to unity.
+        Otherwise, ``psi`` carries the overlap :math:`\langle \psi | \textrm{target} \rangle` (computed with normalized :math:`\psi`),
+        i.e., it is the projection of the target on the direction of ``psi``.
 
     Returns
     -------
-    compression_out(NamedTuple)
-        NamedTuple with fields
+    compression_out(NamedTuple) | Generator[compression_out]
+        Generator if ``iterator=True``. NamedTuple with fields
 
             * :code:`sweeps` number of performed sweeps.
             * :code:`overlap` overlap after the last sweep.
             * :code:`doverlap` absolute value of relative overlap change in the last sweep.
             * :code:`max_dSchmidt` norm of Schmidt values change on the worst cut in the last sweep.
-            * :code:`max_discarded_weight` norm of discarded_weights on the worst cut in '2site' procedure.
+            * :code:`max_discarded_weight` the largest discarded weight among the bonds in the last '2site' sweep,
+              see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`.
     """
     kwargs["iterator_step"] = kwargs.get("iterator_step", int(iterator))
     tmp = _compression_(psi, target, method,
@@ -113,8 +114,8 @@ def compression_(psi, target, method='1site',
 
 
 def _compression_(psi, target, method,
-                overlap_tol, Schmidt_tol, max_sweeps,
-                opts_svd, normalize, **kwargs):
+                  overlap_tol, Schmidt_tol, max_sweeps,
+                  opts_svd, normalize, **kwargs):
     """ Generator for compression_(). """
     iterator_step = kwargs.get("iterator_step", 0)
 
@@ -138,15 +139,15 @@ def _compression_(psi, target, method,
         raise YastnError('Compression: overlap_tol has to be positive or None.')
 
     if opts_svd is None and method == '2site':
-        raise YastnError("Compression: provide opts_svd for %s method." % method)
+        raise YastnError(f"Compression: provide opts_svd for {method} method.")
 
     if method not in ('1site', '2site'):
-        raise YastnError('Compression: method %s not recognized.' % method)
+        raise YastnError(f"Compression: method {method} not recognized.")
 
     for sweep in range(1, max_sweeps + 1):
         if method == '1site':
             _compression_1site_sweep_(env, Schmidt=Schmidt)
-        else: # method == '2site':
+        else:  # method == '2site'
             max_dw = _compression_2site_sweep_(env, opts_svd=opts_svd, Schmidt=Schmidt)
 
         psi.factor = 1
@@ -180,40 +181,20 @@ def _compression_(psi, target, method,
 
 def _compression_1site_sweep_(env, Schmidt=None):
     r"""
-    Using :code:`method='1site'` DMRG, an MPS :code:`psi` with fixed
-    virtual spaces is variationally optimized to maximize overlap
-    :math:`\langle \psi | \psi_{\textrm{target}}\rangle` with
-    the target MPS :code:`psi_target`.
+    A single sweep of 1-site variational compression, from the first site to the last and back.
 
-    The principal use of this algorithm is an (approximate) compression of large MPS
-    into MPS with smaller virtual dimension/spaces.
-
-    Operator in a form of MPO can be provided in which case algorithm maximizes
-    overlap :math:`\langle \psi | O |\psi_{target}\rangle`.
-
-    It is assumed that the initial MPS :code:`psi` is in the right canonical form.
-    The outer loop sweeps over MPS :code:`psi` updating sites from the first site to the last and back.
+    The state :math:`\psi`, i.e., ``env.bra``, with fixed virtual spaces is updated in place
+    to maximize the overlap with the target defined by the environment ``env``,
+    e.g., :math:`\langle \psi | \psi_{\textrm{target}}\rangle` or :math:`\langle \psi | O |\psi_{\textrm{target}}\rangle`.
+    It is assumed that :math:`\psi` is canonized to the first site and that ``env`` has the right environments set up.
+    At the end, :math:`\psi` is canonized to the first site.
 
     Parameters
     ----------
-    psi: yastn.tn.mps.MpsMpoOBC
-        initial MPS in right canonical form.
-
-    psi_target: yastn.tn.mps.MpsMpoOBC
-        Target MPS.
-
-    env: Env2 or Env3
-        optional environment of tensor network :math:`\langle \psi|\psi_{target} \rangle`
-        or :math:`\langle \psi|O|\psi_{target} \rangle` from the previous run.
-
-    op: yastn.tn.mps.MpsMpoOBC
-        operator acting on :math:`|\psi_{\textrm{target}}\rangle`.
-
-    Returns
-    -------
-    env: yastn.tn.mps.Env2 or yastn.tn.mps.Env3
-        Environment of the network :math:`\langle \psi|\psi_{target} \rangle`
-        or :math:`\langle \psi|O|\psi_{target} \rangle`.
+    env : yastn.tn.mps._env.EnvParent
+        Environment of :math:`\langle \psi | \textrm{target} \rangle`, see :meth:`yastn.tn.mps.Env`.
+    Schmidt : dict | None
+        If a dictionary is provided, it is filled with Schmidt values {bond: values} recorded in the backward sweep.
     """
     bra = env.bra
     for to in ('last', 'first'):
@@ -231,7 +212,17 @@ def _compression_1site_sweep_(env, Schmidt=None):
 
 
 def _compression_2site_sweep_(env, opts_svd=None, Schmidt=None):
-    """ variational update on 2 sites """
+    r"""
+    A single sweep of 2-site variational compression, from the first site to the last and back.
+
+    Analogous to :meth:`_compression_1site_sweep_`, but the bond dimensions are updated
+    and truncated using ``opts_svd``, see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`.
+
+    Returns
+    -------
+    float
+        The largest discarded weight among the bonds.
+    """
     max_disc_weight = -1.
     bra = env.bra
     for to, dn in (('last', 0), ('first', 1)):
@@ -252,35 +243,36 @@ def _compression_2site_sweep_(env, opts_svd=None, Schmidt=None):
     return max_disc_weight
 
 
-def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMpoOBC:
-    """
+def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMpoOBC | tuple[MpsMpoOBC, float]:
+    r"""
     Apply MPO ``a`` on MPS/MPO ``b``, performing SVD compression during the sweep.
 
     Perform canonization of ``b`` to the last site.
     Next, sweep back, attaching to it elements of ``a`` one at a time,
     truncating the resulting bond dimensions along the way.
-    The resulting state is canonized to the first site and normalized to unity.
+    The resulting state is canonized to the first site.
 
     Parameters
     ----------
-    a: yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC
+    a : yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC
         MPO; MpoPBC can only be applied on MPS.
-
-    b: yastn.tn.mps.MpsMpoOBC
+    b : yastn.tn.mps.MpsMpoOBC
         MPS or MPO.
-
-    opts_svd: dict
-        truncation parameters for :meth:`yastn.linalg.truncation_mask`.
-
-    normalize: bool
+    opts_svd : dict
+        Truncation parameters for :meth:`yastn.linalg.truncation_mask`.
+    normalize : bool
         Whether to keep track of the norm of the initial state projected on
         the direction of the truncated state; default is ``True``, i.e., sets the norm to :math:`1`.
         The individual tensors at the end of the procedure are in a proper canonical form.
-
-    return_discarded: bool
+    return_discarded : bool
         Whether to return the approximation discarded weights together with the resulting MPS/MPO.
         The default is ``False``, i.e., returns only MPS/MPO.
         Discarded weight approximates norm of truncated elements normalized by the norm of the untruncated state.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC | tuple[yastn.tn.mps.MpsMpoOBC, float]
+        The resulting MPS/MPO, and the discarded weight if ``return_discarded=True``.
     """
     if not (isinstance(a, MpoPBC) or (isinstance(a, MpsMpoOBC) and a.nr_phys == 2)):
         raise YastnError('Zipper: the first argument should be an MPO; applying MPS on MPS/MPO is not supported.')
@@ -304,10 +296,8 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
     return psi
 
 
-def _zipper_MpoOBC(a, psi, opts_svd, normalize) -> MpsMpoOBC:
-    """
-    Special case of MpoOBC
-    """
+def _zipper_MpoOBC(a, psi, opts_svd, normalize) -> tuple[MpsMpoOBC, float]:
+    """ Zipper for OBC MPO ``a``; returns the result and the discarded weight. """
 
     la, lpsi = a.virtual_leg('last'), psi.virtual_leg('last')
 
@@ -348,10 +338,8 @@ def _zipper_MpoOBC(a, psi, opts_svd, normalize) -> MpsMpoOBC:
     return psi, discarded2_total ** 0.5
 
 
-def _zipper_MpoPBC(a, psi, opts_svd, normalize) -> MpsMpoOBC:
-    """
-    Special case of MpoPBC
-    """
+def _zipper_MpoPBC(a, psi, opts_svd, normalize) -> tuple[MpsMpoOBC, float]:
+    """ Zipper for periodic MPO ``a``; returns the result and the discarded weight. """
     lmpo, lpsi = a.virtual_leg('last'), psi.virtual_leg('last')
 
     tmp = eye(psi.config, legs=lmpo, isdiag=False)
@@ -387,7 +375,7 @@ def _zipper_MpoPBC(a, psi, opts_svd, normalize) -> MpsMpoOBC:
             ntmp = tmp.norm()
             psi.factor = 1 if normalize else psi.factor * ntmp
             if ntmp:
-                tmp = (tmp / ntmp)
+                tmp = tmp / ntmp
             psi[n] = tmp.transpose(axes=(1, 0, 2))
 
     return psi, discarded2_total ** 0.5

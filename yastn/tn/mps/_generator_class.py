@@ -13,6 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
+""" Generator: a convenience class building MPOs from LaTeX-like expressions (legacy). """
 from __future__ import annotations
 
 from ._generate_mpo import Hterm, generate_mpo
@@ -24,38 +25,39 @@ from ...tensor import YastnError
 
 class Generator:
 
-    def __init__(self, N, operators, map=None, Is=None, parameters=None, opts={"tol": 1e-13}):
+    def __init__(self, N, operators, map=None, Is=None, parameters=None, opts=None):
         r"""
         Generator is a convenience class building MPOs from a set of local operators.
 
         Parameters
         ----------
-        N: int
-            number of sites of MPO.
-        operators: object or dict[str, yastn.Tensor]
-            a set of local operators, e.g., an instance of :class:`yastn.operators.Spin12`.
+        N : int
+            Number of sites of MPO.
+        operators : object | dict[str, yastn.Tensor]
+            A set of local operators, e.g., an instance of :class:`yastn.operators.Spin12`.
             Or a dictionary with string-labeled local operators, including at least ``{'I': <identity operator>,...}``.
-        map: dict[int, int]
-            custom labels of N sites indexed from 0 to N-1 , e.g., ``{3: 0, 21: 1, ...}``.
-            If ``None``, the sites are labled as :code:`{site: site for site in range(N)}`.
-        Is: dict[int, str]
+        map : dict[int, int] | None
+            Custom labels of N sites indexed from 0 to N-1 , e.g., ``{3: 0, 21: 1, ...}``.
+            If ``None``, the sites are labeled as :code:`{site: site for site in range(N)}`.
+        Is : dict[int, str] | None
             For each site (using default or custom label), specify identity operator by providing
             its string key as defined in ``operators``.
             If ``None``, assumes ``{i: 'I' for i in range(N)}``, which is compatible with all predefined
             ``operators``.
-        parameters: dict
-            Default parameters used by the interpreters :meth:`Generator.mpo` and :meth:`Generator.mps`.
-            If None, uses default ``{'sites': [*map.keys()]}``.
-        opts: dict
-            used if compression is needed. Options passed to :meth:`yastn.linalg.svd_with_truncation`.
+        parameters : dict | None
+            Default parameters used by the interpreter :meth:`Generator.mpo_from_latex`.
+            If None, uses an empty dict. Names ``'minus'`` and ``'1j'`` are reserved and added to the parameters.
+        opts : dict | None
+            Not used; kept for backward compatibility.
+            Truncation options are passed to :meth:`Generator.mpo_from_latex`.
         """
         # Notes
         # ------
-        # * Names `minus` and `1j` are reserved paramters in self.parameters
+        # * Names `minus` and `1j` are reserved parameters in self.parameters
         # * Write operator `a` on site `3` as `a_{3}`.
-        # * Write element if matrix `A` with indicies `(1,3)` as `A_{1,2}`.
-        # * Write sumation over one index `j` taking values from 1D-array `listA` as `\sum_{j \in listA}`.
-        # * Write sumation over indicies `j0,j1` taking values from 2D-array `listA` as `\sum_{j0,j1 \in listA}`.
+        # * Write element of matrix `A` with indices `(1,3)` as `A_{1,3}`.
+        # * Write summation over one index `j` taking values from 1D-array `listA` as `\sum_{j \in listA}`.
+        # * Write summation over indices `j0,j1` taking values from 2D-array `listA` as `\sum_{j0,j1 \in listA}`.
         # * In an expression only round brackets, i.e., ().
         self.N = N
         self._ops = operators
@@ -78,7 +80,7 @@ class Generator:
         self.parameters["minus"] = -float(1.0)
         self.parameters["1j"] = 1j
 
-        self.opts = opts
+        self.opts = {"tol": 1e-13} if opts is None else opts
 
     def random_seed(self, seed):
         r"""
@@ -86,7 +88,7 @@ class Generator:
 
         Parameters
         ----------
-        seed: int
+        seed : int
             Seed number for random number generator.
         """
         self.config.backend.random_seed(seed)
@@ -107,7 +109,7 @@ class Generator:
         r"""
         Generate a random MPO with bond dimension ``D_total``.
 
-        Equivalent to :meth:`mps.random_mps<yastn.tn.mps.random_mpo>`.
+        Equivalent to :meth:`mps.random_mpo<yastn.tn.mps.random_mpo>`.
         """
         return random_mpo(self._I, D_total=D_total, sigma=sigma, dtype=dtype, **kwargs)
 
@@ -116,38 +118,44 @@ class Generator:
         Convert latex-like string to yastn.tn.mps MPO.
 
         Parameters
-        -----------
-        H_str: str
-            The definition of the MPO given as latex expression. The definition uses string names of the operators given in. The assignment of the location is
+        ----------
+        H_str : str
+            The definition of the MPO given as latex expression. The definition uses string names of the operators given in ``operators``.
+            The assignment of the location is
             given e.g. for ``cp`` operator as ``cp_{j}`` (always with ``{}``-brackets!) for ``cp`` operator acting on site ``j``.
-            The space and * are interpreted as multiplication by a number of by an operator. E.g., to multiply by a number use ``g * cp_j c_{j+1}`` where ``g`` has to be defines in ``parameters`` or writen directly as a number,
+            The space and * are interpreted as multiplication by a number or by an operator.
+            E.g., to multiply by a number use ``g * cp_j c_{j+1}`` where ``g`` has to be defined in ``parameters`` or written directly as a number.
             You can define automatic summation with expression ``\sum_{j \in A}``, where ``A`` has to be iterable, one-dimensional object with specified values of ``j``.
-
-        parameters: dict
+        parameters : dict | None
             Keys for the dict define the expressions that occur in ``H_str``.
-
-        opts: dict
+            They are added to (and take precedence over) the parameters given in the constructor.
+        opts : dict | None
             Options passed to :meth:`yastn.linalg.truncation_mask`.
             It includes information on how to truncate the Schmidt values.
+            The default is None, which sets truncation tolerance to 5e-15.
+
+        Returns
+        -------
+        yastn.tn.mps.MpsMpoOBC
         """
         parameters = {**self.parameters, **(parameters or {})}
         c2 = latex2term(H_str, parameters)
         c3 = self._term2Hterm(c2, self._ops.to_dict(), parameters)
         if opts is None:
-            opts={'tol': 5e-15}
+            opts = {'tol': 5e-15}
         return generate_mpo(self._I, c3, opts)
 
     def mpo_from_templete(self, templete, parameters=None):   # remove from docs (DELETE)
         r"""
         Convert instruction in a form of single_term-s to yastn.tn.mps MPO.
 
-        single_term is a templete which which take named from operators and templetes.
+        single_term is a template, which takes names from operators and templates.
 
         Parameters
-        -----------
-        templete: list
+        ----------
+        templete : list
             List of single_term objects. The object is defined in ._latex2term
-        parameters: dict
+        parameters : dict | None
             Keys for the dict define the expressions that occur in H_str
 
         Returns
@@ -163,16 +171,16 @@ class Generator:
         Helper function to rewrite the instruction given as a list of single_term-s (see _latex2term)
         to a list of Hterm-s (see here).
 
-        Differentiates operators from numberical values.
+        Differentiates operators from numerical values.
 
         Parameters
         ----------
-        c2: list
-            list of single_term-s
-        obj_yastn: dict
-            dictionary with operators for the generator
-        obj_number: dict
-            dictionary with parameters for the generator
+        c2 : list
+            List of single_term-s.
+        obj_yast : dict
+            Dictionary with operators for the generator.
+        obj_number : dict
+            Dictionary with parameters for the generator.
         """
         # can be used with latex-form interpreter or alone.
         Hterm_list = []
@@ -180,16 +188,16 @@ class Generator:
             # create a single Hterm using single_term
             amplitude, positions, operators = float(1), [], []
             for iop in ic.op:
-                element, *indicies = iop
+                element, *indices = iop
                 if element in obj_number:
-                    # can have many indicies for cross terms
-                    mapindex = tuple([self._map[ind] for ind in indicies]) if indicies else None
+                    # can have many indices for cross terms
+                    mapindex = tuple([self._map[ind] for ind in indices]) if indices else None
                     amplitude *= obj_number[element] if mapindex is None else obj_number[element][mapindex]
                 elif element in obj_yast:
                     # is always a single index for each site
-                    if len(indicies) != 1:
+                    if len(indices) != 1:
                         raise YastnError("Operator has to have single index as defined by self._map")
-                    mapindex = self._map[indicies[0]]
+                    mapindex = self._map[indices[0]]
                     positions.append(mapindex)
                     operators.append(obj_yast[element](mapindex))
                 else:
@@ -197,60 +205,3 @@ class Generator:
                     amplitude *= float(element)
             Hterm_list.append(Hterm(amplitude, positions, operators))
         return Hterm_list
-
-    # def mps_from_latex(self, psi_str, vectors=None, parameters=None):
-    #     r"""
-    #     Generate simple mps form the instruction in psi_str.
-
-    #     Parameters
-    #     ----------
-    #     psi_str: str
-    #         instruction in latex-like format
-    #     vectors: dict
-    #         dictionary with vectors for the generator. All should be given as
-    #         a dictionary with elements in a format:
-    #         name: lambda j: tensor
-    #             where
-    #             name - is a name of an element which can be used in psi_str,
-    #             j - single index for lambda function,
-    #             tensor - is a yastn.Tensor with one physical index.
-    #     parameters: dict
-    #         dictionary with parameters for the generator
-
-    #     Returns
-    #     -------
-    #     yastn.tn.mps.MpsMpoOBC
-    #     """
-    #     parameters = {**self.parameters, **parameters}
-    #     c2 = latex2term(psi_str, parameters)
-    #     c3 = self._term2Hterm(c2, vectors, parameters)
-    #     return generate_mps(c3, self.N)
-
-    # def mps_from_templete(self, templete, vectors=None, parameters=None):
-    #     r"""
-    #     Convert instruction in a form of single_term-s to yastn.tn.mps MPO.
-
-    #     single_term is a templete which which take named from operators and templetes.
-
-    #     Parameters
-    #     -----------
-    #     templete: list
-    #         List of single_term objects. The object is defined in ._latex2term
-    #     vectors: dict
-    #         dictionary with vectors for the generator. All should be given as
-    #         a dictionary with elements in a format:
-    #         name: lambda j: tensor
-    #             where
-    #             name - is a name of an element which can be used in psi_str,
-    #             j - single index for lambda function,
-    #             tensor - is a yastn.Tensor with one physical index.
-    #     parameters: dict
-    #         Keys for the dict define the expressions that occur in H_str
-
-    #     Returns
-    #     -------
-    #     yastn.tn.mps.MpsMpoOBC
-    #     """
-    #     parameters = {**self.parameters, **parameters}
-    #     c3 = self._term2Hterm(templete, vectors, parameters)
-    #     return generate_mps(c3, self.N)

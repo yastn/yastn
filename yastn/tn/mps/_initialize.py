@@ -13,6 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
+""" Initialization of MPS and MPO: product states and operators, random states, and conversion from a dense tensor. """
 from __future__ import annotations
 
 import numpy as np
@@ -26,17 +27,21 @@ def product_mps(vectors, N=None) -> MpsMpoOBC:
     r"""
     Generate an MPS with bond-dimension 1 from a list of vectors that get assigned to consecutive MPS sites.
 
-    If ``N`` is provided, vectors are cyclicly iterated to fill in ``N`` MPS sites.
+    If ``N`` is provided, vectors are cyclically iterated to fill in ``N`` MPS sites.
 
     Parameters
     ----------
-    vectors: Sequence[yastn.Tensor] | yastn.Tensor
+    vectors : Sequence[yastn.Tensor] | yastn.Tensor
         Tensors will be attributed to consecutive MPS sites.
         They can have non-zero charges that will be converted into matching MPS virtual legs.
         Each tensor should have ``ndim=1``.
+    N : int | None
+        Number of MPS sites. By default, it is equal to the number of provided ``vectors``.
 
-    N: Optional[int]
-        number of MPS sites. By default, it is equal to the number of provided `vectors`.
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPS with bond dimension 1.
     """
     return _product_MpsMpoOBC(vectors, N=N, nr_phys=1)
 
@@ -45,19 +50,24 @@ def product_mpo(operators, N=None) -> MpsMpoOBC:
     r"""
     Generate an MPO with bond-dimension 1 from a list of operators that get assigned to consecutive MPO sites.
 
-    If ``N`` is provided, operators are cyclicly iterated to fill in ``N`` MPO sites.
+    If ``N`` is provided, operators are cyclically iterated to fill in ``N`` MPO sites.
 
     Parameters
     ----------
-    operators: Sequence[yastn.Tensor] | yastn.Tensor
-        Tensors will be attributed to consecutive MPS sites.
+    operators : Sequence[yastn.Tensor] | yastn.Tensor
+        Tensors will be attributed to consecutive MPO sites.
         They can have non-zero charges, that will be converted into matching MPO virtual legs.
         Fermionic operators are multiplied in the order of the sites, the first acting last,
         as for a single term of :meth:`generate_mpo`.
         Each tensor should have ``ndim=2``.
 
-    N: Optional[int]
-        number of MPO sites. By default, it is equal to the number of provided `operators`.
+    N : int | None
+        Number of MPO sites. By default, it is equal to the number of provided ``operators``.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPO with bond dimension 1.
 
     Example
     -------
@@ -82,8 +92,8 @@ def product_mpo(operators, N=None) -> MpsMpoOBC:
 
 
 def _product_MpsMpoOBC(vectors, N=None, nr_phys=1) -> MpsMpoOBC:
-    """ handles product mpo and mps"""
-    try:  # handle inputing single bare Tensor
+    """ Handles product MPO and MPS. """
+    try:  # handle a single bare Tensor as input
         vectors = list(vectors)
     except TypeError:
         vectors = [vectors]
@@ -122,26 +132,31 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
 
     Parameters
     ----------
-    I: MpsMpoOBC
+    I : yastn.tn.mps.MpsMpoOBC
         MPS or MPO that defines local Hilbert spaces.
-    n: int | tuple[int] | Sequence[number] | Sequence[tulpe[numbers]] | None
+    n : int | tuple[int, ...] | Sequence[Number] | Sequence[tuple[Number, ...]] | None
         Total charge of MPS, which equals the charge on the first virtual leg of MPS.
         Virtual charge bond dimensions along the MPS are drawn from a normal distribution with specified mean.
         ``n`` can be a list that provides the means for all virtual legs (with zero charge on the last leg).
         If ``n`` is a single charge, the means change linearly along the chain from ``n`` to 0.
         If None, which is the default, the MPS charge is set to zero.
-    D_total: int
+    D_total : int
         Largest bond dimension. Note that due to the local (and potentially random) nature of the procedure,
         the desired total bond dimension might not be reached on some bonds, in particular, for higher symmetries.
-    sigma: int
+    sigma : float
         The standard deviation of the normal distribution.
-    distribution: tuple[float, float] | str
+    distribution : tuple[float, float] | str
         Passed to :meth:`yastn.rand`. Range of random numbers, or a string 'normal' for normal distribution.
         The default is (-1, 1).
-    dtype: str
+    dtype : str
         Passed to :meth:`yastn.rand`. Number format, i.e., ``'float64'`` or ``'complex128'``.
-    kwargs: dict
+    kwargs : dict
         Further parameters passed to :meth:`yastn.gaussian_leg`.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        Random MPS (not normalized).
 
     Example
     -------
@@ -201,7 +216,7 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
         lr = psi.A[site].get_legs(axes=0).conj()
     if sum(lr.D) == 1:
         return psi
-    raise YastnError("Random mps is a zero state. Check parameters, or try running again in this is due to randomness of the initialization.")
+    raise YastnError("Random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
 
 
 def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **kwargs) -> MpsMpoOBC:
@@ -214,21 +229,26 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
 
     Parameters
     ----------
-    I: MpsMpoOBC
+    I : yastn.tn.mps.MpsMpoOBC
         MPS or MPO that defines local spaces.
-    D_total: int
+    D_total : int
         Largest bond dimension. Note that due to the random and local nature of the procedure,
         the desired total bond dimension might not be reached on some bonds,
         in particular, for higher symmetries.
-    sigma: int
+    sigma : float
         Standard deviation of a normal distribution from which dimensions of charge sectors are drawn.
-    distribution: tuple[float, float] | str
+    distribution : tuple[float, float] | str
         Passed to :meth:`yastn.rand`. Range of random numbers, or a string 'normal' for normal distribution.
         The default is (-1, 1).
-    dtype: str
+    dtype : str
         Passed to :meth:`yastn.rand`. Number format, i.e., ``'float64'`` or ``'complex128'``.
-    kwargs: dict
+    kwargs : dict
         Further parameters passed to :meth:`yastn.gaussian_leg`.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        Random MPO with zero total charge.
     """
     config = I.config
     n0 = config.sym.zero()
@@ -246,7 +266,7 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
         lr = psi.A[site].get_legs(axes=0).conj()
     if sum(lr.D) == 1:
         return psi
-    raise YastnError("Random mpo is a zero state. Check parameters, or try running again in this is due to randomness of the initialization.")
+    raise YastnError("Random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
 
 
 def random_dense_mps(N, D, d, **kwargs) -> MpsMpoOBC:
@@ -261,7 +281,7 @@ def random_dense_mpo(N, D, d, **kwargs) -> MpsMpoOBC:
     return random_mpo(I, D_total=D)
 
 
-def mps_from_tensor(ten, nr_phys=1, canonize='last', opts_svd=None) -> MpsMpoOBC:
+def mps_from_tensor(ten, nr_phys=1, canonize='first', opts_svd=None) -> MpsMpoOBC:
     r"""
     Generate MPS from a tensor if ``nr_phys=1`` (the default)
     and MPO for ``nr_phys=2``
@@ -284,13 +304,24 @@ def mps_from_tensor(ten, nr_phys=1, canonize='last', opts_svd=None) -> MpsMpoOBC
 
     Parameters
     ----------
-    canonize: str
-        'first', 'last', or 'balance'. The default is 'first'.
-        Canonize to 'first' or 'last' site.
-        For 'balance', square roots of singular values are attached symmetrically to left and right tensors.
-    opts_svd: dict | None
-        Truncate MPS/MPO by passing svd_opts to :meth:`yastn.linalg.truncation_mask`.
+    ten : yastn.Tensor
+        Tensor with ``N * nr_phys`` legs. For an MPO, the ket and bra legs of each site are consecutive,
+        as in the diagram above.
+    nr_phys : int
+        Number of physical legs per site: 1 for MPS (the default) or 2 for MPO.
+    canonize : str
+        ``'first'`` (the default), ``'last'``, or ``'balance'``.
+        Canonize to the first or the last site.
+        For ``'balance'``, square roots of singular values are attached symmetrically to left and right tensors.
+        Note that :meth:`yastn.tn.mps.mpo_from_tensor` uses ``'balance'`` by default.
+    opts_svd : dict | None
+        Truncate MPS/MPO by passing ``opts_svd`` to :meth:`yastn.linalg.truncation_mask`.
         The default is None, which sets truncation tolerance to 1e-14.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPS or MPO representing ``ten``.
     """
     N = ten.ndim // nr_phys
     psi = MpsMpoOBC(N, nr_phys=nr_phys)
@@ -327,6 +358,8 @@ def mps_from_tensor(ten, nr_phys=1, canonize='last', opts_svd=None) -> MpsMpoOBC
 def mpo_from_tensor(ten, canonize='balance', opts_svd=None) -> MpsMpoOBC:
     r"""
     Generate MPO from a tensor.
+
     Shortcut for :meth:`yastn.tn.mps.mps_from_tensor` with ``nr_phys=2``.
+    Note that, unlike there, the default is ``canonize='balance'``.
     """
     return mps_from_tensor(ten, nr_phys=2, canonize=canonize, opts_svd=opts_svd)

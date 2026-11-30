@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
-""" Environments for the <mps| mpo |mps> and <mps|mps>  contractions. """
+""" Expectation values, overlaps, sampling, and reduced density matrices of MPS/MPO. """
 from __future__ import annotations
 from itertools import groupby, accumulate
 from numbers import Number
@@ -33,8 +33,14 @@ def vdot(*args) -> Number:
     or :math:`\langle \textrm{bra}|\textrm{op}|\textrm{ket} \rangle` depending on the number of provided arguments.
 
     Parameters
-    -----------
-    *args: yastn.tn.mps.MpsMpoOBC
+    ----------
+    *args : yastn.tn.mps.MpsMpoOBC
+        ``bra, ket`` or ``bra, op, ket``; see :meth:`yastn.tn.mps.measure_overlap` and :meth:`yastn.tn.mps.measure_mpo`.
+
+    Returns
+    -------
+    Number
+        The overlap or the expectation value.
     """
     if len(args) == 2:
         return measure_overlap(*args)
@@ -50,17 +56,22 @@ def measure_overlap(bra, ket) -> Number:
     physical dimensions, and symmetry.
 
     Parameters
-    -----------
-    bra: yastn.tn.mps.MpsMpoOBC
+    ----------
+    bra : yastn.tn.mps.MpsMpoOBC
         An MPS which will be conjugated.
+    ket : yastn.tn.mps.MpsMpoOBC
+        An MPS.
 
-    ket: yastn.tn.mps.MpsMpoOBC
+    Returns
+    -------
+    Number
+        The overlap.
     """
     env = Env(bra, ket)
     return env.measure(bd=(-1, env.N))
 
 
-def measure_mpo(bra, op: MpsMpoOBC | Sequence[tuple[MpsMpoOBC, Number]], ket) -> Number:
+def measure_mpo(bra, op: MpsMpoOBC | Sequence[MpsMpoOBC], ket) -> Number:
     r"""
     Calculate expectation value :math:`\langle \textrm{bra}|\textrm{op}|\textrm{ket} \rangle`.
 
@@ -69,20 +80,24 @@ def measure_mpo(bra, op: MpsMpoOBC | Sequence[tuple[MpsMpoOBC, Number]], ket) ->
     physical dimensions, and symmetry.
 
     Parameters
-    -----------
-    bra: yastn.tn.mps.MpsMpoOBC
+    ----------
+    bra : yastn.tn.mps.MpsMpoOBC
         An MPS which will be conjugated.
+    op : yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC | Sequence[yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC]
+        An MPO, or a list of MPOs representing their sum.
+    ket : yastn.tn.mps.MpsMpoOBC
+        An MPS.
 
-    op: yastn.tn.mps.MpsMpoOBC or Sequence[tuple(MpsMpoOBC,number)]
-        Operator written as (sums of) MPO.
-
-    ket: yastn.tn.mps.MpsMpoOBC
+    Returns
+    -------
+    Number
+        The expectation value.
     """
     env = Env(bra, [op, ket])
     return env.measure(bd=(-1, env.N))
 
 
-def measure_1site(bra, O, ket, sites=None) -> dict[int, Number]:
+def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
     r"""
     Calculate expectation values :math:`\langle \textrm{bra}|\textrm{O}_i|\textrm{ket} \rangle` for local operator :code:`O` at sites `i`.
 
@@ -93,22 +108,25 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number]:
     For fermionic operators, a Jordan-Wigner string related to the operator charge is included in the contraction.
 
     Parameters
-    -----------
-    bra: yastn.tn.mps.MpsMpoOBC
+    ----------
+    bra : yastn.tn.mps.MpsMpoOBC
         An MPS which will be conjugated.
-
-    O: yastn.Tensor | dict[int, yastn.Tensor]
+    O : yastn.Tensor | dict[int, yastn.Tensor]
         A rank-2 operator, or a dictionary of such operators {site: operator}.
         In the second case, all operators need to have the same charge.
-
-    ket: yastn.tn.mps.MpsMpoOBC
-
-    sites: int | Sequence[int] | None
-        It controls which 1-sites observables to calculate.
+    ket : yastn.tn.mps.MpsMpoOBC
+        An MPS.
+    sites : int | Sequence[int] | None
+        It controls which 1-site observables to calculate.
         If *int* is provided here, compute the expectation value
-        for this single site and return a float.
-        In other cases, a dictionary {site: float} is returned.
+        for this single site and return a number.
+        In other cases, a dictionary {site: number} is returned.
         The default is None, in which case the calculation is done for all sites.
+
+    Returns
+    -------
+    dict[int, Number] | Number
+        Expectation values {site: value}, or a single value if ``sites`` is an int.
     """
     return_float = False
     if sites is None:
@@ -142,7 +160,7 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number]:
     return results.popitem()[1] if return_float else results
 
 
-def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], float] | float:
+def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | Number:
     r"""
     Calculate expectation values :math:`\langle \textrm{bra}|\textrm{O}_i \textrm{P}_j|\textrm{ket} \rangle`
     of local operators :code:`O` and :code:`P` for pairs of lattice sites :math:`i, j`.
@@ -151,19 +169,17 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], float] | f
     Fermionic strings are incorporated for fermionic operators by employing :meth:`yastn.swap_gate`.
 
     Parameters
-    -----------
-    bra: yastn.tn.mps.MpsMpoOBC
+    ----------
+    bra : yastn.tn.mps.MpsMpoOBC
         An MPS which will be conjugated.
-
-    O, P: yastn.Tensor or dict
+    O, P : yastn.Tensor | dict[int, yastn.Tensor]
         Operators with signature (1, -1).
         Each can also be a dictionary {site: operator} with all operators of the same charge.
-
-    ket: yastn.tn.mps.MpsMpoOBC
-
-    bonds: tuple[int, int] | Sequence[tuple[int, int]] | str
+    ket : yastn.tn.mps.MpsMpoOBC
+        An MPS.
+    bonds : tuple[int, int] | Sequence[tuple[int, int]] | str
         Which 2-site correlators to calculate.
-        For a single bond, tuple[int, int], return float. Otherwise, return dict[bond, float].
+        For a single bond, tuple[int, int], return a number. Otherwise, return dict[bond, number].
         It is possible to provide a string to build a list of bonds as:
 
         * '<' for all i < j.
@@ -174,6 +190,11 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], float] | f
         * 'p' to include PBC terms in 'rx'.
 
         The default is '<'.
+
+    Returns
+    -------
+    dict[tuple[int, int], Number] | Number
+        Correlators {(i, j): value}, or a single value if ``bonds`` is a single bond.
     """
     return_float = False
     if isinstance(bonds, str):
@@ -196,7 +217,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], float] | f
         P0 = next(iter(P.values()))
         if any(P0.n != x.n for x in P.values()):
             raise YastnError("In mps.measure_2site, all operators in P should have the same charge.")
-    else: # is a tensor
+    else:  # is a tensor
         P0 = P
         P = {k: P for k in range(ket.N)}
 
@@ -279,7 +300,7 @@ def _parse_2site_bonds(bonds, N):
     return sorted(set(pairs))
 
 
-def measure_nsite(bra, *operators, ket, sites=None) -> float:
+def measure_nsite(bra, *operators, ket, sites=None) -> Number:
     r"""
     Calculate expectation value of a product of local operators.
 
@@ -288,17 +309,19 @@ def measure_nsite(bra, *operators, ket, sites=None) -> float:
 
     Parameters
     ----------
-    bra: yastn.tn.mps.MpsMpoOBC
+    bra : yastn.tn.mps.MpsMpoOBC
         An MPS which will be conjugated.
-
-    operators: Sequence[yastn.Tensor]
+    operators : Sequence[yastn.Tensor]
         List of local operators to calculate <O0_s0 O1_s1 ...>.
-
-    ket: yastn.tn.mps.MpsMpoOBC
-        Should be provided as \*\*kwargs, as operators are given as \*args.
-
-    sites: Sequence[int]
+    ket : yastn.tn.mps.MpsMpoOBC
+        An MPS. Should be provided as a keyword argument, as operators are given as \*args.
+    sites : Sequence[int]
         A list of sites [s0, s1, ...] matching corresponding operators.
+
+    Returns
+    -------
+    Number
+        The expectation value.
     """
     if sites is None or len(operators) != len(sites):
         raise YastnError("Number of operators and sites should match.")
@@ -330,7 +353,9 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[
 
     Parameters
     ----------
-    projectors: Dict[Any, yast.Tensor] | Sequence[yast.Tensor] | Dict[Site, Dict[Any, yast.Tensor]]
+    psi : yastn.tn.mps.MpsMpoOBC
+        An MPS, or an MPO purification, to sample from. It is canonized to the first site (on a copy) if needed.
+    projectors : dict[int, yastn.Tensor] | Sequence[yastn.Tensor] | dict[int, dict[int, yastn.Tensor]]
         Local vector states (or projectors) to sample from.
         Their orthogonality or local basis completeness is not checked (normalization is checked).
         We can provide a dict(key: projector), where the same set of projectors is used at each site.
@@ -338,19 +363,23 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[
         Projectors can also be provided as a list, and then the keys follow from enumeration.
         Finally, we can provide a dictionary between each site and sets of projectors (to have different projections at various sites).
 
-    number: int
+    number : int
         Number of drawn samples.
-
-    return_probabilities: bool
+    return_probabilities : bool
         Whether to also return probability to find each sample in the state.
         If ``True``, return: samples, probabilities.
         If ``False`` (the default), return: samples.
+
+    Returns
+    -------
+    numpy.ndarray | tuple[numpy.ndarray, numpy.ndarray]
+        Samples of shape ``(number, psi.N)``, and, if ``return_probabilities``, probabilities of shape ``(number,)``.
 
     Note
     ----
     Depending on the basis, sampling might break the symmetry of the state psi.
     In this case, psi and local states/projectors should first be cast down to dense representation.
-    It is important to make sure that the local basis ordering between state sites and projectors/vectors is maintained
+    It is important to make sure that the local basis ordering between state sites and projectors/vectors is maintained.
 
     Example
     -------
@@ -427,7 +456,7 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[
             tmp = tmp.unfuse_legs(axes=tmp.ndim-1)
             if psi.nr_phys == 1:
                 axes = (0, 1) if tmp.ndim == 2 else ((0, 1), 2)
-            else:  # psi.nr_phys == 1
+            else:  # psi.nr_phys == 2
                 tmp = tmp.unfuse_legs(axes=tmp.ndim-1)
                 axes = ((0, 2), 1) if tmp.ndim == 3 else ((0, 1, 3), 2)
             _, bdrs[k] = qr(tmp, axes=axes)
@@ -436,17 +465,33 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[
     return samples
 
 
-def rdm(psi, *sites):
-    """
-    Reduced density matrix supported on selected sites for MPS psi.
+def rdm(psi, *sites) -> Tensor:
+    r"""
+    Reduced density matrix of MPS ``psi`` supported on selected sites.
+
+    For an MPO ``psi`` (e.g., a purification), its bra (ancilla) legs are traced out as well.
+    The result is not divided by the norm of ``psi``.
+
+    Parameters
+    ----------
+    psi : yastn.tn.mps.MpsMpoOBC
+        An MPS or MPO.
+    sites : int
+        Distinct sites to keep, given as consecutive arguments, in any order.
+
+    Returns
+    -------
+    yastn.Tensor
+        Tensor with ``2 * len(sites)`` legs: a pair (ket, bra) for each site, in the order of ``sites``.
+        For fermionic operators, the order of ``sites`` fixes the operator ordering, so that, e.g.,
+        :math:`\textrm{Tr}(\rho\, O_i P_j) = \langle O_i P_j \rangle`, as in :meth:`yastn.tn.mps.measure_2site`,
+        for ``rho = rdm(psi, i, j)``; the needed fermionic signs are applied with swap gates.
     """
     ni, nf = min(sites), max(sites)
-    #
     if len(sites) != len(set(sites)) or ni < psi.first or nf > psi.last:
         raise YastnError("Repeated site or some sites outside of psi.")
-    #
+
     env = Env2(psi, psi)
-    #
     env.setup_(to=(ni - 1, nf + 1))
     FL = env.F[ni - 1, ni]
     FR = env.F[nf + 1, nf]

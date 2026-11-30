@@ -28,6 +28,7 @@ from ...tensor import YastnError, vdot, truncation_mask, qr, svd
 
 
 class TDVP_out(NamedTuple):
+    r""" Output of :meth:`yastn.tn.mps.tdvp_`; see there for the description of the fields. """
     ti: float = 0.
     tf: float = 0.
     time_independent: bool = None
@@ -43,33 +44,28 @@ def tdvp_(psi, H,
           subtract_E=False, precompute=False,
           progressbar=False, yield_initial=False, opts_krylov=None, opts_expand=None):
     r"""
-    Iterator performing TDVP sweeps to solve :math:`\frac{d}{dt} |\psi(t)\rangle = -uH|\psi(t)\rangle`,
+    Iterator performing TDVP sweeps to solve :math:`\frac{d}{dt} |\psi(t)\rangle = -uH|\psi(t)\rangle`.
 
     Parameters
     ----------
-    psi: Mps
-        Initial state. It is updated during execution.
+    psi : yastn.tn.mps.MpsMpoOBC
+        Initial state, MPS or MPO (e.g., a purification). It is updated during execution.
         It is first canonized to the first site, if not provided in such a form.
         Resulting state is also canonized to the first site.
-
-    H: yastn.tn.mps.MpsMpoOBC | Sequence | Callable
+    H : yastn.tn.mps.MpsMpoOBC | Sequence | Callable
         Evolution generator given either as (sum of) MPO for time-independent problem
         or as a function returning (sum of) MPO for time-dependent problem, i.e. ``Callable[[float], Mpo]``
         or ``Callable[[float], Sequence[Mpo]]``, see :meth:`Env()<yastn.tn.mps.Env>`.
-
-    times: float64 or tuple(float64)
+    times : float | tuple[float, ...]
         Initial and final times; can also provide intermediate times for snapshots returned
         by the iterator. If only the final time is provided, initial time is set to 0.
-
-    dt: double
+    dt : float
         Time step.
         It is adjusted down to have an integer number of time-steps to reach the next snapshot.
-
-    u: number
-        for real time evolution ``u=1j``, for imaginary time evolution ``u=1``.
+    u : Number
+        For real time evolution ``u=1j``, for imaginary time evolution ``u=1``.
         The default is 1j.
-
-    method: str | yastn.Method
+    method : str | yastn.Method
         Algorithm to use among ``'1site'``, ``'2site'``, ``'12site'``, and ``'krylov'``.
         ``'12site'`` uses the 2-site update only for bonds that are expected to grow: bonds below ``opts_svd['D_total']``
         for which the 2-site update would add Schmidt values above ``opts_svd['tol']``, estimated from the part of
@@ -98,44 +94,36 @@ def tdvp_(psi, H,
         for :math:`m` vectors of bond dimension :math:`D`.
         This makes the method suitable mainly for the initial stage of the evolution, e.g., from a product state,
         when the bond dimension is small and the 1-site or 2-site TDVP is limited by the projection error.
-
-    order: str
+    order : str
         Order of Suzuki-Trotter decomposition, '2nd' or '4th'.
         4th order step is composed of five 2nd order steps.
         Ignored for ``method='krylov'``.
-
-    opts_expmv: dict
+    opts_expmv : dict | None
         Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
         Unspecified options use default :meth:`yastn.expmv` settings.
         If there is information from previous time-steps stored under the hood,
-        the initial guess of the size of krylov space opts_expmv['ncv'] is overriden.
-
-    opts_svd: dict
-        Options passed to :meth:`yastn.linalg.svd` used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``.
-
-    normalize: bool
+        the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
+    opts_svd : dict | None
+        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``, and with ``opts_expand``.
+    normalize : bool
         Whether to normalize the result to unity using 2-norm. If ``False``, keeps track of the norm.
         The default is ``True``.
-
-    subtract_E: bool
+    subtract_E : bool
         Whether to subtract the instantaneous energy from the Hamiltonian while performing local updates.
         The default is ``False``.
-
-    precompute: bool
+    precompute : bool
         Controls MPS-MPO-MPS contraction order.
         If ``False``, use an approach optimal for a single matrix-vector product calculation during iterative Krylov-space building,
         scaling as O(D^3 M d + D^2 M^2 d^2).
         If ``True``, uses less optimal contraction order, scaling as O(D^3 M d^2 + D^2 M^2 d^2).
         However, the latter allows precomputing and reusing part of the diagram during consecutive iterations.
         Which one is more efficient depends on the parameters. The default is ``False``.
-
-    progressbar: bool
+    progressbar : bool
         Whether to show the progress bar toward the next snapshot. The default is ``False``.
-
-    yield_initial: bool
+    yield_initial : bool
         Whether to yield the initial state before performing evolution. The default is ``False``.
-
-    opts_expand: dict | None
+    opts_expand : dict | None
         Bond expansion in ``'1site'`` steps for MPS; it is ignored in steps of other methods, which is useful when switching
         methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'`` and ``'12site'``,
         and for ``'1site'`` with MPO ``psi`` (purification), where it would never be used.
@@ -164,8 +152,7 @@ def tdvp_(psi, H,
         which is reported in ``info``. The expansion is supported for MPS (not MPO).
         Like ``'2site'``, it cannot capture the projection error outside the 2-site tangent space,
         see :meth:`yastn.tn.mps.projection_error`; ``'krylov'`` can be used in the initial stage of the evolution in such cases.
-
-    opts_krylov: dict
+    opts_krylov : dict | None
         Options for ``method='krylov'``. Unspecified options take the default values:
 
             * ``ncv_max`` maximal size of the Krylov space in a time step; the default is 8.
@@ -186,8 +173,8 @@ def tdvp_(psi, H,
 
     Returns
     -------
-    TDVP_out(NamedTuple)
-        NamedTuple with fields:
+    Generator[TDVP_out]
+        Yields after reaching each snapshot in ``times``. NamedTuple with fields:
 
             * ``ti`` initial time of the time-interval.
             * ``tf`` current time.
@@ -308,7 +295,7 @@ def _method_name(method):
 
 
 def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, normalize=True, subtract_E=False, precompute=False):
-    r""" Perform sweep with 1-site TDVP update, see :meth:`tdvp` for description. """
+    r""" Perform sweep with 1-site TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description. """
 
     env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
 
@@ -327,7 +314,7 @@ def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, normaliz
 
 def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normalize, subtract_E, precompute, expander, opts_expand, info):
     r"""
-    Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`tdvp` for description.
+    Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`yastn.tn.mps.tdvp_` for description.
 
     For the sweep toward the last site and the central site n, vectors from the expander are appended to the right-canonical
     tensor at n + 1, the central site is evolved (acquiring blocks for the new states), and its SVD truncated to ``opts_svd`` gives
@@ -374,7 +361,7 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
 
 
 def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None, normalize=True, subtract_E=False, precompute=False):
-    r""" Perform sweep with 2-site TDVP update, see :meth:`tdvp` for description. """
+    r""" Perform sweep with 2-site TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description. """
 
     env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
 
@@ -394,6 +381,7 @@ def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd
 
 GROWTH_SAFETY = 0.1  # 2-site update in '12site' if new Schmidt values are expected above GROWTH_SAFETY * tol
 GROWTH_ROUNDOFF = 1e-12  # ... and if the projected two-site block is above round-off, relative to the unprojected one
+SCHMIDT_MARGIN = 1.1  # for MPO in '12site': 2-site update if the smallest Schmidt value in a block is above SCHMIDT_MARGIN * tol
 
 
 def _bond_axes(psi):
@@ -427,7 +415,8 @@ def _enlarge_bond_precheck(env, bd, opts_svd):
 def _enlarge_bond_schmidt(env, bd, opts_svd):
     """
     Choice between 1-site and 2-site updates in '12site' around the bond ``bd`` based on its Schmidt values;
-    used for MPO (purification). The 2-site update is used if the smallest Schmidt value in some block is above ``opts_svd['tol']``.
+    used for MPO (purification). The 2-site update is used if the smallest Schmidt value in some block is above
+    ``SCHMIDT_MARGIN * opts_svd['tol']``, i.e., the bond is not truncated and new Schmidt states could survive truncation.
     """
     decided = _enlarge_bond_precheck(env, bd, opts_svd)
     if decided is not None:
@@ -440,8 +429,8 @@ def _enlarge_bond_schmidt(env, bd, opts_svd):
         _, R0 = qr(AL, axes=(0, 1), sQ=1)
         _, R1 = qr(AR, axes=(1, 0), Raxis=1, sQ=-1)
         S = svd(R0 @ R1, compute_uv=False)
-        if any(S[t][-1] > opts_svd['tol'] * 1.1 for t in S.get_blocks_charge()):
-            return True  # Schmidt values below expected tolerance
+        if any(S[t][-1] > opts_svd['tol'] * SCHMIDT_MARGIN for t in S.get_blocks_charge()):
+            return True  # the smallest Schmidt value in a block is above tolerance; the bond can grow
 
     return False  # no hint for using 2-site update
 
@@ -478,7 +467,7 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
 
 def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None, normalize=True, subtract_E=False, precompute=False):
     r"""
-    Perform sweep with mixed TDVP update, see :meth:`tdvp` for description.
+    Perform sweep with mixed TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description.
 
     This mixes 1-site and 2-site updates; the 2-site update is used for a bond that can grow, see :func:`_enlarge_bond`.
     """
@@ -499,7 +488,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
                     _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
                     psi.absorb_central_(to=to)
             else:
-                _update_AA(env, (n - dn , n - dn + 1), - u * 0.5 * dt, opts, opts_svd, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+                _update_AA(env, (n - dn, n - dn + 1), -u * 0.5 * dt, opts, opts_svd, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                 psi.absorb_central_(to=to)
                 env.clear_site_(n - dn, n - dn + 1)
                 env.update_env_(n + 1 - 2 * dn, to=to)
@@ -518,7 +507,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
 
 
 def _init_tdvp(psi, H, env, opts_expmv, precompute):
-    """ tests and initializations for all tdvp methods. """
+    """ Tests and initializations for all tdvp methods. """
     opts = {} if opts_expmv is None else opts_expmv.copy()
     if env is None:
         env = Env(psi, [H, psi], precompute=precompute).setup_(to='first')
@@ -544,7 +533,7 @@ def _update_A(env, n, du, opts, normalize=True, subtract_E=False, precompute=Fal
 def _update_C(env, du, opts, normalize=True, subtract_E=False):
     """ Updates env.bra[bd] by exp(du Heff0). """
     bd = env.bra.pC
-    if bd[0] != -1 and bd[1] != env.N:  # do not update central block outsite of the chain
+    if bd[0] != -1 and bd[1] != env.N:  # do not update central block outside of the chain
         if bd in env._temp['expmv_ncv']:
             opts['ncv'] = env._temp['expmv_ncv'][bd]
         if subtract_E:
@@ -574,7 +563,6 @@ def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, pr
 
 def _update_A_Kraus(env, n, K, opts_svdK):
     """ Updates env.bra[n] by applying Kraus operator K and truncating purification leg. """
-    #
     tmp = env.bra[n].tensordot(K, axes=(1, 1))
     tmp = tmp.swap_gate(axes=(0, 4))
     U, S, _ = tmp.svd_with_truncation(axes=((0, 3, 1), (2, 4)), sU=env.bra[n].s[3], **opts_svdK)
@@ -582,65 +570,66 @@ def _update_A_Kraus(env, n, K, opts_svdK):
 
 
 def tdvp_Kraus_(psi, H, K,
-          times=(0, 0.1), dt=0.1,
-          opts_expmv=None, opts_svd=None, opts_svdK=None,
-          progressbar=False, yield_initial=False):
+                times=(0, 0.1), dt=0.1,
+                opts_expmv=None, opts_svd=None, opts_svdK=None,
+                progressbar=False, yield_initial=False):
     r"""
     Combine 2-site TDVP with local application of Kraus operators
     to simulate Lindbladian dynamics in purification picture.
 
+    The unitary part is real-time evolution, :math:`\frac{d}{dt} |\psi(t)\rangle = -iH|\psi(t)\rangle`,
+    i.e., ``u=1j`` in :meth:`yastn.tn.mps.tdvp_`, which cannot be changed.
+    Kraus operators are applied on the ket (physical) legs, and their index is absorbed into the ancilla leg of the purification,
+    which is then truncated with ``opts_svdK``.
+
     Parameters
     ----------
-    psi: Mps
-        Initial state. It is updated during execution.
+    psi : yastn.tn.mps.MpsMpoOBC
+        Initial state given as an MPO purification, i.e., with physical (ket) and ancilla (bra) legs.
+        It is updated during execution.
         It is first canonized to the first site, if not provided in such a form.
         Resulting state is also canonized to the first site.
-
-    H: yastn.tn.mps.MpsMpoOBC | Sequence | Callable
+    H : yastn.tn.mps.MpsMpoOBC | Sequence | Callable
         Evolution generator given either as (sum of) MPO for time-independent problem
         or as a function returning (sum of) MPO for time-dependent problem, i.e. ``Callable[[float], Mpo]``
         or ``Callable[[float], Sequence[Mpo]]``, see :meth:`Env()<yastn.tn.mps.Env>`.
-
-    K: Callable
-        Returns rank-3 tensor combined of Kraus operators for (n, t, dt)
-        where n is the site, t is time, and dt is a time-step
-
-    times: float64 or tuple(float64)
+    K : Callable[[int, float, float], yastn.Tensor]
+        ``K(n, t, dt)`` returns a rank-3 tensor combining Kraus operators :math:`K_k` acting on site ``n``
+        at time ``t`` for a time step ``dt``, with legs (new physical leg, physical leg of ``psi``, Kraus index :math:`k`).
+        In each time step, it is called twice for each site with ``dt`` equal to half of the time step.
+    times : float | tuple[float, ...]
         Initial and final times; can also provide intermediate times for snapshots returned
         by the iterator. If only the final time is provided, initial time is set to 0.
-
-    dt: double
+    dt : float
         Time step.
         It is adjusted down to have an integer number of time-steps to reach the next snapshot.
-
-    opts_expmv: dict
+    opts_expmv : dict | None
         Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
         Unspecified options use default :meth:`yastn.expmv` settings.
         If there is information from previous time-steps stored under the hood,
-        the initial guess of the size of krylov space opts_expmv['ncv'] is overriden.
-
-    opts_svd: dict
-        Options passed to :meth:`yastn.linalg.svd` used to truncate virtual MPS spaces.
-
-    opts_svdK: dict
-        Options passed to :meth:`yastn.linalg.svd` used to truncate auxiliary purification spaces.
-
-    progressbar: bool
+        the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
+    opts_svd : dict
+        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        used to truncate virtual MPS spaces. Required.
+    opts_svdK : dict
+        Options passed to :meth:`yastn.linalg.svd_with_truncation` used to truncate auxiliary purification spaces. Required.
+    progressbar : bool
         Whether to show the progress bar toward the next snapshot. The default is ``False``.
-
-    yield_initial: bool
+    yield_initial : bool
         Whether to yield the initial state before performing evolution. The default is ``False``.
 
     Returns
     -------
-    TDVP_out(NamedTuple)
-        NamedTuple with fields:
+    Generator[TDVP_out]
+        Yields after reaching each snapshot in ``times``. NamedTuple with fields:
 
             * ``ti`` initial time of the time-interval.
             * ``tf`` current time.
             * ``time_independent`` whether the Hamiltonian is time-independent.
             * ``dt`` time-step used.
             * ``steps`` number of time-steps in the last time-interval.
+
+        Fields ``method`` and ``info`` are not used (``''`` and ``None``).
     """
     if opts_svd is None or opts_svdK is None:
         raise YastnError("TDVP: provide opts_svd and opts_svdK")
@@ -676,9 +665,8 @@ def tdvp_Kraus_(psi, H, K,
 
 
 def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_svd=None, opts_svdK=None):
-    r""" Perform sweep with 2-site TDVP update, see :meth:`tdvp` for description. """
-    #
-    u=1j
+    r""" Perform sweep of 2-site TDVP with Kraus operators, see :meth:`yastn.tn.mps.tdvp_Kraus_` for description. """
+    u = 1j
     env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute=False)
 
     n = psi.first
@@ -688,7 +676,7 @@ def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_
         psi.absorb_central_(to='last')
         env.clear_site_(n, n + 1)
         env.update_env_(n, to='last')
-        if n + 1 != getattr(psi, 'last'):
+        if n + 1 != psi.last:
             _update_A(env, n + 1, u * 0.5 * dt, opts)
         _update_A_Kraus(env, n + 1, K(n + 1, 0.5 * dt), opts_svdK)
 
@@ -699,7 +687,7 @@ def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_
         psi.absorb_central_(to='first')
         env.clear_site_(n, n + 1)
         env.update_env_(n + 1, to='first')
-        if n != getattr(psi, 'first'):
+        if n != psi.first:
             _update_A(env, n, u * 0.5 * dt, opts)
         _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svdK)
 

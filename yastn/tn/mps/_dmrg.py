@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 #################################
 
 class DMRG_out(NamedTuple):
+    r""" Output of :meth:`yastn.tn.mps.dmrg_`; see there for the description of the fields. """
     sweeps: int = 0
     method: str = ''
     energy: float = None
@@ -41,8 +42,8 @@ class DMRG_out(NamedTuple):
 
 
 def dmrg_(psi, H, project=None, method='1site',
-        energy_tol=None, Schmidt_tol=None, max_sweeps=1, iterator=False,
-        opts_eigs=None, opts_svd=None, precompute=False, **kwargs):
+          energy_tol=None, Schmidt_tol=None, max_sweeps=1, iterator=False,
+          opts_eigs=None, opts_svd=None, precompute=False, **kwargs):
     r"""
     Perform DMRG sweeps until convergence, starting from MPS ``psi``.
 
@@ -56,82 +57,74 @@ def dmrg_(psi, H, project=None, method='1site',
 
     Parameters
     ----------
-    psi: yastn.tn.mps.MpsMpoOBC
+    psi : yastn.tn.mps.MpsMpoOBC
         Initial state. It is updated during execution.
         If ``psi`` is not already canonized to the first site, it will be canonized at the start of the algorithm.
         The output state from ``dmrg_`` is canonized to the first site.
-
-    H: yastn.tn.mps.MpsMpoOBC | Sequence
+    H : yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC | Sequence
         MPO (or a sum of MPOs) to minimize against, see :meth:`Env()<yastn.tn.mps.Env>`.
-
-    project: Sequence[yastn.tn.mps.MpsMpoOBC | tuple[float, yastn.tn.mps.MpsMpoOBC]]
+    project : Sequence[yastn.tn.mps.MpsMpoOBC | tuple[float, yastn.tn.mps.MpsMpoOBC]] | None
         Add a penalty to the directions spanned by MPSs in the list.
         In practice, the penalty is a multiplicative factor that adds a penalty term to the Hamiltonian.
-        As a result, the energy of said MPS rizes and another lowest-energy is targeted by energy minimization.
+        As a result, the energy of said MPS rises and another lowest-energy is targeted by energy minimization.
         It can be used to find a few low-energy states of the Hamiltonian
         if the penalty is larger than the energy gap from the ground state.
         Use ``[(penalty, MPS), ...]`` to provide individual penalty for
         each MPS by hand as a list of tuples ``(penalty, MPS)``, where ``penalty`` is a number and ``MPS`` is an MPS object.
         If input is a list of MPSs, i.e., ``[mps, ...]``, the option uses default ``penalty=100``.
-
-    method: str | yastn.Method
+    method : str | yastn.Method
         DMRG variant to use; options are ``'1site'`` or ``'2site'``.
-        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called after each sweeps.
-
-    energy_tol: float
+        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called after each sweep.
+    energy_tol : float | None
         Convergence tolerance for the change of energy in a single sweep.
         By default is None, in which case energy convergence is not checked.
-
-    Schmidt_tol: float
+    Schmidt_tol : float | None
         Convergence tolerance for the change of Schmidt values on the worst cut/bond in a single sweep.
         By default is None, in which case Schmidt values convergence is not checked.
-
-    max_sweeps: int
+    max_sweeps : int
         Maximal number of sweeps.
-
-    iterator: bool
+    iterator : bool
         If True, ``dmrg_`` returns a generator that would yield output after every sweep.
-        The default is False, in which case  ``dmrg_`` sweeps are performed immediately.
-
-    opts_eigs: dict
-        options passed to :meth:`yastn.eigs`.
-        If None, use default {'hermitian': True, 'ncv': 3, 'which': 'SR'}
-
-    opts_svd: dict
-        Options passed to :meth:`yastn.linalg.svd_with_truncation` used to truncate virtual spaces (virtual bond dimension of tensors) in ``method='2site'``.
-
-    precompute: bool
+        The default is False, in which case ``dmrg_`` sweeps are performed immediately.
+    opts_eigs : dict | None
+        Options passed to :meth:`yastn.eigs`.
+        If None, use default {'hermitian': True, 'ncv': 3, 'which': 'SR'}.
+    opts_svd : dict | None
+        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        used to truncate virtual spaces (virtual bond dimension of tensors) in ``method='2site'``.
+        Required for that method.
+    precompute : bool
         Controls MPS-MPO-MPS contraction order.
         If ``False``, use an approach optimal for a single matrix-vector product calculation during iterative Krylov-space building,
         scaling as O(D^3 M d + D^2 M^2 d^2).
         If ``True``, uses less optimal contraction order, scaling as O(D^3 M d^2 + D^2 M^2 d^2).
         However, the latter allows precomputing and reusing part of the diagram during consecutive iterations.
         Which one is more efficient depends on the parameters. The default is ``False``.
+        It is used only for an MPS with an OBC MPO ``H``, and ignored otherwise.
 
     Returns
     -------
-    Generator if iterator is True.
-
-    DMRG_out(NamedTuple)
-        NamedTuple including fields:
+    DMRG_out(NamedTuple) | Generator[DMRG_out]
+        Generator if ``iterator=True``. NamedTuple including fields:
 
             * ``sweeps`` number of performed dmrg sweeps.
             * ``method`` method used in the last sweep.
             * ``energy`` energy after the last sweep.
             * ``denergy`` absolute value of energy change in the last sweep.
             * ``max_dSchmidt`` norm of Schmidt values change on the worst cut in the last sweep.
-            * ``max_discarded_weight`` norm of discarded_weights on the worst cut in '2site' procedure.
+            * ``max_discarded_weight`` the largest discarded weight among the bonds in the last '2site' sweep,
+              see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`; ``None`` for '1site'.
     """
     kwargs["iterator_step"] = kwargs.get("iterator_step", int(iterator))
     tmp = _dmrg_(psi, H, project, method,
-                energy_tol, Schmidt_tol, max_sweeps,
-                opts_eigs, opts_svd, precompute, **kwargs)
+                 energy_tol, Schmidt_tol, max_sweeps,
+                 opts_eigs, opts_svd, precompute, **kwargs)
     return tmp if kwargs["iterator_step"] else next(tmp)
 
 
-def _dmrg_(psi, H : MpsMpoOBC | Sequence[tuple[MpsMpoOBC, float]], project, method,
-        energy_tol, Schmidt_tol, max_sweeps,
-        opts_eigs, opts_svd, precompute, **kwargs):
+def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
+           energy_tol, Schmidt_tol, max_sweeps,
+           opts_eigs, opts_svd, precompute, **kwargs):
     """ Generator for dmrg_(). """
     iterator_step = kwargs.get("iterator_step", 0)
 
@@ -165,16 +158,16 @@ def _dmrg_(psi, H : MpsMpoOBC | Sequence[tuple[MpsMpoOBC, float]], project, meth
         raise YastnError('DMRG: energy_tol has to be positive or None.')
 
     if method not in ('1site', '2site'):
-        raise YastnError('DMRG: dmrg method %s not recognized.' % method)
+        raise YastnError(f"DMRG: dmrg method {method} not recognized.")
 
     if opts_svd is None and method == '2site':
-        raise YastnError("DMRG: provide opts_svd for %s method." % method)
+        raise YastnError(f"DMRG: provide opts_svd for {method} method.")
 
     for sweep in range(1, max_sweeps + 1):
         if method == '1site':
             _dmrg_sweep_1site_(env, opts_eigs=opts_eigs, Schmidt=Schmidt, precompute=precompute)
             max_dw = None
-        else: # method == '2site':
+        else:  # method == '2site'
             max_dw = _dmrg_sweep_2site_(env, opts_eigs=opts_eigs,
                                         opts_svd=opts_svd, Schmidt=Schmidt, precompute=precompute)
 
@@ -201,12 +194,9 @@ def _dmrg_(psi, H : MpsMpoOBC | Sequence[tuple[MpsMpoOBC, float]], project, meth
 
 def _dmrg_sweep_1site_(env, opts_eigs=None, Schmidt=None, precompute=False):
     r"""
-    Perform sweep with 1-site DMRG, see :meth:`dmrg` for description.
+    Perform sweep with 1-site DMRG, see :meth:`yastn.tn.mps.dmrg_` for description.
 
-    Returns
-    -------
-    env: Env3
-        Environment of the <psi|H|psi> ready for the next iteration.
+    The state ``env.bra`` is updated in place, and ``env`` is ready for the next sweep.
     """
     psi = env.bra
     for to in ('last', 'first'):
@@ -224,12 +214,14 @@ def _dmrg_sweep_1site_(env, opts_eigs=None, Schmidt=None, precompute=False):
 
 def _dmrg_sweep_2site_(env, opts_eigs=None, opts_svd=None, Schmidt=None, precompute=False):
     r"""
-    Perform sweep with 2-site DMRG, see :meth:`dmrg` for description.
+    Perform sweep with 2-site DMRG, see :meth:`yastn.tn.mps.dmrg_` for description.
+
+    The state ``env.bra`` is updated in place, and ``env`` is ready for the next sweep.
 
     Returns
     -------
-    env: Env3
-        Environment of the <psi|H|psi> ready for the next iteration.
+    float
+        The largest discarded weight among the bonds.
     """
     psi = env.bra
 

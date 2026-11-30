@@ -177,7 +177,7 @@ def test_mps_spectrum_ghz(config_kwargs, sym, tol=1e-12):
     entropies = psi.get_entropy()
     assert len(entropies) == N + 1 and isinstance(entropies, list)
     #
-    # by default calculate von Neuman entropy (base-2 log)
+    # by default calculate von Neumann entropy (base-2 log)
     #
     assert all(abs(ent - (np.log2(6) - 4/3)) < tol for ent in entropies[1:-1])
     assert abs(entropies[0]) < tol and abs(entropies[-1]) < tol

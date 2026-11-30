@@ -28,6 +28,7 @@ from ...tensor import tensordot, vdot, YastnError
 
 
 class ProjectionError_out(NamedTuple):
+    r""" Output of :meth:`yastn.tn.mps.projection_error`; see there for the description of the fields. """
     eps: float = 0.
     eps_2s: float | None = None
     eps_rest: float | None = None
@@ -69,17 +70,14 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
 
     Parameters
     ----------
-    psi: yastn.tn.mps.MpsMpoOBC
+    psi : yastn.tn.mps.MpsMpoOBC
         MPS for which to calculate the projection error. It is not modified; the calculation uses its normalized copy.
-
-    H: yastn.tn.mps.MpsMpoOBC | Sequence[yastn.tn.mps.MpsMpoOBC]
+    H : yastn.tn.mps.MpsMpoOBC | Sequence[yastn.tn.mps.MpsMpoOBC]
         MPO, or a sum of MPOs given as a list.
-
-    two_site: bool
+    two_site : bool
         Whether to calculate the two-site part :math:`\epsilon_{2s}` and :math:`\epsilon_{\rm rest}`.
         If ``False``, they are returned as ``None``. The default is ``True``.
-
-    norm_method: str
+    norm_method : str
         How to calculate the variance :math:`\|\phi\|^2`.
         For ``'exact'`` (the default), it is calculated as :math:`\langle \psi|(H - E)^\dagger (H - E)|\psi\rangle`,
         with :math:`H - E` written as a single MPO of bond dimension :math:`w + 1`, where :math:`w` is the MPO bond dimension
@@ -87,8 +85,7 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
         For ``'compress'``, :math:`|\phi\rangle` is formed as an MPS of bond dimension :math:`(w + 1) D`
         and truncated with ``opts_svd``. This is cheaper for large :math:`D`,
         but it underestimates the variance by the discarded weight, so that :math:`\epsilon` is then only a lower-bound estimate.
-
-    opts_svd: dict
+    opts_svd : dict | None
         Options passed to :meth:`yastn.tn.mps.MpsMpoOBC.truncate_` for ``norm_method='compress'``.
 
     Returns

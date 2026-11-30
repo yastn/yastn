@@ -195,7 +195,7 @@ def test_add_multiply_raise(config_kwargs):
 
     with pytest.raises(yastn.YastnError):
         H8 @ 1
-        # multiply requres two MpsMpoOBC-s.
+        # multiply requires two MpsMpoOBC-s.
     with pytest.raises(yastn.YastnError):
         np.int64(4) + H8
         # Only np.float * Mps is supported; add was called.

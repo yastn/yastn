@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
-""" Environments for the <mps| mpo |mps> and <mps|mps>  contractions. """
+""" Environments for the <mps| mpo |mps> and <mps|mps> contractions. """
 from __future__ import annotations
 import abc
 import copy
@@ -43,6 +43,20 @@ def Env(bra, target, **kwargs):
         * [[mpo_1, mpo_2, ...], ket] for :math:`\langle \textrm{bra} | \sum_i \textrm{mpo}_i | \textrm{ket} \rangle`.
         * [[ket_1], [mpo_2, ket_2], [[mpo_3, mpo_4], ket_3]] for a sum of any combination of the above.
 
+        Here, ``mpo`` can also be a :class:`yastn.tn.mps.MpoPBC`, which is supported only for MPS ``bra`` and ``ket``.
+        For MPO ``bra`` and ``ket`` (e.g., purifications), an OBC ``mpo`` acts on the ket (physical) legs,
+        unless it has an attribute ``flag == 'on_bra'``, in which case it acts on the bra (ancilla) legs.
+
+    precompute : bool
+        Keyword argument. If ``True``, use the environment caching the contraction of
+        environments with the neighbouring MPO tensors, which speeds up repeated applications of the effective Hamiltonian.
+        It is used only for an MPS ``bra`` and ``ket`` with an OBC MPO, and ignored otherwise. The default is ``False``.
+
+    Returns
+    -------
+    yastn.tn.mps._env.EnvParent
+        Environment object supporting, among others, :meth:`setup_`, :meth:`update_env_`, and :meth:`measure`.
+
     Note
     ----
     :meth:`compression_<yastn.tn.mps.compression_>` directly calls ``Env(psi, target)``.
@@ -58,7 +72,7 @@ def Env(bra, target, **kwargs):
             op = target[0]
             if isinstance(op, MpsMpoOBC):
                 if ket.nr_phys == 1:
-                    if 'precompute' in kwargs and kwargs['precompute']:
+                    if kwargs.get('precompute'):
                         return Env_mps_mpo_mps_precompute(bra, op, ket)
                     return Env_mps_mpo_mps(bra, op, ket)
                 elif ket.nr_phys == 2 and hasattr(op, 'flag') and op.flag == 'on_bra':
@@ -90,6 +104,9 @@ def Env(bra, target, **kwargs):
 
 
 class EnvParent(metaclass=abc.ABCMeta):
+    r"""
+    Interface for environments of 1D tensor networks, :math:`\langle \textrm{bra} | \textrm{target} \rangle`.
+    """
     # Developer notes (internal conventions, not part of the public documentation).
     #
     # Environment tensors are stored in the dictionary self.F:
@@ -112,9 +129,6 @@ class EnvParent(metaclass=abc.ABCMeta):
     # intermediate environments that are not stored.
 
     def __init__(self, bra=None) -> None:
-        r"""
-        Interface for environments of 1D TNs.
-        """
         self.config = bra.config
         self.bra = bra
         self.N = self.bra.N
@@ -127,9 +141,14 @@ class EnvParent(metaclass=abc.ABCMeta):
 
         Parameters
         ----------
-        to: str | int | tuple[int, int]
-            If to == ``first`` or ``last``, sweep all sites, prepering respectively, right and left environments.
+        to : str | int | tuple[int, int]
+            If to == ``first`` or ``last``, sweep all sites, preparing respectively, right and left environments.
             Otherwise, to specifies a site or a bond, environments of which to calculate by sweeping from edges.
+
+        Returns
+        -------
+        EnvParent
+            ``self``, for chaining.
         """
         if isinstance(to, str):
             for n in self.bra.sweep(to=to):
@@ -165,8 +184,14 @@ class EnvParent(metaclass=abc.ABCMeta):
 
         Parameters
         ----------
-        bd: tuple
-            index of bond at which to calculate overlap.
+        bd : tuple[int, int]
+            Index of bond at which to calculate overlap.
+            Environments of the sites between the two ends of a longer bond are contracted (without storing them).
+
+        Returns
+        -------
+        Number
+            The full contraction, including the factors of constituent MPSs and MPOs.
         """
 
     def update_env_(self, n, to='last'):
@@ -175,11 +200,10 @@ class EnvParent(metaclass=abc.ABCMeta):
 
         Parameters
         ----------
-        n: int
-            index of site to include to the environment
-
-        to: str
-            ``first`` or ``last``.
+        n : int
+            Index of site to include to the environment.
+        to : str
+            ``'first'`` or ``'last'``.
         """
         if to == 'last':
             self.F[n, n + 1] = self.update_env_to_last(self.F[n - 1, n], n)
@@ -211,10 +235,10 @@ class EnvParent(metaclass=abc.ABCMeta):
 
         Parameters
         ----------
-        C: tensor
-            a central block
-        bd: tuple
-            index of bond on which it acts, e.g. (1, 2) [or (2, 1) as it is ordered]
+        C : yastn.Tensor
+            A central block.
+        bd : tuple[int, int]
+            Index of bond on which it acts, e.g. (1, 2) [or (2, 1) as it is ordered].
         """
 
     @abc.abstractmethod
@@ -224,11 +248,10 @@ class EnvParent(metaclass=abc.ABCMeta):
 
         Parameters
         ----------
-        A: tensor
-            site tensor
-
-        n: int
-            index of corresponding site
+        A : yastn.Tensor
+            Site tensor.
+        n : int
+            Index of corresponding site.
         """
 
     def project_ket_on_bra_1(self, n) -> Tensor:
@@ -245,11 +268,11 @@ class EnvParent(metaclass=abc.ABCMeta):
 
         Parameters
         ----------
-        AA: tensor
-            merged tensor for 2 sites.
+        AA : yastn.Tensor
+            Merged tensor for 2 sites, see :meth:`yastn.tn.mps.MpsMpoOBC.pre_2site`.
             Physical legs should be fused turning it effectively into 1-site update.
-        bd: tuple
-            index of bond on which it acts, e.g. (1, 2) [or (2, 1) as it gets ordered]
+        bd : tuple[int, int]
+            Index of bond on which it acts, e.g. (1, 2) [or (2, 1) as it gets ordered].
         """
 
     def project_ket_on_bra_2(self, bd) -> Tensor:
@@ -281,6 +304,11 @@ class EnvParent(metaclass=abc.ABCMeta):
 
 
 class Env_sum(EnvParent):
+    r"""
+    Sum of environments ``envs`` sharing the same ``bra``, e.g., for :math:`\langle \textrm{bra} | \sum_i \textrm{mpo}_i | \textrm{ket} \rangle`.
+
+    Updates are delegated to the constituent environments; measurements and actions of effective operators are summed.
+    """
 
     def __init__(self, envs):
         super().__init__(bra=envs[0].bra)
@@ -341,7 +369,13 @@ class Env_sum(EnvParent):
 
 
 class Env2(EnvParent):
-    # The class combines environments of mps+mps for calculation of expectation values, overlaps, etc.
+    r"""
+    Environment for the overlap :math:`\langle \textrm{bra} | \textrm{ket} \rangle` of two MPSs (or two MPOs).
+
+    It is used for overlaps and, with :meth:`update_env_op_`, for expectation values of local operators.
+    ``n_left`` is the charge of the left boundary environment ``F[-1, 0]``;
+    a non-zero value compensates the total charge of local operators inserted between bra and ket.
+    """
 
     def __init__(self, bra=None, ket=None, n_left=None):
         super().__init__(bra)
@@ -375,7 +409,7 @@ class Env2(EnvParent):
         return tensordot(tmp, self.bra.A[n].conj(), axes=axes)
 
     def update_env_to_last(self, vecL, n):
-        tmp = tensordot(vecL, self.ket.A[n], axes=((1, 0)))
+        tmp = tensordot(vecL, self.ket.A[n], axes=(1, 0))
         tmp = tmp.swap_gate(axes=1, charge=vecL.n)
         axes = ((0, 1), (0, 1)) if self.nr_phys == 1 else ((0, 1, 3), (0, 1, 3))
         return tensordot(self.bra.A[n].conj(), tmp, axes=axes)
@@ -410,8 +444,8 @@ class Env2(EnvParent):
             axes = ((0, 2), (1, 2)) if self.nr_phys == 1 else ((0, 3, 2), (1, 2, 3))
             self.F[n, n - 1] = tensordot(tmp, self.bra.A[n].conj(), axes=axes)
         else:  # to == 'last'
-            tmp = tensordot(self.bra.A[n].conj(), self.F[n - 1, n], axes=((0, 0)))
-            tmp = tensordot(op, tmp, axes=((0, 0)))
+            tmp = tensordot(self.bra.A[n].conj(), self.F[n - 1, n], axes=(0, 0))
+            tmp = tensordot(op, tmp, axes=(0, 0))
             tmp = tmp.swap_gate(axes=0, charge=tmp.n)
             axes = ((2, 0), (0, 1)) if self.nr_phys == 1 else ((3, 0, 2), (0, 1, 3))
             self.F[n, n + 1] = tensordot(tmp, self.ket.A[n], axes=axes)
@@ -421,6 +455,12 @@ class Env2(EnvParent):
 
 
 class Env_project(Env2):
+    r"""
+    Environment for the projector :math:`\textrm{penalty} \cdot |\textrm{proj}\rangle\langle\textrm{proj}|`,
+    added to the effective Hamiltonian in :meth:`yastn.tn.mps.dmrg_` to target excited states orthogonal to ``proj``.
+    Only MPS is supported.
+    """
+
     def __init__(self, bra, proj, penalty=100):
         super().__init__(bra, proj)
         self.penalty = penalty
@@ -429,17 +469,17 @@ class Env_project(Env2):
 
     def Heff1(self, A, n):
         tmp = self.ket.A[n] @ self.F[n + 1, n]
-        if (A.ndim == 2):
+        if A.ndim == 2:
             tmp = tmp.fuse_legs(axes=(0, (1, 2)))
         tmp = self.F[n - 1, n] @ tmp
-        return  tmp * (self.penalty * vdot(tmp, A))
+        return tmp * (self.penalty * vdot(tmp, A))
 
     def Heff2(self, AA, bd):
         """ Heff2 @ AA """
         n1, n2 = bd
         tmp1 = self.F[n1 - 1, n1] @ self.ket.A[n1]
         tmp2 = self.ket.A[n2] @ self.F[n2 + 1, n2]
-        if (AA.ndim == 2):
+        if AA.ndim == 2:
             tmp1 = tmp1.fuse_legs(axes=((0, 1), 2))
             tmp2 = tmp2.fuse_legs(axes=(0, (1, 2)))
         tmp = tmp1 @ tmp2
@@ -447,6 +487,9 @@ class Env_project(Env2):
 
 
 class EnvParent_3(EnvParent):
+    r"""
+    Base class for environments of :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with an MPO ``op``.
+    """
 
     def __init__(self, bra, op, ket):
         super().__init__(bra)
@@ -478,6 +521,9 @@ class EnvParent_3(EnvParent):
 
 
 class EnvParent_3_obc(EnvParent_3):
+    r"""
+    Base class for environments of :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with an MPO ``op`` with open boundaries.
+    """
 
     def __init__(self, bra, op, ket):
         super().__init__(bra, op, ket)
@@ -501,6 +547,9 @@ class EnvParent_3_obc(EnvParent_3):
 
 
 class Env_mps_mpo_mps(EnvParent_3_obc):
+    r"""
+    Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPS ``bra`` and ``ket``, and OBC MPO ``op``.
+    """
 
     def update_env_to_last(self, vecL, n):
         tmp = vecL @ self.bra.A[n].conj()
@@ -527,7 +576,13 @@ class Env_mps_mpo_mps(EnvParent_3_obc):
         return tmp * self.op.factor
 
     def hole(self, n):
-        """ Hole for peps tensor at site n. """
+        r"""
+        Environment of the MPO tensor ``op[n]``, i.e., the full network with ``op[n]`` removed.
+
+        The returned tensor has the legs of ``op[n]`` in the same order, so that
+        contracting all of them with ``op[n]`` gives ``measure() / factor()``.
+        It is used in :mod:`yastn.tn.fpeps` boundary MPS environments.
+        """
         tmp = self.F[n - 1, n] @ self.bra.A[n].conj()
         tmp = tensordot(tmp, self.F[n + 1, n], axes=(3, 2))
         tmp = tensordot(tmp, self.ket.A[n], axes=((3, 0), (2, 0)))
@@ -612,6 +667,10 @@ class Env_mps_mpo_mps_precompute(Env_mps_mpo_mps):
 
 
 class Env_mpo_mpo_mpo(EnvParent_3_obc):
+    r"""
+    Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPO ``bra`` and ``ket``,
+    and OBC MPO ``op`` acting on the ket (physical) legs of ``ket``.
+    """
 
     def update_env_to_last(self, vecL, n):
         tmp = vecL @ self.bra.A[n].conj()
@@ -631,13 +690,6 @@ class Env_mpo_mpo_mpo(EnvParent_3_obc):
 
     def Heff2(self, AA, bd):
         n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
-        # version with no fusion in AA
-        # tmp = AA @ self.F[n2 + 1, n2]
-        # tmp = tensordot(self.op.A[n2], tmp, axes=((2, 3), (5, 3)))
-        # tmp = tensordot(self.op.A[n1], tmp, axes=((2, 3), (0, 3)))
-        # tmp = tmp.transpose(axes=(3, 0, 1, 4, 2, 5, 6))
-        # tmp = tensordot(self.F[n1 - 1, n1], tmp, axes=((0, 1), (0, 1)))
-        #
         # fuse AA as [l, (b,b), (t,t), r]
         tmp = AA @ self.F[n2 + 1, n2]
         tmp = tmp.unfuse_legs(axes=1)
@@ -649,6 +701,10 @@ class Env_mpo_mpo_mpo(EnvParent_3_obc):
 
 
 class Env_mpo_mpobra_mpo(EnvParent_3_obc):
+    r"""
+    Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPO ``bra`` and ``ket``,
+    and OBC MPO ``op`` acting on the bra (ancilla) legs of ``ket``; selected by ``op.flag == 'on_bra'``.
+    """
 
     def update_env_to_last(self, vecL, n):
         tmp = tensordot(vecL, self.ket.A[n], axes=(0, 0))
@@ -668,13 +724,6 @@ class Env_mpo_mpobra_mpo(EnvParent_3_obc):
 
     def Heff2(self, AA, bd):
         n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
-        # version with no fusion in AA
-        # tmp = tensordot(self.F[n1 - 1, n1], AA, axes=(0, 0))
-        # tmp = tensordot(tmp, self.op.A[n1], axes=((0, 3), (0, 1)))
-        # tmp = tensordot(tmp, self.op.A[n2], axes=((5, 3), (0, 1)))
-        # tmp = tmp.transpose(axes=(0, 1, 4, 2, 6, 3, 5))
-        # tmp = tensordot(tmp, self.F[n2 + 1, n2], axes=((5, 6), (0, 1)))
-        #
         # fuse AA as [l, (t,t), (b,b), r]
         tmp = tensordot(self.F[n1 - 1, n1], AA, axes=(0, 0))
         tmp = tmp.unfuse_legs(axes=3)
@@ -691,6 +740,10 @@ class Env_mpo_mpobra_mpo(EnvParent_3_obc):
 
 
 class EnvParent_3_pbc(EnvParent_3):
+    r"""
+    Base class for environments of :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle`
+    with a periodic MPO ``op``, :class:`yastn.tn.mps.MpoPBC`.
+    """
 
     def __init__(self, bra, op, ket):
         super().__init__(bra, op, ket)
@@ -705,7 +758,7 @@ class EnvParent_3_pbc(EnvParent_3):
         llk = self.ket.virtual_leg('last')
         llo = self.op.virtual_leg('last')
         llb = self.bra.virtual_leg('last')
-        tmp_oo = eye(self.config, legs=[llo.conj(), llo],isdiag=False)
+        tmp_oo = eye(self.config, legs=[llo.conj(), llo], isdiag=False)
         tmp_bk = eye(self.config, legs=[llk.conj(), llb], isdiag=False)
         self.F[self.N, self.N - 1] = ncon([tmp_bk, tmp_oo], ((-0, -3), (-1, -2)))
 
@@ -716,6 +769,10 @@ class EnvParent_3_pbc(EnvParent_3):
 
 
 class Env_mps_mpopbc_mps(EnvParent_3_pbc):
+    r"""
+    Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPS ``bra`` and ``ket``,
+    and periodic MPO ``op``, :class:`yastn.tn.mps.MpoPBC`.
+    """
 
     def update_env_to_last(self, vecL, n):
         tmp = vecL @ self.bra.A[n].conj()
@@ -756,7 +813,13 @@ class Env_mps_mpopbc_mps(EnvParent_3_pbc):
         return tmp * self.op.factor
 
     def hole(self, n):
-        """ Hole for peps tensor at site n. """
+        r"""
+        Environment of the MPO tensor ``op[n]``, i.e., the full network with ``op[n]`` removed.
+
+        The returned tensor has the legs of ``op[n]`` in the same order, so that
+        contracting all of them with ``op[n]`` gives ``measure() / factor()``.
+        It is used in :mod:`yastn.tn.fpeps` boundary MPS environments.
+        """
         tmp = self.F[n - 1, n] @ self.bra.A[n].conj()
         tmp = tensordot(tmp, self.F[n + 1, n], axes=((2, 4), (2, 3)))
         tmp = tensordot(tmp, self.ket.A[n], axes=((3, 0), (2, 0)))

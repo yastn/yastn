@@ -27,12 +27,12 @@ TENSOR_CLASSES = {"Tensor": Tensor,
 
 
 class _MpsMpoParent:
-    # The basic structure of MPS/MPO with `N` sites.
+    r"""
+    Parent class with elements common to MPS/MPO with open boundaries, :class:`yastn.tn.mps.MpsMpoOBC`,
+    and periodic MPO, :class:`yastn.tn.mps.MpoPBC`.
+    """
 
     def __init__(self, N=1, nr_phys=1):
-        r"""
-        Parent class extracting common elements of periodic and open boundary MpsMpo
-        """
         if not isinstance(N, Integral) or N <= 0:
             raise YastnError('Number of Mps sites N should be a positive integer.')
         if nr_phys not in (1, 2):
@@ -46,19 +46,23 @@ class _MpsMpoParent:
         self.factor = 1  # multiplicative factor is real and positive (e.g. norm)
 
     @property
-    def first(self):
+    def first(self) -> int:
+        r""" Index of the first site, i.e., 0. """
         return self._first
 
     @property
-    def last(self):
+    def last(self) -> int:
+        r""" Index of the last site, i.e., N - 1. """
         return self._last
 
     @property
-    def nr_phys(self):
+    def nr_phys(self) -> int:
+        r""" Number of physical legs of each tensor: 1 for MPS and 2 for MPO. """
         return self._nr_phys
 
     @property
-    def N(self):
+    def N(self) -> int:
+        r""" Number of sites. """
         return self._N
 
     def __len__(self):
@@ -66,6 +70,7 @@ class _MpsMpoParent:
 
     @property
     def config(self):
+        r""" :ref:`YASTN configuration<tensor/configuration:yastn configuration>` of the tensor at the first site. """
         return self.A[0].config
 
     def sweep(self, to='last', df=0, dl=0) -> Iterator[int]:
@@ -74,12 +79,16 @@ class _MpsMpoParent:
 
         Parameters
         ----------
-        to: str
-            'first' or 'last'.
-        df: int
-            shift iterator by :math:`{\rm df}\ge 0` from the first site.
-        dl: int
-            shift iterator by :math:`{\rm dl}\ge 0` from the last site.
+        to : str
+            ``'first'`` or ``'last'``.
+        df : int
+            Shift iterator by :math:`{\rm df}\ge 0` from the first site.
+        dl : int
+            Shift iterator by :math:`{\rm dl}\ge 0` from the last site.
+
+        Returns
+        -------
+        Iterator[int]
         """
         if to == 'last':
             return range(df, self.N - dl)
@@ -108,7 +117,7 @@ class _MpsMpoParent:
 
     def shallow_copy(self) -> _MpsMpoParent:
         r"""
-        New instance of :class:`yastn.tn.mps.MpsMpoOBC` pointing to the same tensors as the old one.
+        New instance of the same class, e.g., :class:`yastn.tn.mps.MpsMpoOBC`, pointing to the same tensors as the old one.
 
         Shallow copy is usually sufficient to retain the old MPS/MPO.
         """
@@ -139,17 +148,17 @@ class _MpsMpoParent:
     def clone(self) -> _MpsMpoParent:
         r"""
         Makes a clone of MPS or MPO by :meth:`cloning<yastn.Tensor.clone>`
-        all :class:`yastn.Tensor<yastn.Tensor>`'s into a new and independent :class:`yastn.tn.mps.MpsMpoOBC`.
+        all :class:`yastn.Tensor<yastn.Tensor>`'s into a new and independent instance of the same class.
         """
         phi = self.shallow_copy()
         for ind, ten in phi.A.items():
-            phi.A[ind] = ten.clone()  # TODO clone factor ?
+            phi.A[ind] = ten.clone()
         return phi
 
     def copy(self) -> _MpsMpoParent:
         r"""
         Makes a copy of MPS or MPO by :meth:`copying<yastn.Tensor.copy>` all :class:`yastn.Tensor<yastn.Tensor>`'s
-        into a new and independent :class:`yastn.tn.mps.MpsMpoOBC`.
+        into a new and independent instance of the same class.
         """
         phi = self.shallow_copy()
         for ind, ten in phi.A.items():
@@ -157,7 +166,12 @@ class _MpsMpoParent:
         return phi
 
     def conj(self) -> _MpsMpoParent:
-        """ Makes a conjugation of the object. """
+        r"""
+        Complex conjugation of MPS/MPO, conjugating all tensors (including the central block, if present).
+
+        As in :meth:`yastn.Tensor.conj`, it also flips the signatures of all legs and the charges.
+        ``factor`` is real and positive, so it is not changed.
+        """
         phi = self.shallow_copy()
         for ind, ten in phi.A.items():
             phi.A[ind] = ten.conj()
@@ -178,10 +192,9 @@ class _MpsMpoParent:
 
         Parameters
         ----------
-        native: bool
+        native : bool
             Passed to :meth:`yastn.Tensor.to_nonsymmetric`.
-
-        key: Callable | str | None
+        key : Callable | str | None
             Passed to :meth:`yastn.Tensor.to_nonsymmetric`.
 
         Raises
@@ -254,14 +267,18 @@ class _MpsMpoParent:
         return phi
 
     def __mul__(self, number) -> _MpsMpoParent:
-        """ New MPS/MPO with the first tensor multiplied by a scalar. """
+        r"""
+        New MPS/MPO multiplied by a scalar.
+
+        The absolute value of ``number`` is accumulated in ``factor``,
+        and its phase (sign) multiplies the tensor at the first site.
+        Also :code:`number * psi`, :code:`psi / number`, and :code:`-psi` are supported.
+        """
         phi = self.shallow_copy()
         am = abs(number)
+        phi.factor = am * self.factor
         if am > 0:
-            phi.factor = am * self.factor
             phi.A[0] = phi.A[0] * (number / am)
-        else:
-            phi.factor = am * self.factor
         return phi
 
     def __rmul__(self, number) -> _MpsMpoParent:
@@ -275,7 +292,8 @@ class _MpsMpoParent:
             return rhs.__mul__(lhs)
         raise YastnError(f"Only np.float * Mps is supported; {ufunc.__name__} was called.")
 
-    def __neg__(self):
+    def __neg__(self) -> _MpsMpoParent:
+        """ New MPS/MPO multiplied by -1. """
         return self.__mul__(-1)
 
     def __truediv__(self, number) -> _MpsMpoParent:
@@ -290,6 +308,10 @@ class _MpsMpoParent:
         ----------
         ind : str
             ``'first'`` for the left leg of the first site, or ``'last'`` for the right leg of the last site.
+
+        Returns
+        -------
+        yastn.Leg
         """
         if ind == 'first':
             return self.A[self.first].get_legs(axes=0)
@@ -351,21 +373,21 @@ class _MpsMpoParent:
         axes = (tuple(range(self.N)),) if self.nr_phys == 1 else (tuple(range(0, 2 * self.N, 2)), tuple(range(1, 2 * self.N, 2)))
         return self.to_tensor().fuse_legs(axes=axes)
 
-    def to_dict(psi, level=2):
+    def to_dict(self, level=2) -> dict:
         r"""
         Serialize MPS/MPO to a dictionary.
-        Complementary functions are :meth:`yastn.MpsMpoOBC.from_dict` and :meth:`yastn.MpoPBC.from_dict`,
+        Complementary functions are :meth:`yastn.tn.mps.MpsMpoOBC.from_dict` and :meth:`yastn.tn.mps.MpoPBC.from_dict`,
         or a general :meth:`yastn.from_dict`.
         See :meth:`yastn.Tensor.to_dict` for further description.
         """
-        factor = psi.factor if level < 2 else psi.config.backend.to_numpy(psi.factor)
-        return {'type': type(psi).__name__,
+        factor = self.factor if level < 2 else self.config.backend.to_numpy(self.factor)
+        return {'type': type(self).__name__,
                 'dict_ver': 1,
-                'N': psi.N,
-                'pC': psi.pC,
-                'nr_phys': psi.nr_phys,
+                'N': self.N,
+                'pC': self.pC,
+                'nr_phys': self.nr_phys,
                 'factor': factor,
-                'A': {k: v.to_dict(level=level) for k, v in psi.A.items()}}
+                'A': {k: v.to_dict(level=level) for k, v in self.A.items()}}
 
     @classmethod
     def from_dict(cls, d, config=None):

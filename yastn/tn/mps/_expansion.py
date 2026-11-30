@@ -104,6 +104,11 @@ class CBEExpander:
     hook = 'pre_site'
 
     def candidates(self, env, psi, bd, to, k, opts):
+        r"""
+        Return candidate vectors ``(U, S)`` for bond ``bd``; see the interface in the docstring of this module.
+
+        ``opts`` is ``opts_expand['opts']``, and ``k`` limits the number of singular vectors per block for partial SVD policies.
+        """
         opts = {} if opts is None else opts
         T, nT = two_site_null_block(env, psi, bd, to, project_far=opts.get('project_right', True))
         policy = opts.get('svd_policy', 'fullrank')

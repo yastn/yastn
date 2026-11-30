@@ -53,10 +53,16 @@ def add(*states, amplitudes=None, **kwargs) -> MpsMpoOBC:
 
     Parameters
     ----------
-    states: Sequence[yastn.tn.mps.MpsMpoOBC]
-
-    amplitudes: Sequence[scalar]
+    states : Sequence[yastn.tn.mps.MpsMpoOBC]
+        MPSs, or MPOs, to add, given as consecutive arguments.
+        They should have the same number of sites and no central blocks.
+    amplitudes : Sequence[Number] | None
         If ``None``, all amplitudes are set to :math:`1`.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        The sum, with bond dimensions being sums of bond dimensions of ``states``.
     """
     if amplitudes is None:
         amplitudes = [1] * len(states)
@@ -75,10 +81,6 @@ def add(*states, amplitudes=None, **kwargs) -> MpsMpoOBC:
         raise YastnError('All states to add should be either Mps or Mpo.')
     if any(psi.pC is not None for psi in states):
         raise YastnError('Absorb central block of MpsMpoOBC-s before calling add.')
-    # legf = states[0][phi.first].get_legs(axes=0)
-    # legl = states[0][phi.last].get_legs(axes=2)
-    #if any(psi.virtual_leg('first') != legf or psi.virtual_leg('last') != legl for psi in states):
-    #    raise YastnError('MPS: Addition')
 
     amplitudes = [x * psi.factor for x, psi in zip(amplitudes, states)]
 
@@ -127,16 +129,21 @@ def multiply(a, b, mode=None) -> MpsMpoOBC:
 
     Parameters
     ----------
-        a, b: yastn.tn.mps.MpsMpoOBC, yastn.tn.mps.MpsMpoOBC
-            MPO and MPS, or two MPO's to be multiplied
+    a, b : yastn.tn.mps.MpsMpoOBC
+        MPO and MPS, or two MPOs to be multiplied.
+        ``a`` has to be an MPO; multiplication by an MPS from the left is not supported.
+    mode : str | None
+        Mode for :meth:`Tensor.fuse_legs()<yastn.Tensor.fuse_legs>`.
+        If ``None`` (the default), use default setting from YASTN tensor's
+        :ref:`configuration<tensor/configuration:yastn configuration>`.
 
-        mode: str
-           mode for :meth:`Tensor.fuse_legs()<yastn.Tensor.fuse_legs>`;
-           If ``None`` (the default), use default setting from YASTN tensor's
-           :ref:`configuration<tensor/configuration:yastn configuration>`.
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPS if ``b`` is an MPS, or MPO if ``b`` is an MPO.
     """
     if not isinstance(a, MpsMpoOBC) or not isinstance(b, MpsMpoOBC):
-        raise YastnError('multiply requres two MpsMpoOBC-s.')
+        raise YastnError('multiply requires two MpsMpoOBC-s.')
 
     if a.N != b.N:
         raise YastnError('MpsMpoOBC-s to multiply must have equal number of sites.')
@@ -161,29 +168,26 @@ def multiply(a, b, mode=None) -> MpsMpoOBC:
 
 
 class MpoPBC(_MpsMpoParent):
-    # The basic structure of MPO with `N` sites and PBC.
+    r"""
+    MPO with `N` sites and periodic boundary conditions,
+    where the virtual legs of the first and the last site are connected.
+
+    It can be applied on an MPS with OBC in :meth:`yastn.tn.mps.Env`
+    (and so in :meth:`yastn.tn.mps.measure_mpo`, :meth:`yastn.tn.mps.dmrg_`, or :meth:`yastn.tn.mps.tdvp_`)
+    and in :meth:`yastn.tn.mps.zipper`. Initialize it with :meth:`yastn.tn.mps.Mpo` with ``periodic=True``.
+    """
 
     def __init__(self, N=1, nr_phys=2):
-        r"""
-        Class to isolate a special case of periodic Mpo,
-        which in some functions can be applied on Mps with OBC.
-        """
         super().__init__(N=N, nr_phys=2)
 
     def to_tensor(self) -> Tensor:
         r"""
-        Contract MPS/MPO to a single tensor.
+        Contract periodic MPO to a single tensor, tracing out the virtual leg closing the boundary.
         Should only be used for a system with a very few sites.
 
         ::
 
             Tensor leg order
-
-            ┌─────────── ... ──────┐
-            |         MPS          |
-            └──┬─────┬── ... ───┬──┘
-               |     |          |
-               0     1         N-1
 
                1     3        2N-1
                |     |          |
@@ -207,7 +211,9 @@ class MpoPBC(_MpsMpoParent):
 
 
 class MpsMpoOBC(_MpsMpoParent):
-    # The basic structure of MPS/MPO with `N` sites and OBC
+    r"""
+    MPS (``nr_phys=1``) or MPO (``nr_phys=2``) with `N` sites and open boundary conditions.
+    """
 
     def __init__(self, N=1, nr_phys=1):
         r"""
@@ -263,18 +269,19 @@ class MpsMpoOBC(_MpsMpoParent):
                   |   | =   |Identity
                 --A*--    --
 
+        The R factor is stored as the central block on the bond ``(n - 1, n)`` for ``to='first'``,
+        or ``(n, n + 1)`` for ``to='last'``.
+
         Parameters
         ----------
-            n: int
-                index of site to be orthogonalized
-
-            to: str
-                a choice of canonical form: ``'last'`` or ``'first'``.
-
-            normalize: bool
-                Whether to keep track of the norm by accumulating it in self.factor;
-                The default is ``True``, i.e., sets the norm to :math:`1`.
-                The central blocks at the end of the procedure is normalized to unity.
+        n : int
+            Index of site to be orthogonalized.
+        to : str
+            A choice of canonical form: ``'last'`` or ``'first'``.
+        normalize : bool
+            Whether to keep track of the norm by accumulating it in self.factor;
+            The default is ``True``, i.e., sets the norm to :math:`1`.
+            The central block at the end of the procedure is normalized to unity.
         """
         if self.pC is not None:
             raise YastnError('Only one central block is allowed. Attach the existing central block before orthogonalizing site.')
@@ -307,18 +314,21 @@ class MpsMpoOBC(_MpsMpoParent):
         Attach U and V respectively to the left and right sites
         (or to the central site at the edges when there are no left or right sites).
 
-        Returns the norm of truncated Schmidt values, normalized by the norm of all Schmidt values.
-
         Parameters
         ----------
-        opts_svd: dict
+        opts_svd : dict
             Options passed to :meth:`yastn.linalg.truncation_mask`.
             It includes information on how to truncate the Schmidt values.
-
-        normalize: bool
+        normalize : bool
             Whether to keep track of the norm of retained Schmidt values by accumulating it in self.factor.
             The default is ``True``, i.e., sets the norm to :math:`1`.
             The truncated Schmidt values (central block) at the end of the procedure are normalized to unity.
+
+        Returns
+        -------
+        float
+            The norm of truncated Schmidt values, divided by the norm of all Schmidt values.
+            Zero if there is no central block.
         """
         if self.pC is None:  # no central block to diagonalize
             return 0.
@@ -350,7 +360,7 @@ class MpsMpoOBC(_MpsMpoParent):
         return discarded
 
     def remove_central_(self) -> None:
-        """ Removes (ignores) the central block. Do nothing if is does not exist. """
+        """ Removes (ignores) the central block. Do nothing if it does not exist. """
         if self.pC is not None:
             del self.A[self.pC]
             self.pC = None
@@ -364,7 +374,7 @@ class MpsMpoOBC(_MpsMpoParent):
 
         Parameters
         ----------
-        to: str
+        to : str
             ``'last'`` (the default) or ``'first'``.
         """
         if self.pC is not None:
@@ -381,7 +391,6 @@ class MpsMpoOBC(_MpsMpoParent):
     def norm(self) -> Number:
         """ Calculate norm of MPS/MPO via canonization. """
         phi = self.shallow_copy()
-        #if not phi.is_canonical(to='first'):
         phi.canonize_(to='first', normalize=False)
         return phi.factor
 
@@ -400,13 +409,17 @@ class MpsMpoOBC(_MpsMpoParent):
 
         Parameters
         ----------
-        to: str
+        to : str
             ``'first'`` (the default) or ``'last'``.
-
-        normalize: bool
+        normalize : bool
             Whether to keep track of the norm of the state by accumulating it in self.factor;
             The default is ``True``, i.e., sets the norm to :math:`1`.
             The individual tensors at the end of the procedure are in a proper canonical form.
+
+        Returns
+        -------
+        yastn.tn.mps.MpsMpoOBC
+            ``self``, for chaining.
         """
         self.absorb_central_(to=to)
         for n in self.sweep(to=to):
@@ -418,23 +431,27 @@ class MpsMpoOBC(_MpsMpoParent):
         r"""
         Check if MPS/MPO is in a canonical form.
 
+        Always returns ``False`` if MPS/MPO has a central block.
+
         Parameters
         ----------
-        to: str
+        to : str
             ``'first'`` (the default) or ``'last'``.
-
-        n: int
+        n : int | None
             Can check a single site if int provided. If None, check all sites.
-
-        tol: float
+        tol : float
             Tolerance of the check. The default is 1e-12.
+
+        Returns
+        -------
+        bool
         """
         if to == 'first':
             # 0--A*--
             #    1   2
             # 0--A---
             cl = (1, 2) if self.nr_phys == 1 else (1, 2, 3)
-        else: # to == 'last':
+        else:  # to == 'last'
             #  --A*--2
             # 0  1
             #  --A---2
@@ -451,8 +468,9 @@ class MpsMpoOBC(_MpsMpoParent):
     def truncate_(self, to='last', opts_svd=None, normalize=True) -> Number:
         r"""
         Sweep through the MPS/MPO and put it in right/left canonical form
-        (``to='first'`` or ``to='last'``, respectively)
-        using :meth:`yastn.linalg.svd_with_truncation`.
+        (``to='first'`` or ``to='last'``, respectively),
+        truncating each bond with :meth:`diagonalize_central_`
+        (QR decomposition followed by SVD of the central block and :meth:`yastn.linalg.truncation_mask`).
         It is assumed that tensors are enumerated
         by index increasing from 0 (``'first'``) to N-1 (``'last'``).
 
@@ -466,21 +484,23 @@ class MpsMpoOBC(_MpsMpoParent):
 
         The MPS/MPO is updated in place.
 
-        Returns the norm of truncated elements normalized by the norm of the untruncated state.
-
         Parameters
         ----------
-        to: str
+        to : str
             ``'last'`` (the default) or ``'first'``.
-
-        normalize: bool
+        opts_svd : dict
+            Options passed to :meth:`yastn.linalg.truncation_mask`,
+            including options governing truncation. Required.
+        normalize : bool
             Whether to keep in self.factor the norm of the initial state projected on the direction of the truncated state.
             The default is ``True``, i.e., sets the norm to :math:`1`.
             The individual tensors at the end of the procedure are in a proper canonical form.
 
-        opts_svd: dict
-            options passed to :meth:`yastn.linalg.svd_with_truncation`,
-            including options governing truncation.
+        Returns
+        -------
+        float
+            The norm of truncated elements divided by the norm of the untruncated state.
+            Local truncation errors from consecutive bonds are combined as orthogonal components.
         """
         discarded2_total = 0.
         if opts_svd is None:
@@ -496,13 +516,26 @@ class MpsMpoOBC(_MpsMpoParent):
 
     def pre_2site(self, bd, precompute=False) -> Tensor:
         r"""
-        Merge two neighbouring MPS sites and return the resulting tensor,
-        Consistent with functions in env_
+        Merge two neighbouring MPS/MPO sites and return the resulting tensor.
+
+        The legs are ordered as expected by ``Heff2`` of the environments
+        (see :meth:`yastn.tn.mps.Env`) and by :meth:`post_2site_`:
+
+        * MPS: (left virtual, physical n, physical n + 1, right virtual);
+          with ``precompute=True``, fused into ((left virtual, physical n), (physical n + 1, right virtual)).
+        * MPO: (left virtual, (ket n, ket n + 1), (bra n, bra n + 1), right virtual).
 
         Parameters
         ----------
-        bd: tuple
+        bd : tuple[int, int]
             (n, n + 1), index of two sites to merge.
+        precompute : bool
+            Fuse legs for MPS as required by the precompute variant of the environment.
+            Ignored for MPO.
+
+        Returns
+        -------
+        yastn.Tensor
         """
         nl, nr = bd
         if self.nr_phys == 1:
@@ -518,20 +551,26 @@ class MpsMpoOBC(_MpsMpoParent):
 
     def post_2site_(self, AA, bd, opts_svd) -> Number:
         r"""
-        Unmerge AA tensor into two neighbouring MPS sites and a central block
-        using :meth:`yastn.linalg.svd_with_truncation` to trunctate the bond dimension.
-        Return normalized discarded weight :math:`\sum_{i\in\textrm{discarded}}\lambda_i/\sum_i\lambda_i`,
-        where :math:`\lambda_i` are singular values across the bond.
+        Unmerge AA tensor into two neighbouring MPS/MPO sites and a central block on the bond ``bd``,
+        using :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask` to truncate the bond dimension.
+        The central block is not normalized.
 
         Input tensor should be a result of :meth:`pre_2site` (or fused consistently).
 
         Parameters
         ----------
-        AA: Tensor
-            Tensor to be unmerged. It gets unfused in place during the operation.
+        AA : yastn.Tensor
+            Tensor to be unmerged. It is not modified.
+        bd : tuple[int, int]
+            (n, n + 1), index of two sites to unmerge.
+        opts_svd : dict
+            Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`.
 
-        bd: tuple
-            (n, n + 1), index of two sites to merge.
+        Returns
+        -------
+        float
+            Discarded weight :math:`\sqrt{\sum_{i\in\textrm{discarded}}\lambda_i^2 / \sum_i\lambda_i^2}`,
+            where :math:`\lambda_i` are singular values across the bond.
         """
         nl, nr = self.pC = bd
         if self.nr_phys == 1 and AA.ndim == 4:
@@ -554,9 +593,28 @@ class MpsMpoOBC(_MpsMpoParent):
             discarded_weight = discarded_weight / nS
         return discarded_weight
 
-
     def pre_1site(self, n, precompute=False) -> Tensor:
-        """ Preper 1-site tensor for environment Heff`s. """
+        r"""
+        Prepare 1-site tensor for ``Heff1`` of the environments, see :meth:`yastn.tn.mps.Env`.
+
+        The legs are ordered as:
+
+        * MPS: (left virtual, physical, right virtual);
+          with ``precompute=True``, fused into (left virtual, (physical, right virtual)).
+        * MPO: (left virtual, ket, bra, right virtual).
+
+        Parameters
+        ----------
+        n : int
+            Index of site.
+        precompute : bool
+            Fuse legs for MPS as required by the precompute variant of the environment.
+            Ignored for MPO.
+
+        Returns
+        -------
+        yastn.Tensor
+        """
         A = self.A[n]
         if self.nr_phys == 1 and precompute:
             A = A.fuse_legs(axes=(0, (1, 2)))
@@ -564,8 +622,8 @@ class MpsMpoOBC(_MpsMpoParent):
             A = A.transpose(axes=(0, 1, 3, 2))
         return A
 
-    def post_1site_(self, A, n) -> Number:
-        """ Assign 1-site tensor to MPS site, undoing changes from :meth:`pre_1site`. """
+    def post_1site_(self, A, n) -> None:
+        """ Assign 1-site tensor to MPS/MPO site ``n``, undoing changes from :meth:`pre_1site`. """
         if self.nr_phys == 1 and A.ndim == 2:
             A = A.unfuse_legs(axes=1)
         elif self.nr_phys == 2:
@@ -579,11 +637,14 @@ class MpsMpoOBC(_MpsMpoParent):
 
         Parameters
         ----------
-        alpha: int
-            Order of Renyi entropy.
-            ``alpha=1`` (the default) is von Neuman entropy: :math:`-{\rm Tr}(\rho \cdot {\rm log2}(\rho))`
+        alpha : float
+            Order of Renyi entropy; it should be positive.
+            ``alpha=1`` (the default) is von Neumann entropy: :math:`-{\rm Tr}(\rho \cdot {\rm log2}(\rho))`
             otherwise: :math:`\frac{1}{1-alpha} {\rm log2}({\rm Tr}(\rho ^{alpha}))`
 
+        Returns
+        -------
+        Sequence[Number]
         """
         schmidt_spectra = self.get_Schmidt_values()
         return [entropy(spectrum ** 2, alpha=alpha) for spectrum in schmidt_spectra]

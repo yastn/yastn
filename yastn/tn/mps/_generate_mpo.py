@@ -38,12 +38,12 @@ class Hterm(NamedTuple):
 
     Parameters
     ----------
-    amplitude: number
-        numerical multiplier in front of the operator product.
-    positions: Sequence[int]
-        positions of the local operators :math:`o_i` in the product different than identity.
-    operators: Sequence[yastn.Tensor]
-        local operators in the product that are different than the identity.
+    amplitude : Number
+        Numerical multiplier in front of the operator product.
+    positions : Sequence[int]
+        Positions of the local operators :math:`o_i` in the product different than identity.
+    operators : Sequence[yastn.Tensor]
+        Local operators in the product that are different than the identity.
         *i*-th operator is acting at ``positions[i]``.
         Each operator should have ``ndim=2`` and signature matching local identity.
     """
@@ -86,27 +86,28 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
 
     Parameters
     ----------
-    I: yastn.tn.mps.MpsMpoOBC | yastn.Tensor | Sequence[yastn.Tensor]
+    I : yastn.tn.mps.MpsMpoOBC | yastn.Tensor | Sequence[yastn.Tensor]
         Identity MPO, which specifies local identity operators at each site and the number of sites.
         It is also possible to provide a local identity operator or list of such operators, together with ``N``,
         following the syntax of :meth:`mps.product_mpo<yastn.tn.mps.product_mpo>`.
-
-    terms: Sequence[yastn.tn.mps.Hterm]
-        Product operators making up MPO.
-
-    opts_svd: dict
+    terms : Sequence[yastn.tn.mps.Hterm] | None
+        Product operators making up MPO. If empty, return the identity MPO.
+    opts_svd : dict | None
         Options passed to :meth:`yastn.linalg.svd_with_truncation`.
         The function employs SVD while compressing the MPO bond dimensions.
-        Default ``None`` sets truncation ``tol`` close to the numerical precision,
+        Default ``None`` sets truncation ``tol=1e-13``, close to the numerical precision,
         which typically results in lossless compression.
-
-    N: int
+    N : int | None
         Number of MPO sites.
         If identity MPO is provided, it is overridden by ``I.N``.
-
-    f_map: Sequence[int] | None
+    f_map : Sequence[int] | None
         A map between the site index and its position in the fermionic order.
         The default is ``None``, in which case fermionic order coincides with the linear order of site indices.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPO representing the sum of ``terms``.
     """
 
     if not terms:
@@ -178,7 +179,7 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
     acc_n_patterns = [[sym.add_charges(*ns[n:]) for n in range(len(ns) + 1)] for ns in n_patterns]
 
     # encoding local operators for each term and each site in range(N)
-    # include information about charges connecing local operators
+    # include information about charges connecting local operators
     mapH = np.zeros((M, N), dtype=np.int64)
     charges_ops = []
     for mH, sites, ind in zip(mapH, sitess, opss):
@@ -205,7 +206,7 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
         op = op.add_leg(axis=1, s=1, t=tr)
         op = op.add_leg(axis=0, s=-1, t=tl)
         dressed_ops.append(op)
-        assert op.n == sym.zero(), "Should not have happen if charges are correctly added."
+        assert op.n == sym.zero(), "Should not happen if charges are correctly added."
 
     # is a product state
     if M == 1:
@@ -248,16 +249,10 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
             tmp = i2bs[t2bs[n][mapH0[rr]]]
             tmp[ii] = len(tmp)
 
-        i1bs = {t: 0 for t in t1bs[n].values()}
-        for ii, rr in enumerate(mapH0):
-            i1bs[t1bs[n][rr]] += 1
-
-        # leg1 = Leg(config, s=-1, t=list(i1bs.keys()), D=list(i1bs.values()))
         leg2 = Leg(config, s=1, t=list(i2bs.keys()), D=[len(x) for x in i2bs.values()])
         leg3 = basis[n].get_legs(axes=0).conj()
 
         reshape = []
-        #zeros(config=config, legs=[leg1, leg2, leg3])
 
         li = {x: -1 for x in t1bs[n].values()}
         for bl, br in zip(mapH0, iind):
