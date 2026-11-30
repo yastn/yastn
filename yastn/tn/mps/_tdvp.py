@@ -512,49 +512,46 @@ def _init_tdvp(psi, H, env, opts_expmv, precompute):
     return env, opts
 
 
+def _expmv_cached(env, key, f, x, du, opts, normalize, subtract_E):
+    r"""
+    Return :math:`e^{du\, f} x` calculated with :meth:`yastn.expmv`.
+
+    The size of the Krylov space from the previous call with the same ``key`` is used as the initial guess for ``opts['ncv']``,
+    and the new one is stored in ``env._temp['expmv_ncv']``.
+    For ``subtract_E``, ``f`` is shifted by its expectation value in ``x``, :math:`f - \langle x|f|x \rangle`.
+    """
+    cache = env._temp['expmv_ncv']
+    if key in cache:
+        opts['ncv'] = cache[key]
+    if subtract_E:
+        E0 = vdot(x, f(x))
+        g = lambda v: f(v) - E0 * v
+    else:
+        g = f
+    x, info = expmv(g, x, du, **opts, normalize=normalize, return_info=True)
+    cache[key] = info['ncv']
+    return x
+
+
 def _update_A(env, n, du, opts, normalize=True, subtract_E=False, precompute=False):
     """ Updates env.bra[n] by exp(du Heff1). """
-    if n in env._temp['expmv_ncv']:
-        opts['ncv'] = env._temp['expmv_ncv'][n]
     A = env.bra.pre_1site(n, precompute=precompute)
-    if subtract_E:
-        E0 = vdot(A, env.Heff1(A, n))
-        f = lambda x: env.Heff1(x, n) - E0 * x
-    else:
-        f = lambda x: env.Heff1(x, n)
-    A, info = expmv(f, A, du, **opts, normalize=normalize, return_info=True)
+    A = _expmv_cached(env, n, lambda x: env.Heff1(x, n), A, du, opts, normalize, subtract_E)
     env.bra.post_1site_(A, n)
-    env._temp['expmv_ncv'][n] = info['ncv']
 
 
 def _update_C(env, du, opts, normalize=True, subtract_E=False):
     """ Updates env.bra[bd] by exp(du Heff0). """
     bd = env.bra.pC
     if bd[0] != -1 and bd[1] != env.N:  # do not update central block outside of the chain
-        if bd in env._temp['expmv_ncv']:
-            opts['ncv'] = env._temp['expmv_ncv'][bd]
-        if subtract_E:
-            E0 = vdot(env.bra[bd], env.Heff0(env.bra[bd], bd))
-            f = lambda x: env.Heff0(x, bd) - E0 * x
-        else:
-            f = lambda x: env.Heff0(x, bd)
-        env.bra.A[bd], info = expmv(f, env.bra[bd], du, **opts, normalize=normalize, return_info=True)
-        env._temp['expmv_ncv'][bd] = info['ncv']
+        env.bra.A[bd] = _expmv_cached(env, bd, lambda x: env.Heff0(x, bd), env.bra[bd], du, opts, normalize, subtract_E)
 
 
 def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, precompute=False):
     """ Merge two sites given in bd into AA, updates AA by exp(du Heff2) and unmerge the sites. """
-    ibd = bd[::-1]
-    if ibd in env._temp['expmv_ncv']:
-        opts['ncv'] = env._temp['expmv_ncv'][ibd]
     AA = env.bra.pre_2site(bd, precompute=precompute)
-    if subtract_E:
-        E0 = vdot(AA, env.Heff2(AA, bd))
-        f = lambda x: env.Heff2(x, bd) - E0 * x
-    else:
-        f = lambda x: env.Heff2(x, bd)
-    AA, info = expmv(f, AA, du, **opts, normalize=normalize, return_info=True)
-    env._temp['expmv_ncv'][ibd] = info['ncv']
+    key = bd[::-1]  # different from the key bd of the central block on the same bond
+    AA = _expmv_cached(env, key, lambda x: env.Heff2(x, bd), AA, du, opts, normalize, subtract_E)
     env.bra.post_2site_(AA, bd, opts_svd)
 
 
