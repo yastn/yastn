@@ -362,6 +362,7 @@ class MpsMpoOBC(_MpsMpoParent):
             self.A[self.pC] = self.A[self.pC] @ V
         return discarded
 
+    # Kept out of Sphinx on purpose: used only in a corner case, users should not need it.
     def remove_central_(self) -> None:
         """ Removes (ignores) the central block. Do nothing if it does not exist. """
         if self.pC is not None:

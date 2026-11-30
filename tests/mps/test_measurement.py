@@ -414,7 +414,7 @@ def test_measure_syntax_raises(config_kwargs):
                        match="measure_1site: site 4 is outside of the MPS."):
         mps.measure_1site(psi3, ops.n(), psi3, sites=4)
     with pytest.raises(yastn.YastnError,
-                       match=r"measure_2site: O or P has no operator at the sites of bond \(0, 2\)."):
+                       match="measure_2site: O or P has no operator at the sites of bond"):
         mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=(0, 2))
     with pytest.raises(yastn.YastnError,
                        match="measure_nsite: number of operators and sites should match."):

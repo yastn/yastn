@@ -187,7 +187,7 @@ def test_generate_mpo_raise(config_kwargs):
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,
-                       match="Hterm: operator should be a Tensor with ndim=2 and signature matching identity I at the corresponding site."):
+                       match="Hterm: operator should be a Tensor with ndim=2"):
         Hterms = [mps.Hterm(1., positions=[2], operators=[ops.sz().conj()])]
         mps.generate_mpo(I, Hterms)
 

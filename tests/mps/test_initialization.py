@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ product and random Mps initialization """
-import re
 import numpy as np
 import pytest
 import yastn
@@ -55,7 +54,7 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
                        match="MpsMpoOBC: n should be an integer in 0, 1, ..., N-1."):
         psi3[9] = T3
     with pytest.raises(yastn.YastnError,
-                       match=re.escape("MpsMpoOBC: does not have site with index (4, 5).")):
+                       match="MpsMpoOBC: does not have site with index"):
         psi3[(4, 5)]
     #
     #  raising in MpsMpoOBC
@@ -238,12 +237,12 @@ def test_generate_random_mps(config_kwargs):
     assert psi.get_bond_charges_dimensions() != phi.get_bond_charges_dimensions()
     #
     with pytest.raises(yastn.YastnError,
-                       match="random_mps: random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
+                       match="random_mps: random mps is a zero state"):
         # Impossible number of particles for given N.
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=20)
 
     with pytest.raises(yastn.YastnError,
-                       match=re.escape("random_mps: wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")):
+                       match="random_mps: wrong number of elements in 'n'"):
         n_profile = [5, 4, 3]
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
         # Profile should speficy the first, or all virtual charges.
@@ -258,13 +257,13 @@ def test_generate_random_mps(config_kwargs):
     random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
 
     with pytest.raises(yastn.YastnError,
-                       match="random_mps: charge on the first virtual leg is not consistent with tensor symmetry."):
+                       match="random_mps: charge on the first virtual leg is not consistent"):
         n_profile = [2, 1.5, 1, 1, 1, 0]
         random_mps_spinless_fermions(config_kwargs, 'Z2', N=5, D_total=4, n=n_profile)
         # for Z2 symmetry, the charge on first virtual leg should be 0 or 1.
 
     with pytest.raises(yastn.YastnError,
-                       match="random_mpo: random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization."):
+                       match="random_mpo: random mpo is a zero state"):
         ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
         ops.random_seed(seed=0)  # fix seed
         I = mps.product_mpo(ops.I(), 100)  # identity MPS

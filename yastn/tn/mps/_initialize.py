@@ -269,6 +269,8 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
     raise YastnError("random_mpo: random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
 
 
+# Legacy: random_dense_mps and random_dense_mpo are kept with one-line docstrings and are not in Sphinx.
+# Do not expand their docs or mark them as deprecated.
 def random_dense_mps(N, D, d, **kwargs) -> MpsMpoOBC:
     r"""Generate random MPS with physical dimension d and virtual dimension D."""
     I = product_mpo(Qdit(d=d, **kwargs).I(), N)

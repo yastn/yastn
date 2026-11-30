@@ -107,6 +107,8 @@ def compression_(psi, target, method='1site',
             * :code:`max_discarded_weight` the largest discarded weight among the bonds in the last '2site' sweep,
               see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`; ``None`` for '1site'.
     """
+    # Legacy: kwargs["iterator_step"] is kept for backward compatibility; the public API is iterator.
+    # Do not document it.
     kwargs["iterator_step"] = kwargs.get("iterator_step", int(iterator))
     tmp = _compression_(psi, target, method,
                         overlap_tol, Schmidt_tol, max_sweeps,

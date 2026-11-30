@@ -14,6 +14,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Interpretation of latex-like string into instructions further interpreted by YASTN. """
+# Legacy code, kept as is: GeneratorError is not a YastnError, interpret() can return None,
+# and single_term is lowercase. Do not refactor without a reason.
 from itertools import chain
 import re
 from typing import NamedTuple

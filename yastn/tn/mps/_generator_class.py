@@ -61,6 +61,7 @@ class Generator:
         # * In an expression only round brackets, i.e., ().
         self.N = N
         self._ops = operators
+        # Legacy: map is kept with minimal docs.
         self._map = {i: i for i in range(N)} if map is None else map
         if len(self._map) != N or sorted(self._map.values()) != list(range(N)):
             raise YastnError("Generator: map is inconsistent with mps of N sites.")
@@ -144,7 +145,8 @@ class Generator:
             opts = {'tol': 5e-15}
         return generate_mpo(self._I, c3, opts)
 
-    def mpo_from_templete(self, templete, parameters=None):   # remove from docs (DELETE)
+    # Legacy: kept with minimal docs and not in Sphinx.
+    def mpo_from_templete(self, templete, parameters=None):
         r"""
         Convert instruction in a form of single_term-s to yastn.tn.mps MPO.
 

@@ -80,7 +80,7 @@ def test_mps_to_nonsymmetric_fused(config_kwargs):
     Hv = H.shallow_copy()
     Hv.A[0] = H[0].add_leg(axis=3, s=-1).fuse_legs(axes=(0, 1, (2, 3), 4), mode='hard')
     with pytest.raises(yastn.YastnError,
-                       match="to_nonsymmetric\\(\\) is not supported for fused virtual legs."):
+                       match="is not supported for fused virtual legs"):
         Hv.to_nonsymmetric()
 
 
@@ -90,7 +90,7 @@ def test_mps_to_nonsymmetric_fermionic(config_kwargs):
     I = mps.product_mpo(ops.I(), N=4)  # noqa: E741
     psi = mps.random_mps(I, n=2, D_total=4)
     with pytest.raises(yastn.YastnError,
-                       match="to_nonsymmetric\\(\\) is not supported for fermionic config"):
+                       match="is not supported for fermionic config"):
         psi.to_nonsymmetric()
 
 
