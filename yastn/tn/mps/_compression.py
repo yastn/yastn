@@ -19,7 +19,7 @@ import logging
 from typing import NamedTuple
 
 from ._measure import Env
-from ._mps_obc import MpsMpoOBC, MpoPBC
+from ._mps_obc import MpsMpoOBC, MpoPBC, _add_discarded2
 from ...initialize import ones, eye
 from ...tensor import YastnError
 
@@ -88,7 +88,7 @@ def compression_(psi, target, method='1site',
         If ``True``, :code:`compression_` returns a generator that would yield output after every sweep.
         The default is ``False``, in which case :code:`compression_` sweeps are performed immediately.
     opts_svd : dict | None
-        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual spaces in :code:`method='2site'`. Required for that method.
     normalize : bool
         If ``True`` (the default), the resulting ``psi`` is normalized to unity.
@@ -267,7 +267,7 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
     b : yastn.tn.mps.MpsMpoOBC
         MPS or MPO.
     opts_svd : dict | None
-        Truncation parameters for :meth:`yastn.linalg.truncation_mask`.
+        Truncation options passed to :meth:`yastn.linalg.svd_with_truncation`.
         The default is None, which sets truncation tolerance to 1e-14.
     normalize : bool
         Whether to keep track of the norm of the initial state projected on
@@ -322,15 +322,8 @@ def _zipper_MpoOBC(a, psi, opts_svd, normalize) -> tuple[MpsMpoOBC, float]:
             tmp = tmp.fuse_legs(axes=(0, 1, 3, (4, 2)))
         tmp = a[n].tensordot(tmp, axes=((2, 3), (2, 1)))
 
-        U, S, V = tmp.svd(axes=((2, 0), (1, 3)), sU=1, nU=False)
-        nSold = S.norm()
-
-        mask = S.truncation_mask(**opts_svd)
-        nSout = mask.bitwise_not().apply_mask(S, axes=0).norm()
-        discarded2_local = (nSout / nSold) ** 2 if nSold else 0.
-        discarded2_total = discarded2_total + discarded2_local - discarded2_total * discarded2_local
-
-        U, S, V = mask.apply_mask(U, S, V, axes=(2, 0, 0))
+        U, S, V, discarded = tmp.svd_with_truncation(axes=((2, 0), (1, 3)), sU=1, nU=False, **opts_svd, return_discarded=True)
+        discarded2_total = _add_discarded2(discarded2_total, discarded)
         nS = S.norm()
 
         psi[n] = V if psi.nr_phys == 1 else V.unfuse_legs(axes=2)
@@ -364,15 +357,8 @@ def _zipper_MpoPBC(a, psi, opts_svd, normalize) -> tuple[MpsMpoOBC, float]:
         tmp = a[n].tensordot(tmp, axes=((2, 3), (2, 1)))
 
         if n > psi.first:
-            U, S, V = tmp.svd(axes=((2, 0), (1, 3)), sU=1, nU=False)
-            nSold = S.norm()
-
-            mask = S.truncation_mask(**opts_svd)
-            nSout = mask.bitwise_not().apply_mask(S, axes=0).norm()
-            discarded2_local = (nSout / nSold) ** 2 if nSold else 0.
-            discarded2_total = discarded2_total + discarded2_local - discarded2_total * discarded2_local
-
-            U, S, V = mask.apply_mask(U, S, V, axes=(2, 0, 0))
+            U, S, V, discarded = tmp.svd_with_truncation(axes=((2, 0), (1, 3)), sU=1, nU=False, **opts_svd, return_discarded=True)
+            discarded2_total = _add_discarded2(discarded2_total, discarded)
             nS = S.norm()
 
             psi[n] = V if psi.nr_phys == 1 else V.unfuse_legs(axes=2)

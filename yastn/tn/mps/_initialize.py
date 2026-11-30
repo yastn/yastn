@@ -315,7 +315,7 @@ def mps_from_tensor(ten, nr_phys=1, canonize='first', opts_svd=None) -> MpsMpoOB
         For ``'balance'``, square roots of singular values are attached symmetrically to left and right tensors.
         Note that :meth:`yastn.tn.mps.mpo_from_tensor` uses ``'balance'`` by default.
     opts_svd : dict | None
-        Truncate MPS/MPO by passing ``opts_svd`` to :meth:`yastn.linalg.truncation_mask`.
+        Truncate MPS/MPO by passing ``opts_svd`` to :meth:`yastn.linalg.svd_with_truncation`.
         The default is None, which sets truncation tolerance to 1e-14.
 
     Returns

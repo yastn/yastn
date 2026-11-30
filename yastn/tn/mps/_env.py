@@ -462,6 +462,9 @@ class Env2(EnvParent):
         raise NotImplementedError("Should not be triggered by current higher-level functions.")
 
 
+PROJECT_PENALTY = 100  # default penalty of Env_project, used for MPSs in dmrg_(..., project=[...]) without explicit penalty
+
+
 class Env_project(Env2):
     r"""
     Environment for the projector :math:`\textrm{penalty} \cdot |\textrm{proj}\rangle\langle\textrm{proj}|`,
@@ -469,7 +472,7 @@ class Env_project(Env2):
     Only MPS is supported.
     """
 
-    def __init__(self, bra, proj, penalty=100):
+    def __init__(self, bra, proj, penalty=PROJECT_PENALTY):
         super().__init__(bra, proj)
         self.penalty = penalty
         if self.nr_phys != 1:

@@ -21,12 +21,22 @@ from typing import Sequence
 from ._mps_parent import _MpsMpoParent
 from ...initialize import block, eye
 from ...tensor import add as tensor_add
-from ...tensor import ncon, Tensor, svd, truncation_mask, bitwise_not, entropy, tensordot, YastnError
+from ...tensor import ncon, Tensor, svd, svd_with_truncation, entropy, tensordot, YastnError
 
 
 ###################################
 #   auxiliary for basic algebra   #
 ###################################
+
+def _add_discarded2(d2, d):
+    r"""
+    Accumulate the squared discarded weight ``d2`` of consecutive truncations with the discarded weight ``d`` of a new one.
+
+    The truncation errors are combined as orthogonal components, i.e., :math:`1 - d_2' = (1 - d_2) (1 - d^2)`.
+    """
+    d2_new = d ** 2
+    return d2 + d2_new - d2 * d2_new
+
 
 def Mps(N) -> MpsMpoOBC:
     r""" Generate empty MPS for system of `N` sites, fixing ``nr_phys=1``. """
@@ -90,18 +100,15 @@ def add(*states, amplitudes=None) -> MpsMpoOBC:
 
     n = phi.first
     d = {(j,): psi.A[n] * amplitudes[j] for j, psi in enumerate(states)}
-    common_legs = (0, 1) if phi.nr_phys == 1 else (0, 1, 3)
-    phi.A[n] = block(d, common_legs)
+    phi.A[n] = block(d, phi._ax_lp)
 
-    common_legs = (1,) if phi.nr_phys == 1 else (1, 3)
     for n in phi.sweep(to='last', df=1, dl=1):
         d = {(j, j): psi.A[n] for j, psi in enumerate(states)}
-        phi.A[n] = block(d, common_legs)
+        phi.A[n] = block(d, phi._ax_p)
 
     n = phi.last
     d = {(j,): psi.A[n] for j, psi in enumerate(states)}
-    common_legs = (1, 2) if phi.nr_phys == 1 else (1, 2, 3)
-    phi.A[n] = block(d, common_legs)
+    phi.A[n] = block(d, phi._ax_pr)
 
     return phi
 
@@ -293,18 +300,16 @@ class MpsMpoOBC(_MpsMpoParent):
 
         if to == 'first':
             self.pC = (n - 1, n)
-            ax = (1, 2) if self.nr_phys == 1 else (1, 2, 3)
             # A = ax(A)--Q--0 1--R--0(0A) => 0--Q*--    --
             #                                   1   2 =   |Identity
             #                                0--Q---    --
-            self.A[n], R = self.A[n].qr(axes=(ax, 0), sQ=-1, Qaxis=0, Raxis=1)
+            self.A[n], R = self.A[n].qr(axes=(self._ax_pr, self._ax_l), sQ=-1, Qaxis=self._ax_l, Raxis=1)
         elif to == 'last':
             self.pC = (n, n + 1)
-            ax = (0, 1) if self.nr_phys == 1 else (0, 1, 3)
             # A = ax(A)--Q--2 0--R--1(2A) =>  --Q*--2            --
             #                                0  1     = Identity|
             #                                 --Q---2            --
-            self.A[n], R = self.A[n].qr(axes=(ax, 2), sQ=1, Qaxis=2)
+            self.A[n], R = self.A[n].qr(axes=(self._ax_lp, self._ax_r), sQ=1, Qaxis=self._ax_r)
         else:
             raise YastnError('"to" should be in "first" or "last"')
         nR = R.norm()
@@ -313,8 +318,8 @@ class MpsMpoOBC(_MpsMpoParent):
 
     def diagonalize_central_(self, opts_svd, normalize=True) -> Number:
         r"""
-        Use svd() to perform SVD of the central block C = U @ S @ V, where S contains singular (Schmidt) values.
-        Truncation is done based on ``opts_svd``.
+        Perform SVD of the central block C = U @ S @ V, where S contains singular (Schmidt) values,
+        with truncation based on ``opts_svd``, see :meth:`yastn.linalg.svd_with_truncation`.
 
         Attach U and V respectively to the left and right sites
         (or to the central site at the edges when there are no left or right sites).
@@ -322,7 +327,7 @@ class MpsMpoOBC(_MpsMpoParent):
         Parameters
         ----------
         opts_svd : dict
-            Options passed to :meth:`yastn.linalg.truncation_mask`.
+            Options passed to :meth:`yastn.linalg.svd_with_truncation`.
             It includes information on how to truncate the Schmidt values.
         normalize : bool
             Whether to keep track of the norm of retained Schmidt values by accumulating it in self.factor.
@@ -338,14 +343,7 @@ class MpsMpoOBC(_MpsMpoParent):
         if self.pC is None:  # no central block to diagonalize
             return 0.
 
-        U, S, V = svd(self.A[self.pC], axes=(0, 1), sU=1)
-        nSold = S.norm()
-
-        mask = truncation_mask(S, **opts_svd)
-        nSout = bitwise_not(mask).apply_mask(S, axes=0).norm()
-        discarded = nSout / nSold if nSold else 0.
-
-        U, S, V = mask.apply_mask(U, S, V, axes=(1, 0, 0))
+        U, S, V, discarded = svd_with_truncation(self.A[self.pC], axes=(0, 1), sU=1, **opts_svd, return_discarded=True)
         nS = S.norm()
         self.A[self.pC] = S / nS if nS else S
         self.factor = 1 if normalize else self.factor * nS
@@ -455,12 +453,12 @@ class MpsMpoOBC(_MpsMpoParent):
             # 0--A*--
             #    1   2
             # 0--A---
-            cl = (1, 2) if self.nr_phys == 1 else (1, 2, 3)
+            cl = self._ax_pr
         else:  # to == 'last'
             #  --A*--2
             # 0  1
             #  --A---2
-            cl = (0, 1) if self.nr_phys == 1 else (0, 1, 3)
+            cl = self._ax_lp
         it = self.sweep(to=to) if n is None else [n]
         for n in it:
             x = tensordot(self.A[n], self.A[n].conj(), axes=(cl, cl))
@@ -475,7 +473,7 @@ class MpsMpoOBC(_MpsMpoParent):
         Sweep through the MPS/MPO and put it in right/left canonical form
         (``to='first'`` or ``to='last'``, respectively),
         truncating each bond with :meth:`diagonalize_central_`
-        (QR decomposition followed by SVD of the central block and :meth:`yastn.linalg.truncation_mask`).
+        (QR decomposition followed by :meth:`yastn.linalg.svd_with_truncation` of the central block).
         It is assumed that tensors are enumerated
         by index increasing from 0 (``'first'``) to N-1 (``'last'``).
 
@@ -494,7 +492,7 @@ class MpsMpoOBC(_MpsMpoParent):
         to : str
             ``'last'`` (the default) or ``'first'``.
         opts_svd : dict
-            Options passed to :meth:`yastn.linalg.truncation_mask`,
+            Options passed to :meth:`yastn.linalg.svd_with_truncation`,
             including options governing truncation. Required.
         normalize : bool
             Whether to keep in self.factor the norm of the initial state projected on the direction of the truncated state.
@@ -514,8 +512,7 @@ class MpsMpoOBC(_MpsMpoParent):
         for n in self.sweep(to=to):
             self.orthogonalize_site_(n=n, to=to, normalize=normalize)
             discarded_local = self.diagonalize_central_(opts_svd=opts_svd, normalize=normalize)
-            discarded2_local = discarded_local ** 2
-            discarded2_total = discarded2_local + discarded2_total - discarded2_total * discarded2_local
+            discarded2_total = _add_discarded2(discarded2_total, discarded_local)
             self.absorb_central_(to=to)
         return discarded2_total ** 0.5
 
@@ -557,7 +554,7 @@ class MpsMpoOBC(_MpsMpoParent):
     def post_2site_(self, AA, bd, opts_svd) -> Number:
         r"""
         Unmerge AA tensor into two neighbouring MPS/MPO sites and a central block on the bond ``bd``,
-        using :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask` to truncate the bond dimension.
+        using :meth:`yastn.linalg.svd_with_truncation` to truncate the bond dimension.
         The central block is not normalized.
 
         Input tensor should be a result of :meth:`pre_2site` (or fused consistently).
@@ -569,7 +566,7 @@ class MpsMpoOBC(_MpsMpoParent):
         bd : tuple[int, int]
             (n, n + 1), index of two sites to unmerge.
         opts_svd : dict
-            Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`.
+            Options passed to :meth:`yastn.linalg.svd_with_truncation`.
 
         Returns
         -------
@@ -584,19 +581,13 @@ class MpsMpoOBC(_MpsMpoParent):
             AA = AA.unfuse_legs(axes=(1, 2))
             AA = AA.fuse_legs(axes=((0, 1, 3), (2, 5, 4)))
 
-        U, S, V = svd(AA, axes=(0, 1), sU=1, **opts_svd)
-        mask = truncation_mask(S, **opts_svd)
-        U, self.A[bd], V = mask.apply_mask(U, S, V, axes=(1, 0, 0))
+        U, self.A[bd], V, discarded = svd_with_truncation(AA, axes=(0, 1), sU=1, **opts_svd, return_discarded=True)
         if self.nr_phys == 1:
             self.A[nl] = U.unfuse_legs(axes=0)
         else:  # self.nr_phys == 2:
             self.A[nl] = U.unfuse_legs(axes=0).transpose(axes=(0, 1, 3, 2))
         self.A[nr] = V.unfuse_legs(axes=1)
-        nS = S.norm()
-        discarded_weight = bitwise_not(mask).apply_mask(S, axes=0).norm()
-        if nS:
-            discarded_weight = discarded_weight / nS
-        return discarded_weight
+        return discarded
 
     def pre_1site(self, n, precompute=False) -> Tensor:
         r"""
@@ -664,8 +655,7 @@ class MpsMpoOBC(_MpsMpoParent):
         psi = self.shallow_copy()
         psi.canonize_(to='first')
         # canonize_ attaches trivial central block at the end
-        axes = (0, (1, 2)) if self.nr_phys == 1 else (0, (1, 2, 3))
-        _, sv, _ = svd(psi.A[self.first], axes=axes, sU=1)
+        _, sv, _ = svd(psi.A[self.first], axes=(self._ax_l, self._ax_pr), sU=1)
         SV.append(sv)
         for n in psi.sweep(to='last'):
             psi.orthogonalize_site_(n=n, to='last')

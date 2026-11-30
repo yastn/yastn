@@ -42,7 +42,7 @@ from math import ceil
 import numpy as np
 
 from ...initialize import block
-from ...tensor import tensordot, svd, truncation_mask, bitwise_not, YastnError
+from ...tensor import tensordot, svd, svd_with_truncation, truncation_mask, YastnError
 
 HOOKS_IMPLEMENTED = ('pre_site',)
 HOOKS_RESERVED = ('post_site', 'pre_step')
@@ -214,14 +214,9 @@ def truncate_site_(psi, n, to, opts_svd, normalize=True):
         raise YastnError('Only one central block is allowed. Attach the existing central block before orthogonalizing site.')
     A = psi[n]
     if to == 'last':
-        U, S, V = svd(A, axes=((0, 1), 2), sU=A.s[2])
+        U, S, V, discarded = svd_with_truncation(A, axes=((0, 1), 2), sU=A.s[2], **opts_svd, return_discarded=True)
     else:  # to == 'first':
-        U, S, V = svd(A, axes=(0, (1, 2)), sU=A.s[0])
-    mask = truncation_mask(S, **opts_svd)
-    nS_all = S.norm()
-    discarded = bitwise_not(mask).apply_mask(S, axes=0).norm()
-    discarded = discarded / nS_all if nS_all else 0.
-    U, S, V = mask.apply_mask(U, S, V, axes=(-1, 0, 0))
+        U, S, V, discarded = svd_with_truncation(A, axes=(0, (1, 2)), sU=A.s[0], **opts_svd, return_discarded=True)
     nS = S.norm()
     S = S / nS if nS else S
     if to == 'last':

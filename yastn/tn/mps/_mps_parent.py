@@ -68,6 +68,25 @@ class _MpsMpoParent:
     def __len__(self):
         return self._N
 
+    # Axes of site tensors: l - left virtual, p - physical (ket, and bra for MPO), r - right virtual.
+    _ax_l = 0
+    _ax_r = 2
+
+    @property
+    def _ax_p(self) -> tuple[int, ...]:
+        r""" Physical axes of a site tensor: (1,) for MPS, and (1, 3) for MPO. """
+        return (1,) if self._nr_phys == 1 else (1, 3)
+
+    @property
+    def _ax_lp(self) -> tuple[int, ...]:
+        r""" Left virtual and physical axes of a site tensor: (0, 1) for MPS, and (0, 1, 3) for MPO. """
+        return (0, 1) if self._nr_phys == 1 else (0, 1, 3)
+
+    @property
+    def _ax_pr(self) -> tuple[int, ...]:
+        r""" Physical and right virtual axes of a site tensor: (1, 2) for MPS, and (1, 2, 3) for MPO. """
+        return (1, 2) if self._nr_phys == 1 else (1, 2, 3)
+
     @property
     def config(self):
         r""" :ref:`YASTN configuration<tensor/configuration:yastn configuration>` of the tensor at the first site. """

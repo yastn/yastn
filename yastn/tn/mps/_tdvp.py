@@ -23,6 +23,7 @@ from tqdm import tqdm
 from ._measure import Env
 from ._krylov_mps import _krylov_step_, _parse_opts_krylov
 from ._expansion import parse_opts_expand, max_new_vectors, insert_, truncate_site_, two_site_null_block
+from ._mps_obc import _add_discarded2
 from ...krylov import expmv
 from ...tensor import YastnError, vdot, truncation_mask, qr, svd
 
@@ -104,7 +105,7 @@ def tdvp_(psi, H,
         If there is information from previous time-steps stored under the hood,
         the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict | None
-        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``, and with ``opts_expand``.
     normalize : bool
         Whether to normalize the result to unity using 2-norm. If ``False``, keeps track of the norm.
@@ -347,7 +348,7 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
             _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
             if inside:
                 d = truncate_site_(psi, n, to, opts_svd, normalize=normalize)
-                disc2 = disc2 + d ** 2 - disc2 * d ** 2
+                disc2 = _add_discarded2(disc2, d)
             else:
                 psi.orthogonalize_site_(n, to=to, normalize=normalize)
             env.clear_site_(n)
@@ -384,11 +385,6 @@ GROWTH_ROUNDOFF = 1e-12  # ... and if the projected two-site block is above roun
 SCHMIDT_MARGIN = 1.1  # for MPO in '12site': 2-site update if the smallest Schmidt value in a block is above SCHMIDT_MARGIN * tol
 
 
-def _bond_axes(psi):
-    """ Legs of the tensors on the left and right of a bond, other than the bond itself (including the ancilla of MPO). """
-    return ((0, 1), (1, 2)) if psi.nr_phys == 1 else ((0, 1, 3), (1, 2, 3))
-
-
 def _enlarge_bond_precheck(env, bd, opts_svd):
     """
     Checks for the choice between 1-site and 2-site updates in '12site' that do not depend on the Schmidt values.
@@ -406,8 +402,9 @@ def _enlarge_bond_precheck(env, bd, opts_svd):
     AL, AR = env.bra[bd[0]], env.bra[bd[1]]
     if 'D_total' in opts_svd and AL.get_shape(axes=2) >= opts_svd['D_total']:
         return False  # maximal bond dimension
-    indsL, indsR = _bond_axes(env.bra)
-    if AL.is_full_rank(axes=(indsL, 2), side='left') or AR.is_full_rank(axes=(0, indsR), side='right'):
+    psi = env.bra
+    if (AL.is_full_rank(axes=(psi._ax_lp, psi._ax_r), side='left') or
+            AR.is_full_rank(axes=(psi._ax_l, psi._ax_pr), side='right')):
         return False  # full rank; no states orthogonal to the bond on one of its sides
     return None
 
@@ -422,9 +419,9 @@ def _enlarge_bond_schmidt(env, bd, opts_svd):
     if decided is not None:
         return decided
 
-    indsL, indsR = _bond_axes(env.bra)
-    AL = env.bra[bd[0]].fuse_legs(axes=(indsL, 2))
-    AR = env.bra[bd[1]].fuse_legs(axes=(0, indsR))
+    psi = env.bra
+    AL = psi[bd[0]].fuse_legs(axes=(psi._ax_lp, psi._ax_r))
+    AR = psi[bd[1]].fuse_legs(axes=(psi._ax_l, psi._ax_pr))
     if 'tol' in opts_svd:
         _, R0 = qr(AL, axes=(0, 1), sQ=1)
         _, R1 = qr(AR, axes=(1, 0), Raxis=1, sQ=-1)
@@ -609,7 +606,7 @@ def tdvp_Kraus_(psi, H, K,
         If there is information from previous time-steps stored under the hood,
         the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict
-        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual MPS spaces. Required.
     opts_svdK : dict
         Options passed to :meth:`yastn.linalg.svd_with_truncation` used to truncate auxiliary purification spaces. Required.

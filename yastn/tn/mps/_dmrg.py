@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import NamedTuple, Sequence
 
-from ._env import Env_sum, Env_project
+from ._env import Env_sum, Env_project, PROJECT_PENALTY
 from ._measure import Env
 from ._mps_obc import MpsMpoOBC
 from ...krylov import eigs
@@ -90,7 +90,7 @@ def dmrg_(psi, H, project=None, method='1site',
         Options passed to :meth:`yastn.eigs`.
         If None, use default {'hermitian': True, 'ncv': 3, 'which': 'SR'}.
     opts_svd : dict | None
-        Options passed to :meth:`yastn.linalg.svd` and :meth:`yastn.linalg.truncation_mask`
+        Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual spaces (virtual bond dimension of tensors) in ``method='2site'``.
         Required for that method.
     precompute : bool
@@ -136,7 +136,7 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
         if not isinstance(env, Env_sum):
             env = Env_sum([env])
         for pr in project:
-            penalty, st = (100, pr) if isinstance(pr, MpsMpoOBC) else pr
+            penalty, st = (PROJECT_PENALTY, pr) if isinstance(pr, MpsMpoOBC) else pr
             env.envs.append(Env_project(psi, st, penalty))
     env.setup_(to='first')
 

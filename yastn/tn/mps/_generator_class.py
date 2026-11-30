@@ -130,8 +130,7 @@ class Generator:
             Keys for the dict define the expressions that occur in ``H_str``.
             They are added to (and take precedence over) the parameters given in the constructor.
         opts : dict | None
-            Options passed to :meth:`yastn.linalg.truncation_mask`.
-            It includes information on how to truncate the Schmidt values.
+            Options passed to :meth:`yastn.linalg.svd_with_truncation` in :meth:`yastn.tn.mps.generate_mpo`.
             The default is None, which sets truncation tolerance to 5e-15.
 
         Returns
