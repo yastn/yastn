@@ -194,6 +194,18 @@ class EnvParent(metaclass=abc.ABCMeta):
             The full contraction, including the factors of constituent MPSs and MPOs.
         """
 
+    def _envs_at_bond(self, bd):
+        r"""
+        Left and right environments at bond ``bd``, for :meth:`measure`.
+
+        For a longer bond, the sites between its two ends are included in the left environment (without storing it).
+        """
+        n1, n2 = sorted(bd)
+        vecL = self.F[n1, n1 + 1]
+        for n in range(n1 + 1, n2):
+            vecL = self.update_env_to_last(vecL, n)
+        return vecL, self.F[n2, n2 - 1]
+
     def update_env_(self, n, to='last'):
         r"""
         Update environment including site ``n``, in the direction given by ``to``.
@@ -294,6 +306,17 @@ class EnvParent(metaclass=abc.ABCMeta):
         2-site update is better in such cases.
         """
 
+    def hole(self, n) -> Tensor:
+        r"""
+        Environment of the MPO tensor ``op[n]``, i.e., the full network with ``op[n]`` removed.
+
+        The returned tensor has the legs of ``op[n]`` in the same order, so that
+        contracting all of them with ``op[n]`` gives ``measure() / factor()``.
+        It is used in :mod:`yastn.tn.fpeps` boundary MPS environments.
+        Supported for MPS ``bra`` and ``ket``, with OBC or PBC MPO ``op``.
+        """
+        raise NotImplementedError(f"hole is not implemented in {type(self).__name__}.")
+
     def shallow_copy(self):
         r"""
         A shallow copy of environment class, that creates a new copy of dictionary storing env tensors.
@@ -334,35 +357,27 @@ class Env_sum(EnvParent):
     def measure(self, bd=(-1, 0)):
         return sum(env.measure(bd) for env in self.envs)
 
-    def Heff0(self, C, bd):
-        tmp = self.envs[0].Heff0(C, bd)
+    def _sum(self, method, *args):
+        r""" Sum of the results of ``method(*args)`` of the constituent environments. """
+        tmp = getattr(self.envs[0], method)(*args)
         for env in self.envs[1:]:
-            tmp = tmp + env.Heff0(C, bd)
+            tmp = tmp + getattr(env, method)(*args)
         return tmp
+
+    def Heff0(self, C, bd):
+        return self._sum('Heff0', C, bd)
 
     def Heff1(self, A, n):
-        tmp = self.envs[0].Heff1(A, n)
-        for env in self.envs[1:]:
-            tmp = tmp + env.Heff1(A, n)
-        return tmp
+        return self._sum('Heff1', A, n)
 
     def project_ket_on_bra_1(self, n):
-        tmp = self.envs[0].project_ket_on_bra_1(n)
-        for env in self.envs[1:]:
-            tmp = tmp + env.project_ket_on_bra_1(n)
-        return tmp
+        return self._sum('project_ket_on_bra_1', n)
 
     def Heff2(self, AA, bd):
-        tmp = self.envs[0].Heff2(AA, bd)
-        for env in self.envs[1:]:
-            tmp = tmp + env.Heff2(AA, bd)
-        return tmp
+        return self._sum('Heff2', AA, bd)
 
     def project_ket_on_bra_2(self, bd):
-        tmp = self.envs[0].project_ket_on_bra_2(bd)
-        for env in self.envs[1:]:
-            tmp = tmp + env.project_ket_on_bra_2(bd)
-        return tmp
+        return self._sum('project_ket_on_bra_2', bd)
 
     def charges_missing(self, n):
         return any(env.charges_missing(n) for env in self.envs)
@@ -403,11 +418,7 @@ class Env2(EnvParent):
         return self.bra.factor * self.ket.factor
 
     def measure(self, bd=(-1, 0)):
-        bd = tuple(sorted(bd))
-        vecL = self.F[bd[0], bd[0]+1]
-        vecR = self.F[bd[1], bd[1]-1]
-        for n in range(bd[0] + 1, bd[1]):
-            vecL = self.update_env_to_last(vecL, n)
+        vecL, vecR = self._envs_at_bond(bd)
         return self.factor() * tensordot(vecL, vecR, axes=((0, 1), (1, 0))).to_number()
 
     def update_env_to_first(self, vecR, n):
@@ -430,7 +441,7 @@ class Env2(EnvParent):
 
     def Heff2(self, AA, bd):
         """ Heff2 @ AA """
-        n1, n2 = bd
+        n1, n2 = sorted(bd)
         return self.F[n1 - 1, n1] @ AA @ self.F[n2 + 1, n2]
 
     def update_env_op_(self, n, op, to='first'):
@@ -487,7 +498,7 @@ class Env_project(Env2):
 
     def Heff2(self, AA, bd):
         """ Heff2 @ AA """
-        n1, n2 = bd
+        n1, n2 = sorted(bd)
         tmp1 = self.F[n1 - 1, n1] @ self.ket.A[n1]
         tmp2 = self.ket.A[n2] @ self.F[n2 + 1, n2]
         if AA.ndim == 2:
@@ -517,17 +528,15 @@ class EnvParent_3(EnvParent):
     def factor(self) -> float:
         return self.bra.factor * self.op.factor * self.ket.factor
 
+    charges_axis = 1  # leg of op and bra compared in charges_missing: the physical one
+
     def charges_missing(self, n):
-        op_t = self.op.A[n].get_legs(axes=1).t
-        psi_t = self.bra.A[n].get_legs(axes=1).t
+        op_t = self.op.A[n].get_legs(axes=self.charges_axis).t
+        psi_t = self.bra.A[n].get_legs(axes=self.charges_axis).t
         return any(tt not in psi_t for tt in op_t)
 
     def measure(self, bd=(-1, 0)):
-        bd = tuple(sorted(bd))
-        vecL = self.F[bd[0], bd[0]+1]
-        vecR = self.F[bd[1], bd[1]-1]
-        for n in range(bd[0] + 1, bd[1]):
-            vecL = self.update_env_to_last(vecL, n)
+        vecL, vecR = self._envs_at_bond(bd)
         return self.factor() * vdot(vecL, vecR, conj=(0, 0))
 
 
@@ -552,8 +561,8 @@ class EnvParent_3_obc(EnvParent_3):
         self.F[self.N, self.N - 1] = tmp.add_leg(axis=1, leg=legv)
 
     def Heff0(self, C, bd):
-        bd, ibd = (bd[::-1], bd) if bd[1] < bd[0] else (bd, bd[::-1])
-        tmp = tensordot(self.F[bd], C @ self.F[ibd], axes=((0, 1), (0, 1)))
+        n1, n2 = sorted(bd)
+        tmp = tensordot(self.F[n1, n2], C @ self.F[n2, n1], axes=((0, 1), (0, 1)))
         return tmp * self.op.factor
 
 
@@ -579,7 +588,7 @@ class Env_mps_mpo_mps(EnvParent_3_obc):
         return tmp * self.op.factor
 
     def Heff2(self, AA, bd):
-        n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
+        n1, n2 = sorted(bd)
         tmp = AA @ self.F[n2 + 1, n2]
         tmp = tensordot(self.op.A[n2], tmp, axes=((2, 3), (3, 2)))
         tmp = tensordot(self.op.A[n1], tmp, axes=((2, 3), (0, 3)))
@@ -587,13 +596,6 @@ class Env_mps_mpo_mps(EnvParent_3_obc):
         return tmp * self.op.factor
 
     def hole(self, n):
-        r"""
-        Environment of the MPO tensor ``op[n]``, i.e., the full network with ``op[n]`` removed.
-
-        The returned tensor has the legs of ``op[n]`` in the same order, so that
-        contracting all of them with ``op[n]`` gives ``measure() / factor()``.
-        It is used in :mod:`yastn.tn.fpeps` boundary MPS environments.
-        """
         tmp = self.F[n - 1, n] @ self.bra.A[n].conj()
         tmp = tensordot(tmp, self.F[n + 1, n], axes=(3, 2))
         tmp = tensordot(tmp, self.ket.A[n], axes=((3, 0), (2, 0)))
@@ -668,7 +670,7 @@ class Env_mps_mpo_mps_precompute(Env_mps_mpo_mps):
         unfused = (AA.ndim == 4)  # AA from MpsMpoOBC.pre_2site(bd, precompute=True) is fused as ((left, phys), (phys, right))
         if unfused:
             AA = AA.fuse_legs(axes=((0, 1), (2, 3)))
-        n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
+        n1, n2 = sorted(bd)
         FL = self.get_FL(n1)
         FR = self.get_FR(n2)
         tmp = tensordot(FL, AA @ FR, axes=((0, 1), (0, 1)))
@@ -700,7 +702,7 @@ class Env_mpo_mpo_mpo(EnvParent_3_obc):
         return tmp * self.op.factor
 
     def Heff2(self, AA, bd):
-        n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
+        n1, n2 = sorted(bd)
         # fuse AA as [l, (b,b), (t,t), r]
         tmp = AA @ self.F[n2 + 1, n2]
         tmp = tmp.unfuse_legs(axes=1)
@@ -716,6 +718,8 @@ class Env_mpo_mpobra_mpo(EnvParent_3_obc):
     Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPO ``bra`` and ``ket``,
     and OBC MPO ``op`` acting on the bra (ancilla) legs of ``ket``; selected by ``op.flag == 'on_bra'``.
     """
+
+    charges_axis = 3  # op acts on the ancilla legs
 
     def update_env_to_last(self, vecL, n):
         tmp = tensordot(vecL, self.ket.A[n], axes=(0, 0))
@@ -734,7 +738,7 @@ class Env_mpo_mpobra_mpo(EnvParent_3_obc):
         return tmp * self.op.factor
 
     def Heff2(self, AA, bd):
-        n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
+        n1, n2 = sorted(bd)
         # fuse AA as [l, (t,t), (b,b), r]
         tmp = tensordot(self.F[n1 - 1, n1], AA, axes=(0, 0))
         tmp = tmp.unfuse_legs(axes=3)
@@ -743,11 +747,6 @@ class Env_mpo_mpobra_mpo(EnvParent_3_obc):
         tmp = tmp.fuse_legs(axes=(0, 1, (3, 5), 2, 4))
         tmp = tensordot(tmp, self.F[n2 + 1, n2], axes=((3, 4), (0, 1)))
         return tmp * self.op.factor
-
-    def charges_missing(self, n):
-        op_t = self.op.A[n].get_legs(axes=3).t
-        psi_t = self.bra.A[n].get_legs(axes=3).t
-        return any(tt not in psi_t for tt in op_t)
 
 
 class EnvParent_3_pbc(EnvParent_3):
@@ -774,8 +773,8 @@ class EnvParent_3_pbc(EnvParent_3):
         self.F[self.N, self.N - 1] = ncon([tmp_bk, tmp_oo], ((-0, -3), (-1, -2)))
 
     def Heff0(self, C, bd):
-        bd, ibd = (bd[::-1], bd) if bd[1] < bd[0] else (bd, bd[::-1])
-        tmp = tensordot(self.F[bd], C @ self.F[ibd], axes=((0, 1, 2), (0, 1, 2)))
+        n1, n2 = sorted(bd)
+        tmp = tensordot(self.F[n1, n2], C @ self.F[n2, n1], axes=((0, 1, 2), (0, 1, 2)))
         return tmp * self.op.factor
 
 
@@ -813,7 +812,7 @@ class Env_mps_mpopbc_mps(EnvParent_3_pbc):
         if precompute:
             AA = AA.unfuse_legs(axes=(0, 1))
 
-        n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
+        n1, n2 = sorted(bd)
         tmp = AA @ self.F[n2 + 1, n2]
         tmp = tensordot(self.op.A[n2], tmp, axes=((2, 3), (3, 2)))
         tmp = tensordot(self.op.A[n1], tmp, axes=((2, 3), (0, 3)))
@@ -824,13 +823,6 @@ class Env_mps_mpopbc_mps(EnvParent_3_pbc):
         return tmp * self.op.factor
 
     def hole(self, n):
-        r"""
-        Environment of the MPO tensor ``op[n]``, i.e., the full network with ``op[n]`` removed.
-
-        The returned tensor has the legs of ``op[n]`` in the same order, so that
-        contracting all of them with ``op[n]`` gives ``measure() / factor()``.
-        It is used in :mod:`yastn.tn.fpeps` boundary MPS environments.
-        """
         tmp = self.F[n - 1, n] @ self.bra.A[n].conj()
         tmp = tensordot(tmp, self.F[n + 1, n], axes=((2, 4), (2, 3)))
         tmp = tensordot(tmp, self.ket.A[n], axes=((3, 0), (2, 0)))
