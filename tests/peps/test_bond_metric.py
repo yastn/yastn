@@ -75,7 +75,7 @@ def test_spinless_infinite_approx(config_kwargs):
             assert env_MPS.which == k
             Gs[k] = env_MPS.bond_metric(QA, QB, s0, s1, dirn).g
 
-        for k in ['NN+BP', 'NNN+BP', 'Ladder+BP', 'Ladder1+BP', 'Ladder2+BP', 'Ladder3+BP', 'L4+BP']:
+        for k in ['NN+BP', 'NNN+BP', 'NNC+BP', 'Ladder+BP', 'Ladder1+BP', 'Ladder2+BP', 'Ladder3+BP', 'L4+BP']:
             env_BP.which = k
             assert env_BP.which == k
             Gs[k] = env_BP.bond_metric(QA, QB, s0, s1, dirn).g
@@ -95,6 +95,8 @@ def test_spinless_infinite_approx(config_kwargs):
         assert (Gs['87+'] - Gs['FU']).norm() < 1e-5
         assert (Gs['NN+BP'] - Gs['FU']).norm() < 1e-3
         assert (Gs['NN+BP'] - Gs['NN+']).norm() < 1e-2
+        assert (Gs['NNC+BP'] - Gs['NN+BP']).norm() < 1e-3
+        assert (Gs['NNC+BP'] - Gs['NNN+BP']).norm() < 1e-3
         assert (Gs['NNN+BP'] - Gs['NNN+']).norm() < 1e-3
         assert (Gs['NN+BP'] - Gs['Ladder2+BP']).norm() < 1e-4
         assert (Gs['NN'] - Gs['Ladder2']).norm() < 1e-3

@@ -51,7 +51,7 @@ class EnvBP():
             None, 'eye'. Initialization scheme, see :meth:`yastn.tn.fpeps.EnvBP.reset_`.
 
         which: str
-            Type of environment from 'BP', 'NN+BP', 'NNN+BP', 'Ladder+BP'
+            Type of environment from 'BP', 'NN+BP', 'NNN+BP', 'Ladder+BP', 'NNC+BP'
         """
         self.geometry = psi.geometry
         for name in ["dims", "sites", "nn_site", "bonds", "site2index", "Nx", "Ny", "boundary", "f_ordered", "nn_bond_dirn"]:
@@ -71,7 +71,7 @@ class EnvBP():
         return self._which
 
     def _set_which(self, which):
-        if which not in ('BP', 'L4+BP', 'NN+BP', 'NNN+BP') and "ladder" not in which.lower():
+        if which not in ('BP', 'L4+BP', 'NN+BP', 'NNN+BP', 'NNC+BP') and "ladder" not in which.lower():
             raise YastnError(f"Type of EnvBP bond_metric {which=} not recognized.")
         self._which = which
 
@@ -369,6 +369,19 @@ class EnvBP():
                       b       b        b       b
 
 
+            If which == 'NNC+BP':
+
+                    t       t        t
+                    ║       ║        ║
+                l══(-1 -1)=(-1 +0)══(-1 +1)=rt
+                    ║       ║        ║       ║
+                l══(+0 -1)════Q0══   ══Q1═══(+0 +2)══r
+                    ║       ║        ║       ║
+                    b  l=(+1 +0)══(+1 +1)=(+1 +2)══r
+                            ║        ║       ║
+                            b        b       b
+
+
             If which == 'Ladder+BP':
 
                       t        t
@@ -593,6 +606,169 @@ class EnvBP():
             vecb = tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
             g = tensordot(vect, vecb, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
             return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
+
+        if dirn in ("h", "lr") and self.which == "NNC+BP":
+            assert self.psi.nn_site(s0, (0, 1)) == s1
+            sts = [(-1,-1), (0,-1), (1,-1), (1,0), (1,1), (1,2), (0,2), (-1,2), (-1,1), (-1,0)]
+            m = {d: self.psi.nn_site(s0, d=d) for d in sts}
+            mm = dict(m)  # for testing for None
+            tensors_from_psi(m, self.psi)
+            m = {k: (v.ket if isinstance(v, DoublePepsTensor) else v) for k, v in m.items()}
+            #
+            sm = mm[-1, -1]
+            clt = cor_tl(m[-1, -1]) if sm is None else cor_tl(m[-1, -1], ht=self[sm].t, hl=self[sm].l)
+            sm = mm[1, -1]
+            clb = cor_bl(m[1, -1]) if sm is None else cor_bl(m[1, -1], hb=self[sm].b, hl=self[sm].l)
+            sm = mm[1, 2]
+            crb = cor_br(m[1, 2]) if sm is None else cor_br(m[1, 2], hb=self[sm].b, hr=self[sm].r)
+            sm = mm[-1, 2]
+            crt = cor_tr(m[-1, 2]) if sm is None else cor_tr(m[-1, 2], hr=self[sm].r, ht=self[sm].t)
+            #
+            htl_t, htl_l = cut_into_hairs(clt)
+            htr_r, htr_t = cut_into_hairs(crt)
+            hbr_b, hbr_r = cut_into_hairs(crb)
+            hbl_l, hbl_b = cut_into_hairs(clb)
+            #
+            # tl br path
+            #
+            sm = mm[0, -1]
+            ell = cor_bl(m[0, -1]) if sm is None else cor_bl(m[0, -1], hb=hbl_b, hl=self[sm].l)
+            sm = mm[-1, 0]
+            elt = edge_t(m[-1, 0]) if sm is None else edge_t(m[-1, 0], ht=self[sm].t)
+            sm = mm[-1, 1]
+            ert = cor_tr(m[-1, 1]) if sm is None else cor_tr(m[-1, 1], hr=htr_r, ht=self[sm].t)
+            sm = mm[1, 0]
+            elb = cor_bl(m[1, 0]) if sm is None else cor_bl(m[1, 0], hb=self[sm].b, hl=hbl_l)
+            sm = mm[0, 2]
+            err = cor_tr(m[0, 2]) if sm is None else cor_tr(m[0, 2], hr=self[sm].r, ht=htr_t)
+            sm = mm[1, 1]
+            erb = edge_b(m[1, 1]) if sm is None else edge_b(m[1, 1], hb=self[sm].b)
+            vecl = (ell @ clt) @ elt
+            vecl = vecl.add_leg(axis=0)
+            vecl = append_vec_tl(Q0, Q0, vecl, mode='self-b')
+            vecl = vecl.remove_leg(axis=2)
+            vecl = tensordot(elb, vecl, axes=(1, 0))
+            vecr = (err @ crb) @ erb
+            vecr = vecr.add_leg(axis=0)
+            vecr = append_vec_br(Q1, Q1, vecr, mode='self-b')
+            vecr = vecr.remove_leg(axis=2)
+            vecr = tensordot(ert, vecr, axes=(1, 0))
+            g1 = tensordot(vecl, vecr, axes=((0, 2), (2, 0)))  # [rr rr'] [ll ll']
+            g1 = g1 / g1.trace(axes=(0, 1)).to_number()
+            #
+            # bl tr path
+            #
+            sm = mm[0, -1]
+            ell = cor_tl(m[0, -1]) if sm is None else cor_tl(m[0, -1], ht=htl_t, hl=self[sm].l)
+            sm = mm[-1, 0]
+            elt = cor_tl(m[-1, 0]) if sm is None else cor_tl(m[-1, 0], ht=self[sm].t, hl=htl_l)
+            sm = mm[-1, 1]
+            ert = edge_t(m[-1, 1]) if sm is None else edge_t(m[-1, 1], ht=self[sm].t)
+            sm = mm[1, 0]
+            elb = edge_b(m[1, 0]) if sm is None else edge_b(m[1, 0], hb=self[sm].b)
+            sm = mm[0, 2]
+            err = cor_br(m[0, 2]) if sm is None else cor_br(m[0, 2], hr=self[sm].r, hb=hbr_b)
+            sm = mm[1, 1]
+            erb = cor_br(m[1, 1]) if sm is None else cor_br(m[1, 1], hb=self[sm].b, hr=hbr_r)
+            vecl = elb @ (clb @ ell)
+            vecl = vecl.add_leg(axis=3)
+            vecl = append_vec_bl(Q0, Q0, vecl, mode='b-self', out_a=(3, 0))
+            vecl = vecl.remove_leg(axis=1)
+            vecl = tensordot(vecl, elt, axes=(2, 0))
+            vecr = ert @ (crt @ err)
+            vecr = vecr.add_leg(axis=3)
+            vecr = append_vec_tr(Q1, Q1, vecr, mode='b-self')
+            vecr = vecr.remove_leg(axis=1)
+            vecr = tensordot(vecr, erb, axes=(2, 0))
+            g2 = tensordot(vecl, vecr, axes=((0, 2), (2, 0)))  # [rr rr'] [ll ll']
+            g2 = g2 / g2.trace(axes=(0, 1)).to_number()
+            g = (g1 + g2) / 2
+            return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
+
+        if dirn in ("v", "tb") and self.which == "NNC+BP":
+            assert self.psi.nn_site(s0, (1, 0)) == s1
+            sts = [(-1,-1), (0,-1), (1,-1), (2,-1), (2,0), (2,1), (1,1), (0,1), (-1,1), (-1,0)]
+            m = {d: self.psi.nn_site(s0, d=d) for d in sts}
+            mm = dict(m)  # for testing for None
+            tensors_from_psi(m, self.psi)
+            m = {k: (v.ket if isinstance(v, DoublePepsTensor) else v) for k, v in m.items()}
+            #
+            sm = mm[-1, -1]
+            ctl = cor_tl(m[-1, -1]) if sm is None else cor_tl(m[-1, -1], ht=self[sm].t, hl=self[sm].l)
+            sm = mm[-1, 1]
+            ctr = cor_tr(m[-1, 1]) if sm is None else cor_tr(m[-1, 1], ht=self[sm].t, hr=self[sm].r)
+            sm = mm[2, 1]
+            cbr = cor_br(m[2, 1]) if sm is None else cor_br(m[2, 1], hb=self[sm].b, hr=self[sm].r)
+            sm = mm[2, -1]
+            cbl = cor_bl(m[2, -1]) if sm is None else cor_bl(m[2, -1], hb=self[sm].b, hl=self[sm].l)
+            #
+            htl_t, htl_l = cut_into_hairs(ctl)
+            htr_r, htr_t = cut_into_hairs(ctr)
+            hbr_b, hbr_r = cut_into_hairs(cbr)
+            hbl_l, hbl_b = cut_into_hairs(cbl)
+            #
+            # tl br path
+            #
+            sm = mm[0, -1]
+            etl = edge_l(m[0, -1]) if sm is None else edge_l(m[0, -1], hl=self[sm].l)
+            sm = mm[-1, 0]
+            ett = cor_tr(m[-1, 0]) if sm is None else cor_tr(m[-1, 0], ht=self[sm].t, hr=htr_r)
+            sm = mm[0, 1]
+            etr = cor_tr(m[0, 1]) if sm is None else cor_tr(m[0, 1], ht=htr_t, hr=self[sm].r)
+            sm = mm[1, 1]
+
+            ebr = edge_r(m[1, 1]) if sm is None else edge_r(m[1, 1], hr=self[sm].r)
+            sm = mm[2, 0]
+            ebb = cor_bl(m[2, 0]) if sm is None else cor_bl(m[2, 0], hb=self[sm].b, hl=hbl_l)
+            sm = mm[1, -1]
+            ebl = cor_bl(m[1, -1]) if sm is None else cor_bl(m[1, -1], hb=hbl_b, hl=self[sm].l)
+
+            vect = etl @ (ctl @ ett)
+            vect = vect.add_leg(axis=3)
+            vect = append_vec_tl(Q0, Q0, vect, mode='b-self')
+            vect = vect.remove_leg(axis=1)
+            vect = tensordot(vect, etr, axes=(2, 0))
+
+            vecb = ebr @ (cbr @ ebb)
+            vecb = vecb.add_leg(axis=3)
+            vecb = append_vec_br(Q1, Q1, vecb, mode='b-self')
+            vecb = vecb.remove_leg(axis=1)
+            vecb = tensordot(vecb, ebl, axes=(2, 0))
+            g1 = tensordot(vect, vecb, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
+            g1 = g1 / g1.trace(axes=(0, 1)).to_number()
+            #
+            # tr bl path
+            #
+            sm = mm[0, -1]
+            etl = cor_tl(m[0, -1]) if sm is None else cor_tl(m[0, -1], ht=htl_t, hl=self[sm].l)
+            sm = mm[-1, 0]
+            ett = cor_tl(m[-1, 0]) if sm is None else cor_tl(m[-1, 0], ht=self[sm].t, hl=htl_l)
+            sm = mm[0, 1]
+            etr = edge_r(m[0, 1]) if sm is None else edge_r(m[0, 1], hr=self[sm].r)
+            sm = mm[1, 1]
+            ebr = cor_br(m[1, 1]) if sm is None else cor_br(m[1, 1], hb=hbr_b, hr=self[sm].r)
+            sm = mm[2, 0]
+            ebb = cor_br(m[2, 0]) if sm is None else cor_br(m[2, 0], hb=self[sm].b, hr=hbr_r)
+            sm = mm[1, -1]
+            ebl = edge_l(m[1, -1]) if sm is None else edge_l(m[1, -1], hl=self[sm].l)
+
+            vect = (ett @ ctr) @ etr
+            vect = vect.add_leg(axis=0)
+            vect = append_vec_tr(Q0, Q0, vect, mode='self-b')
+            vect = vect.remove_leg(axis=2)
+            vect = tensordot(etl, vect, axes=(1, 0))
+
+            vecb = (ebb @ cbl) @ ebl
+            vecb = vecb.add_leg(axis=0)
+            vecb = append_vec_bl(Q1, Q1, vecb, mode='self-b', out_a=(3, 0))
+            vecb = vecb.remove_leg(axis=2)
+            vecb = tensordot(ebr, vecb, axes=(1, 0))
+            g2 = tensordot(vect, vecb, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
+            g2 = g2 / g2.trace(axes=(0, 1)).to_number()
+
+            g = (g1 + g2) / 2
+            return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
+
 
         if dirn in ("h", "lr") and "ladder" in self.which.lower():
             digits = ''.join(c for c in self.which if c.isdigit())
