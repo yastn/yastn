@@ -89,7 +89,9 @@ def tdvp_(psi, H,
         For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
         The size of the Krylov space is adapted to reach ``krylov_tol``.
         If this is not possible with ``ncv_max`` vectors, the step is split into substeps (a warning is emitted once per call).
-        If ``krylov_tol`` is not reached even with ``2 ** max_halvings`` substeps, the step is completed anyway,
+        The substep is halved only as long as this reduces the error accumulated over the step at least by half.
+        If ``krylov_tol`` is not reached, e.g., when the error estimate saturates at the resolution set by
+        truncation of the Krylov vectors, or after ``2 ** max_halvings`` substeps, the step is completed anyway,
         and a separate warning is emitted once per call; the error estimates are given in ``info``.
         The final superposition of the Krylov vectors is truncated with ``opts_svd``, at a cost of :math:`O((m D)^3)` per bond
         for :math:`m` vectors of bond dimension :math:`D`.
@@ -267,7 +269,8 @@ def tdvp_(psi, H,
                     if 'unconverged' not in warned:
                         warnings.warn("TDVP: Krylov error estimate did not reach opts_krylov['krylov_tol'] with "
                                       "opts_krylov['ncv_max'] vectors and at most 2 ** opts_krylov['max_halvings'] substeps; "
-                                      "see 'err' in TDVP_out.info.", RuntimeWarning, stacklevel=2)
+                                      "it may be limited by truncation of Krylov vectors. See 'err' in TDVP_out.info.",
+                                      RuntimeWarning, stacklevel=2)
                         warned.add('unconverged')
                 elif info['substeps'] > 1 and 'substeps' not in warned:
                     warnings.warn("TDVP: Krylov error did not converge within opts_krylov['ncv_max'] vectors; "

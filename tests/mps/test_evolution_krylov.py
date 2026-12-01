@@ -180,6 +180,25 @@ def test_krylov_step_halving(config_kwargs):
     assert outs[-1].info[0]['substeps'] == 2 ** 3
 
 
+def test_krylov_saturated_estimate(config_kwargs):
+    """
+    With Krylov vectors truncated by D_total, the error estimate saturates above krylov_tol and halving
+    the substep does not reduce the accumulated error; the step is then not split (it was into 2 ** max_halvings substeps).
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 8, 0.3
+    _, _, H = heisenberg_long_range(ops, N, alpha=1.0, rmin=1)
+    psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
+    Hd, leg = dense_H(H)
+    vT = exact_evolution(Hd, dense_state(psi, leg), T)
+    with pytest.warns(RuntimeWarning, match="did not reach"):
+        outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd={'tol': 1e-6, 'D_total': 4}))
+    infos = outs[-1].info
+    assert all(info['substeps'] == 1 for info in infos)
+    assert max(err for info in infos for err in info['err']) > 1e-7  # above the default krylov_tol
+    assert np.linalg.norm(dense_state(psi, leg) - vT) < 0.1  # limited by D_total = 4
+
+
 def test_krylov_switching(config_kwargs):
     """
     'krylov' for the initial stage of the evolution and '2site' afterwards, switched with yastn.Method

@@ -53,6 +53,7 @@ def _parse_opts_krylov(opts_krylov, opts_svd):
 
 TOL_KRYLOV_FACTOR = 0.1
 TOL_KRYLOV_MIN = 1e-10
+HALVING_GAIN = 0.25  # halve the substep only if the error estimate decreases at least by this factor
 
 
 def default_krylov_tol(opts_svd, opts_svd_k):
@@ -79,6 +80,10 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
     Then, the substep is halved until the estimate, re-evaluated with the same Krylov vectors, is below ``krylov_tol``;
     the resulting substep is used for the rest of the step, and halved further if needed,
     but never below ``ds / 2 ** max_halvings``, so that a step has at most ``2 ** max_halvings`` substeps.
+    Halving stops if it does not reduce the estimate at least by ``HALVING_GAIN`` = 1/4,
+    i.e., if the error accumulated over the step would not decrease by half.
+    This happens when the estimate saturates at the resolution limited by truncation of the Krylov vectors,
+    e.g., with ``D_total`` in ``opts_svd_k``; further substeps would only add truncations of the state.
     If ``info`` is a dict, it is updated with the details of the step.
     Returns ``None``, i.e., no environment to be reused by the next step.
     """
@@ -102,8 +107,12 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
             err = 0.
         elif err >= opts_krylov['krylov_tol'] and m == opts_krylov['ncv_max']:
             while dsub > ds_min * (1 + 1e-12):  # the vectors do not depend on dsub
-                dsub = dsub / 2
-                a, err = _krylov_coefficients(G, Hm, dsub, u, opts_krylov['thresh_G'])
+                a_half, err_half = _krylov_coefficients(G, Hm, dsub / 2, u, opts_krylov['thresh_G'])
+                if err_half > HALVING_GAIN * err:
+                    # the error accumulated over the step, err * ds / dsub, would not decrease by half:
+                    # the estimate saturated, e.g., at the resolution set by truncation of the Krylov vectors
+                    break
+                dsub, a, err = dsub / 2, a_half, err_half
                 if err < opts_krylov['krylov_tol']:
                     break
 
