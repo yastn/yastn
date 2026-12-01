@@ -211,15 +211,9 @@ class MpoPBC(_MpsMpoParent):
 
         """
         ten = self.A[self.first]
-        if self.N == 1:
-            return self.factor * ten.trace(axes=(0, 2))
         for n in self.sweep(to='last', df=1):
-            ind = 2 * n
-            if n == self.last:
-                ten = tensordot(ten, self.A[n], axes=((ind, 0), (0, 2)))
-            else:
-                ten = tensordot(ten, self.A[n], axes=(ind, 0))
-        return self.factor * ten
+            ten = tensordot(ten, self.A[n], axes=(2 * n, 0))
+        return self.factor * ten.trace(axes=(0, 2 * self.N))
 
 
 class MpsMpoOBC(_MpsMpoParent):

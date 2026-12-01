@@ -123,7 +123,7 @@ def _compression_(psi, target, method,
     iterator_step = kwargs.get("iterator_step", 0)
 
     if not psi.is_canonical(to='first'):
-        psi.canonize_(to='first')
+        psi.canonize_(to='first', normalize=True)
 
     env = Env(psi, target)
     env.setup_(to='first')

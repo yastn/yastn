@@ -204,19 +204,8 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
         raise YastnError("random_mps: charge on the first virtual leg is not consistent with tensor symmetry.")
 
     psi = Mps(I.N)
-    lr = Leg(config, s=1, t=(nr,), D=(1,))
-    for site in psi.sweep(to='first'):
-        lp = I[site].get_legs(axes=1)  # ket leg of MPS/MPO
-        nl = n_profile[site]  # mean n changes linearly along the chain
-        if site != psi.first:
-            ll = gaussian_leg(config, s=-1, n=nl, D_total=D_total, sigma=sigma, legs=[lp, lr], **kwargs)
-        else:
-            ll = Leg(config, s=-1, t=(n0,), D=(1,))
-        psi.A[site] = rand(config, distribution=distribution, legs=[ll, lp, lr], dtype=dtype)
-        lr = psi.A[site].get_legs(axes=0).conj()
-    if sum(lr.D) == 1:
-        return psi
-    raise YastnError("random_mps: random mps is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
+    _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **kwargs)
+    return psi
 
 
 def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **kwargs) -> MpsMpoOBC:
@@ -250,23 +239,37 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
     yastn.tn.mps.MpsMpoOBC
         Random MPO with zero total charge.
     """
-    config = I.config
-    n0 = config.sym.zero()
+    n0 = I.config.sym.zero()
+    n_profile = [n0] * (I.N + 1)
     psi = Mpo(I.N)
+    _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **kwargs)
+    return psi
 
-    lr = Leg(config, s=1, t=(n0,), D=(1,),)
+
+def _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **kwargs):
+    r"""
+    Fill MPS/MPO ``psi`` with random tensors, sweeping from the last site, with physical legs following ``I``.
+
+    The virtual leg on the left of each site is drawn with :meth:`yastn.gaussian_leg` around the mean charge ``n_profile[site]``;
+    the first virtual leg has charge ``n0`` and the last one zero charge.
+    For MPO, bra legs are taken from MPO ``I``, or are conjugated ket legs of MPS ``I``.
+    """
+    config = I.config
+    lr = Leg(config, s=1, t=(config.sym.zero(),), D=(1,))
     for site in psi.sweep(to='first'):
-        lp = I[site].get_legs(axes=1)
-        lpc = I[site].get_legs(axes=3) if I[site].ndim == 4 else lp.conj()
+        lp = I[site].get_legs(axes=1)  # ket leg of MPS/MPO
+        legs = [lp, lr]
+        if psi.nr_phys == 2:
+            legs.append(I[site].get_legs(axes=3) if I[site].ndim == 4 else lp.conj())
         if site != psi.first:
-            ll = gaussian_leg(config, s=-1, n=n0, D_total=D_total, sigma=sigma, legs=[lp, lr, lpc], **kwargs)
+            ll = gaussian_leg(config, s=-1, n=n_profile[site], D_total=D_total, sigma=sigma, legs=legs, **kwargs)
         else:
-            ll = Leg(config, s=-1, t=(n0,), D=(1,),)
-        psi.A[site] = rand(config, distribution=distribution, legs=[ll, lp, lr, lpc], dtype=dtype)
+            ll = Leg(config, s=-1, t=(n0,), D=(1,))
+        psi.A[site] = rand(config, distribution=distribution, legs=[ll, *legs], dtype=dtype)
         lr = psi.A[site].get_legs(axes=0).conj()
-    if sum(lr.D) == 1:
-        return psi
-    raise YastnError("random_mpo: random mpo is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
+    if sum(lr.D) != 1:
+        kind = 'mps' if psi.nr_phys == 1 else 'mpo'
+        raise YastnError(f"random_{kind}: random {kind} is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
 
 
 # Legacy: random_dense_mps and random_dense_mpo are kept with one-line docstrings and are not in Sphinx.

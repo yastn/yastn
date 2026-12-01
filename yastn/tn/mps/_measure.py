@@ -145,9 +145,7 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
             if return_float:
                 raise YastnError(f"measure_1site: O has no operator at site {sites[0]}.")
             return {}
-        O0 = next(iter(op.values()))
-        if any(O0.n != x.n for x in op.values()):
-            raise YastnError("measure_1site: all operators in O should have the same charge.")
+        O0 = _reference_operator(op, 'measure_1site', 'O')
     else:
         op = {k: O for k in sites}
         O0 = O
@@ -209,20 +207,11 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
     else:
         pairs = bonds
 
-    if isinstance(O, dict):
-        O0 = next(iter(O.values()))
-        if any(O0.n != x.n for x in O.values()):
-            raise YastnError("measure_2site: all operators in O should have the same charge.")
-    else:  # is a tensor
-        O0 = O
+    O0 = _reference_operator(O, 'measure_2site', 'O')
+    P0 = _reference_operator(P, 'measure_2site', 'P')
+    if not isinstance(O, dict):
         O = {k: O for k in range(ket.N)}
-
-    if isinstance(P, dict):
-        P0 = next(iter(P.values()))
-        if any(P0.n != x.n for x in P.values()):
-            raise YastnError("measure_2site: all operators in P should have the same charge.")
-    else:  # is a tensor
-        P0 = P
+    if not isinstance(P, dict):
         P = {k: P for k in range(ket.N)}
 
     n_left = O0.config.sym.add_charges(O0.n, P0.n, new_signature=-1)
@@ -279,6 +268,20 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
             raise YastnError(f"measure_2site: O or P has no operator at the sites of bond {tuple(bonds)}.")
         return results.popitem()[1]
     return results
+
+
+def _reference_operator(O, fname, name):
+    r"""
+    Operator ``O``, or one of the operators in a dict ``O`` = {site: operator}, checking that they all have the same charge.
+    """
+    if not isinstance(O, dict):
+        return O
+    if len(O) == 0:
+        raise YastnError(f"{fname}: {name} should not be an empty dict.")
+    O0 = next(iter(O.values()))
+    if any(O0.n != x.n for x in O.values()):
+        raise YastnError(f"{fname}: all operators in {name} should have the same charge.")
+    return O0
 
 
 def _parse_2site_bonds(bonds, N):

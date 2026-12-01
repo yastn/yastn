@@ -143,12 +143,11 @@ def _krylov_basis(v0, Hs, ds, u, opts):
     """
     ncv_max, hermitian = opts['ncv_max'], opts['hermitian']
     opts_svd_k = opts['opts_svd_k']
-    H = Hs if len(Hs) > 1 else Hs[0]
     vs = [v0]
     G = np.zeros((ncv_max, ncv_max), dtype=np.complex128)
     Hm = np.zeros((ncv_max, ncv_max), dtype=np.complex128)
     G[0, 0] = complex(measure_overlap(v0, v0))
-    Hm[0, 0] = complex(measure_mpo(v0, H, v0))
+    Hm[0, 0] = complex(measure_mpo(v0, Hs, v0))
     if hermitian:
         Hm[0, 0] = Hm[0, 0].real
     disc_k, w0, exact = [], 0., False
@@ -162,7 +161,7 @@ def _krylov_basis(v0, Hs, ds, u, opts):
         # _expm_coefficients uses the explicit G and Hm, which corrects for it. Coefficients G_js^{-1} Hm[js, k]
         # (orthogonal to v_j for j in js) were tested and gave no gain in accuracy.
         js = range(max(k - 1, 0), k + 1) if hermitian else range(k + 1)
-        target = [[H, vs[k]]] + [[vs[j] * _to_scalar(-Hm[j, k])] for j in js]
+        target = [[Hs, vs[k]]] + [[vs[j] * _to_scalar(-Hm[j, k])] for j in js]
         guess = add(*[zipper(h, vs[k], opts_svd=opts_svd_k) for h in Hs])
         if len(Hs) > 1:
             guess.canonize_(to='last').truncate_(to='first', opts_svd=opts_svd_k)
@@ -179,8 +178,8 @@ def _krylov_basis(v0, Hs, ds, u, opts):
         for j in range(n + 1):
             G[j, n] = complex(measure_overlap(vs[j], vn))
             G[n, j] = np.conj(G[j, n])
-            Hm[j, n] = complex(measure_mpo(vs[j], H, vn))
-            Hm[n, j] = np.conj(Hm[j, n]) if hermitian else complex(measure_mpo(vn, H, vs[j]))
+            Hm[j, n] = complex(measure_mpo(vs[j], Hs, vn))
+            Hm[n, j] = np.conj(Hm[j, n]) if hermitian else complex(measure_mpo(vn, Hs, vs[j]))
         if hermitian:
             G[n, n], Hm[n, n] = G[n, n].real, Hm[n, n].real
     m = len(vs)

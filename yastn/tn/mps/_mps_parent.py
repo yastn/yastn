@@ -376,9 +376,7 @@ class _MpsMpoParent:
         the first to the last site, including trivial leftmost and rightmost virtual spaces.
         This gives a tuple with N+1 elements.
         """
-        Ds = [self.A[n].get_shape(axes=0) for n in self.sweep(to='last')]
-        Ds.append(self.A[self.last].get_shape(axes=2))
-        return tuple(Ds)
+        return tuple(sum(leg.D) for leg in self.get_virtual_legs())
 
     def get_bond_charges_dimensions(self) -> Sequence[dict[Sequence[int], int]]:
         r"""
@@ -387,13 +385,7 @@ class _MpsMpoParent:
         Each element of the list is a dictionary {charge: sectorial bond dimension}.
         This gives a list with N+1 elements.
         """
-        tDs = []
-        for n in self.sweep(to='last'):
-            leg = self.A[n].get_legs(axes=0)
-            tDs.append(leg.tD)
-        leg = self.A[self.last].get_legs(axes=2)
-        tDs.append(leg.tD)
-        return tDs
+        return [leg.tD for leg in self.get_virtual_legs()]
 
     def get_virtual_legs(self) -> Sequence[Leg]:
         r"""

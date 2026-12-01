@@ -131,7 +131,7 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
     iterator_step = kwargs.get("iterator_step", 0)
 
     if not psi.is_canonical(to='first'):
-        psi.canonize_(to='first')
+        psi.canonize_(to='first', normalize=True)
 
     env = Env(psi, [H, psi], precompute=precompute)
     if project:

@@ -118,7 +118,7 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
 
     phi = psi.copy()
     phi.canonize_(to='first', normalize=True)
-    env = Env(phi, [Hs if len(Hs) > 1 else Hs[0], phi]).setup_(to='first')
+    env = Env(phi, [Hs, phi]).setup_(to='first')
     E = env.measure(bd=(-1, 0))
 
     if norm_method == 'exact':
