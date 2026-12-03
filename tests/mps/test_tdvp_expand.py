@@ -30,8 +30,8 @@ opts_expmv = {'hermitian': True, 'tol': 1e-12}
 @pytest.mark.parametrize("project_right", [True, False])
 def test_cbe_heisenberg_chain(config_kwargs, project_right):
     """
-    Nearest-neighbour chain from the Neel state: '1site' TDVP with CBE follows the exact evolution with accuracy comparable to '2site',
-    while the bond dimension grows from 1 and saturates at D_total.
+    Nearest-neighbour chain from the Neel state: '1site' TDVP with CBE follows the exact evolution with accuracy comparable to
+    '2site', while the bond dimension grows from 1 and saturates at D_total.
     """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N, D = 8, 8
@@ -85,7 +85,9 @@ def test_cbe_long_range_after_krylov(config_kwargs):
 
 
 def test_cbe_fermions_new_sectors(config_kwargs):
-    """ Spinless fermions from a domain-wall product state: CBE adds charge sectors absent on the bonds of the initial state. """
+    """
+    Spinless fermions from a domain-wall product state: CBE adds charge sectors absent on the bonds of the initial state.
+    """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     N = 6
     _, _, H = fermions_nn_hopping(ops, N)

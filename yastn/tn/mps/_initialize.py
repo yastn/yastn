@@ -192,7 +192,8 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
     elif an.size == config.sym.NSYM * (I.N + 1):
         n_profile = an.reshape(I.N + 1, config.sym.NSYM)
     else:
-        raise YastnError("random_mps: wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")
+        raise YastnError("random_mps: wrong number of elements in 'n'. It should be a charge on the first virtual leg, "
+                         "or list of charges on all len(I) + 1 virtual legs.")
 
     nr = tuple(np.round(n_profile[I.N]).astype(np.int64).tolist())
     if nr != config.sym.zero():
@@ -250,7 +251,8 @@ def _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **
     r"""
     Fill MPS/MPO ``psi`` with random tensors, sweeping from the last site, with physical legs following ``I``.
 
-    The virtual leg on the left of each site is drawn with :meth:`yastn.gaussian_leg` around the mean charge ``n_profile[site]``;
+    The virtual leg on the left of each site is drawn with :meth:`yastn.gaussian_leg` around the mean charge
+    ``n_profile[site]``;
     the first virtual leg has charge ``n0`` and the last one zero charge.
     For MPO, bra legs are taken from MPO ``I``, or are conjugated ket legs of MPS ``I``.
     """
@@ -269,7 +271,8 @@ def _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **
         lr = psi.A[site].get_legs(axes=0).conj()
     if sum(lr.D) != 1:
         kind = 'mps' if psi.nr_phys == 1 else 'mpo'
-        raise YastnError(f"random_{kind}: random {kind} is a zero state. Check parameters, or try running again if this is due to randomness of the initialization.")
+        raise YastnError(f"random_{kind}: random {kind} is a zero state. Check parameters, "
+                         "or try running again if this is due to randomness of the initialization.")
 
 
 # Legacy: random_dense_mps and random_dense_mpo are kept with one-line docstrings and are not in Sphinx.

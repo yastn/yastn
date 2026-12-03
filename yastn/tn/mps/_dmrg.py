@@ -50,7 +50,8 @@ def dmrg_(psi, H, project=None, method='1site',
     The inner loop sweeps over MPS updating sites from the first site to the last and back, constituting a single iteration.
     Convergence can be controlled based on energy and/or Schmidt values (which is a more sensitive measure of convergence).
     The DMRG algorithm sweeps through the lattice at most ``max_sweeps`` times
-    or until all convergence measures (with provided tolerance other than the default ``None``) change by less than the provided tolerance during a single sweep.
+    or until all convergence measures (with provided tolerance other than the default ``None``) change by less than the
+    provided tolerance during a single sweep.
 
     Outputs iterator if ``iterator==True``, which allows
     inspecting ``psi`` outside of ``dmrg_`` function after every sweep.
@@ -74,7 +75,8 @@ def dmrg_(psi, H, project=None, method='1site',
         If input is a list of MPSs, i.e., ``[mps, ...]``, the option uses default ``penalty=100``.
     method : str | yastn.Method
         DMRG variant to use; options are ``'1site'`` or ``'2site'``.
-        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called after each sweep.
+        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called
+        after each sweep.
     energy_tol : float | None
         Convergence tolerance for the change of energy in a single sweep.
         By default is None, in which case energy convergence is not checked.
@@ -95,8 +97,8 @@ def dmrg_(psi, H, project=None, method='1site',
         Required for that method.
     precompute : bool
         Controls MPS-MPO-MPS contraction order.
-        If ``False``, use an approach optimal for a single matrix-vector product calculation during iterative Krylov-space building,
-        scaling as O(D^3 M d + D^2 M^2 d^2).
+        If ``False``, use an approach optimal for a single matrix-vector product calculation during iterative Krylov-space
+        building, scaling as O(D^3 M d + D^2 M^2 d^2).
         If ``True``, uses less optimal contraction order, scaling as O(D^3 M d^2 + D^2 M^2 d^2).
         However, the latter allows precomputing and reusing part of the diagram during consecutive iterations.
         Which one is more efficient depends on the parameters. The default is ``False``.
@@ -109,7 +111,8 @@ def dmrg_(psi, H, project=None, method='1site',
 
             * ``sweeps`` number of performed dmrg sweeps.
             * ``method`` method used in the last sweep.
-            * ``energy`` energy after the last sweep, i.e., the expectation value of ``H`` without the penalty terms of ``project``.
+            * ``energy`` energy after the last sweep, i.e., the expectation value of ``H`` without the penalty terms of
+              ``project``.
             * ``denergy`` absolute value of energy change in the last sweep.
             * ``max_dSchmidt`` norm of Schmidt values change on the worst cut in the last sweep.
             * ``max_discarded_weight`` the largest discarded weight among the bonds in the last '2site' sweep,

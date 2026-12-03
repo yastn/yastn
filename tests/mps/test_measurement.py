@@ -429,7 +429,9 @@ def test_measure_syntax_raises(config_kwargs):
 
 @pytest.mark.parametrize("nr_phys", [1, 2])
 def test_rdm(config_kwargs, nr_phys, tol=1e-12):
-    """ Reduced density matrices of 2 and 4 sites of a fermionic MPS or MPO reproduce expectation values of fermionic operators. """
+    """
+    Reduced density matrices of 2 and 4 sites of a fermionic MPS or MPO reproduce expectation values of fermionic operators.
+    """
 
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     N = 12

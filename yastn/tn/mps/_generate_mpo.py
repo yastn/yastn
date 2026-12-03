@@ -156,7 +156,8 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
         if any(not isinstance(site, numbers.Integral) or site < 0 or site >= N for site in term.positions):
             raise YastnError("Hterm: positions should be in 0, 1, ..., N-1.")
         if any(op.s != unique_ops[Iind[site]].s for op, site in zip(term.operators, term.positions)):
-            raise YastnError("Hterm: operator should be a Tensor with ndim=2 and signature matching identity I at the corresponding site.")
+            raise YastnError("Hterm: operator should be a Tensor with ndim=2 "
+                             "and signature matching identity I at the corresponding site.")
         #
         signs.append(sign_canonical_order(*term.operators, sites=term.positions, f_ordered=f_ordered))
         sites_ops = sorted(zip(term.positions, term.operators), key=itemgetter(0))

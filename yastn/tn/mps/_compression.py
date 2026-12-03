@@ -39,7 +39,8 @@ def compression_(psi, target, method='1site',
                  overlap_tol=None, Schmidt_tol=None, max_sweeps=1,
                  iterator=False, opts_svd=None, normalize=True, **kwargs):
     r"""
-    Perform variational optimization sweeps until convergence to best approximate the target, starting from MPS/MPO :code:`psi`.
+    Perform variational optimization sweeps until convergence to best approximate the target, starting from MPS/MPO
+    :code:`psi`.
 
     The outer loop sweeps over ``psi`` updating sites from the first site to the last and back.
     Convergence can be controlled based on overlap and/or Schmidt values (which is a more sensitive measure of convergence).
@@ -75,7 +76,8 @@ def compression_(psi, target, method='1site',
 
     method : str | yastn.Method
         Which optimization variant to use from ``'1site'``, ``'2site'``.
-        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called after each sweep.
+        Auxiliary class :class:`yastn.Method` can be used to change the method in between sweeps while the yield gets called
+        after each sweep.
     overlap_tol : float | None
         Convergence tolerance for the change of relative overlap in a single sweep.
         By default is ``None``, in which case overlap convergence is not checked.
@@ -92,8 +94,8 @@ def compression_(psi, target, method='1site',
         used to truncate virtual spaces in :code:`method='2site'`. Required for that method.
     normalize : bool
         If ``True`` (the default), the resulting ``psi`` is normalized to unity.
-        Otherwise, ``psi`` carries the overlap :math:`\langle \psi | \textrm{target} \rangle` (computed with normalized :math:`\psi`),
-        i.e., it is the projection of the target on the direction of ``psi``.
+        Otherwise, ``psi`` carries the overlap :math:`\langle \psi | \textrm{target} \rangle` (computed with normalized
+        :math:`\psi`), i.e., it is the projection of the target on the direction of ``psi``.
 
     Returns
     -------
@@ -164,7 +166,7 @@ def _compression_(psi, target, method,
             am = abs(overlap)
             psi.factor = am
             if am > 0:
-                psi.A[0] = psi.A[0] * (overlap / am)
+                psi.A[psi.first] = psi.A[psi.first] * (overlap / am)
 
         if overlap_tol is not None:
             converged.append(doverlap < overlap_tol)
@@ -292,7 +294,8 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
     if a.N != b.N:
         raise YastnError('Zipper: Mpo and Mpo/Mps must have the same number of sites to be multiplied.')
     if isinstance(a, MpoPBC) and b.nr_phys != 1:
-        raise YastnError("Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.")
+        raise YastnError("Zipper: Application of MpoPBC on Mpo is currently not supported. "
+                         "Contact developers to add this functionality.")
     if opts_svd is None:
         opts_svd = {'tol': 1e-14}
 
@@ -361,7 +364,8 @@ def _zipper_MpoPBC(a, psi, opts_svd, normalize) -> tuple[MpsMpoOBC, float]:
         tmp = a[n].tensordot(tmp, axes=((2, 3), (2, 1)))
 
         if n > psi.first:
-            U, S, V, discarded = tmp.svd_with_truncation(axes=((2, 0), (1, 3)), sU=1, nU=False, **opts_svd, return_discarded=True)
+            U, S, V, discarded = tmp.svd_with_truncation(axes=((2, 0), (1, 3)), sU=1, nU=False,
+                                                         **opts_svd, return_discarded=True)
             discarded2_total = _add_discarded2(discarded2_total, discarded)
             nS = S.norm()
 

@@ -81,7 +81,8 @@ def Env(bra, target, **kwargs):
                     return Env_mpo_mpo_mpo(bra, op, ket)
             elif isinstance(op, MpoPBC):
                 if bra.nr_phys != 1:
-                    raise YastnError("Env: Application of MpoPBC on Mpo is not supported. Contact developers to add this functionality.")
+                    raise YastnError("Env: Application of MpoPBC on Mpo is not supported. "
+                                     "Contact developers to add this functionality.")
                 return Env_mps_mpopbc_mps(bra, op, ket)
             elif hasattr(op, '__iter__'):
                 return Env_sum([Env(bra, [o, ket], **kwargs) for o in op])
@@ -151,6 +152,8 @@ class EnvParent(metaclass=abc.ABCMeta):
             ``self``, for chaining.
         """
         if isinstance(to, str):
+            if to not in ('first', 'last'):
+                raise YastnError("Env: to should be 'first' or 'last'.")
             for n in self.bra.sweep(to=to):
                 self.update_env_(n, to=to)
         else:
@@ -328,7 +331,8 @@ class EnvParent(metaclass=abc.ABCMeta):
 
 class Env_sum(EnvParent):
     r"""
-    Sum of environments ``envs`` sharing the same ``bra``, e.g., for :math:`\langle \textrm{bra} | \sum_i \textrm{mpo}_i | \textrm{ket} \rangle`.
+    Sum of environments ``envs`` sharing the same ``bra``, e.g., for
+    :math:`\langle \textrm{bra} | \sum_i \textrm{mpo}_i | \textrm{ket} \rangle`.
 
     Updates are delegated to the constituent environments; measurements and actions of effective operators are summed.
     """
@@ -542,7 +546,8 @@ class EnvParent_3(EnvParent):
 
 class EnvParent_3_obc(EnvParent_3):
     r"""
-    Base class for environments of :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with an MPO ``op`` with open boundaries.
+    Base class for environments of :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with an MPO ``op`` with
+    open boundaries.
     """
 
     def __init__(self, bra, op, ket):
@@ -568,7 +573,8 @@ class EnvParent_3_obc(EnvParent_3):
 
 class Env_mps_mpo_mps(EnvParent_3_obc):
     r"""
-    Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPS ``bra`` and ``ket``, and OBC MPO ``op``.
+    Environment for :math:`\langle \textrm{bra} | \textrm{op} | \textrm{ket} \rangle` with MPS ``bra`` and ``ket``, and OBC MPO
+    ``op``.
     """
 
     def update_env_to_last(self, vecL, n):

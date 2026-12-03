@@ -383,7 +383,7 @@ class _MpsMpoParent:
             return self.A[self.first].get_legs(axes=0)
         if to == 'last':
             return self.A[self.last].get_legs(axes=2)
-        raise YastnError(f"virtual_leg: to should be 'first' or 'last'; got {to!r}.")
+        raise YastnError(f"{type(self).__name__}.virtual_leg: to should be 'first' or 'last'; got {to!r}.")
 
     def get_bond_dimensions(self) -> Sequence[int]:
         r"""
@@ -428,7 +428,10 @@ class _MpsMpoParent:
         Contract MPS/MPO to a single tensor and then reshape to vector/matrix by fusing all physical legs into a single leg.
         For MPOs also all dual(bra) legs are fused into a single leg.
         """
-        axes = (tuple(range(self.N)),) if self.nr_phys == 1 else (tuple(range(0, 2 * self.N, 2)), tuple(range(1, 2 * self.N, 2)))
+        if self.nr_phys == 1:
+            axes = (tuple(range(self.N)),)
+        else:
+            axes = (tuple(range(0, 2 * self.N, 2)), tuple(range(1, 2 * self.N, 2)))
         return self.to_tensor().fuse_legs(axes=axes)
 
     def to_dict(self, level=2) -> dict:

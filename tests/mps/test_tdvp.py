@@ -282,7 +282,7 @@ def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
     H1 = mpo_hopping_Hterm(config_kwargs, sym, J1)
     #
     # C[m, n] = <c_n^dag c_m>
-    pps = [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 5), (2, 3), (2, 4), (2, 5), (3, 4), (3, 5), (4, 5)]  # (m, n)
+    pps = [(m, n) for m in range(6) for n in range(m + 1, 6)]
     terms = [mps.Hterm(1, pp[::-1], (ops.cp(), ops.c())) for pp in pps]
     O = mps.generate_mpo(I, terms)
     #
@@ -488,7 +488,8 @@ def test_tdvp_12site_transport(config_kwargs, tol=1e-4):
     so a single global 'krylov' step is done before switching to '12site'.
     """
     NL, mu, w0 = 8, 1.0, 1.0  # modes in each reservoir, bias, and hopping in the reservoir chains
-    wS, v = w0, w0 / np.sqrt(2)  # impurity energy and its coupling to the reservoir chains, giving transmission 1/2 at zero energy
+    # impurity energy and its coupling to the reservoir chains, giving transmission 1/2 at zero energy
+    wS, v = w0, w0 / np.sqrt(2)
     #
     # modes of open chains of NL sites; the impurity couples to their end sites
     k = np.arange(1, NL + 1)

@@ -137,7 +137,8 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
 
 def _krylov_basis(v0, Hs, ds, u, opts):
     """
-    Build Krylov vectors starting from normalized v0, until the error estimate for the time step ds converges or ncv_max is reached.
+    Build Krylov vectors starting from normalized v0, until the error estimate for the time step ds converges or ncv_max is
+    reached.
     Returns vectors, Gram matrix G, matrix Hm of H, discarded weights of vector compressions, the norm of (H - E) v0,
     and whether an invariant subspace was found.
     """
@@ -187,7 +188,10 @@ def _krylov_basis(v0, Hs, ds, u, opts):
 
 
 def _expm_coefficients(G, Hm, ds, u, thresh_G):
-    r""" Galerkin solution :math:`a = S e^{-u\, ds\, S^\dagger H S} S^\dagger G e_0`, with :math:`S = Q L^{-1/2}` from :math:`G = Q L Q^\dagger`. """
+    r"""
+    Galerkin solution :math:`a = S e^{-u\, ds\, S^\dagger H S} S^\dagger G e_0`,
+    with :math:`S = Q L^{-1/2}` from :math:`G = Q L Q^\dagger`.
+    """
     if np.all(G.imag == 0) and np.all(Hm.imag == 0) and np.isreal(u):
         G, Hm, u = G.real, Hm.real, float(np.real(u))
     L, Q = np.linalg.eigh(G)

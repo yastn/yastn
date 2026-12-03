@@ -108,7 +108,8 @@ class CBEExpander:
         r"""
         Return candidate vectors ``(U, S)`` for bond ``bd``; see the interface in the docstring of this module.
 
-        ``opts`` is ``opts_expand['opts']``, and ``k`` limits the number of singular vectors per block for partial SVD policies.
+        ``opts`` is ``opts_expand['opts']``, and ``k`` limits the number of singular vectors per block for partial SVD
+        policies.
         """
         opts = {} if opts is None else opts
         T, nT = two_site_null_block(env, psi, bd, to, project_far=opts.get('project_right', True))
@@ -162,7 +163,10 @@ def parse_opts_expand(opts_expand, opts_svd):
 
 
 def max_new_vectors(D_bond, opts_expand, D_total):
-    r""" Upper bound on the number of vectors to add on a bond: :math:`\min(\max(k_{min}, \lceil \eta D \rceil), D_{total} + k_{min} - D)`. """
+    r"""
+    Upper bound on the number of vectors to add on a bond:
+    :math:`\min(\max(k_{min}, \lceil \eta D \rceil), D_{total} + k_{min} - D)`.
+    """
     k_min = opts_expand['k_min']
     k = max(k_min, ceil(opts_expand['eta'] * D_bond))
     return int(max(min(k, D_total + k_min - D_bond), 0))
@@ -259,7 +263,8 @@ def _null_space_dims(Q, T, to):
 def _orthonormalize(U, Q, to, cutoff=1e-6):
     """
     Project vectors U on the null space of the isometry Q and orthonormalize them with SVD,
-    keeping directions with singular values above cutoff (they are close to 1 for vectors that are orthonormal and orthogonal to Q).
+    keeping directions with singular values above cutoff (they are close to 1 for vectors that are orthonormal and orthogonal
+    to Q).
     """
     if U.size == 0:
         return U

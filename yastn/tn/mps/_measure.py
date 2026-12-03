@@ -99,7 +99,8 @@ def measure_mpo(bra, op: MpsMpoOBC | Sequence[MpsMpoOBC], ket) -> Number:
 
 def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
     r"""
-    Calculate expectation values :math:`\langle \textrm{bra}|\textrm{O}_i|\textrm{ket} \rangle` for local operator :code:`O` at sites `i`.
+    Calculate expectation values :math:`\langle \textrm{bra}|\textrm{O}_i|\textrm{ket} \rangle` for local operator :code:`O` at
+    sites `i`.
 
     ``O`` can be provided as a dictionary {site: operator}, limiting the calculation to provided sites.
     ``sites`` can also be provided in the form of a list.
@@ -367,9 +368,11 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray 
     Sample random configurations from an MPS psi.
 
     Probabilities follow from :math:`|psi \rangle\langle psi|`. Works also for purification.
-    Output samples as numpy array of integers, where samples[k, n] give a projector's index in the k-th sample on the n-th MPS site.
+    Output samples as numpy array of integers, where samples[k, n] give a projector's index in the k-th sample on the n-th MPS
+    site.
 
-    It does not check whether projectors sum up to identity; calculated probabilities of provided projectors are normalized to one.
+    It does not check whether projectors sum up to identity; calculated probabilities of provided projectors are normalized to
+    one.
 
     Parameters
     ----------
@@ -381,7 +384,8 @@ def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray 
         We can provide a dict(key: projector), where the same set of projectors is used at each site.
         The keys should be integers, to fit into the output samples array.
         Projectors can also be provided as a list, and then the keys follow from enumeration.
-        Finally, we can provide a dictionary between each site and sets of projectors (to have different projections at various sites).
+        Finally, we can provide a dictionary between each site and sets of projectors (to have different projections at various
+        sites).
 
     number : int
         Number of drawn samples.

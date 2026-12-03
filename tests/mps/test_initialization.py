@@ -136,7 +136,7 @@ def test_product_mpo(config_kwargs, tol=1e-12):
         assert all(I[site].s == (-1, 1, 1, -1) for site in I.sweep())
 
         with pytest.raises(yastn.YastnError,
-                           match="virtual_leg: to should be 'first' or 'last'"):
+                           match="MpsMpoOBC.virtual_leg: to should be 'first' or 'last'"):
             I.virtual_leg('middle')
 
         with pytest.raises(yastn.YastnError,

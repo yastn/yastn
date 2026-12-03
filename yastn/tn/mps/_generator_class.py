@@ -120,12 +120,16 @@ class Generator:
         Parameters
         ----------
         H_str : str
-            The definition of the MPO given as latex expression. The definition uses string names of the operators given in ``operators``.
+            The definition of the MPO given as latex expression. The definition uses string names of the operators given in
+            ``operators``.
             The assignment of the location is
-            given e.g. for ``cp`` operator as ``cp_{j}`` (always with ``{}``-brackets!) for ``cp`` operator acting on site ``j``.
+            given e.g. for ``cp`` operator as ``cp_{j}`` (always with ``{}``-brackets!) for ``cp`` operator acting on site
+            ``j``.
             The space and * are interpreted as multiplication by a number or by an operator.
-            E.g., to multiply by a number use ``g * cp_j c_{j+1}`` where ``g`` has to be defined in ``parameters`` or written directly as a number.
-            You can define automatic summation with expression ``\sum_{j \in A}``, where ``A`` has to be iterable, one-dimensional object with specified values of ``j``.
+            E.g., to multiply by a number use ``g * cp_j c_{j+1}`` where ``g`` has to be defined in ``parameters`` or written
+            directly as a number.
+            You can define automatic summation with expression ``\sum_{j \in A}``, where ``A`` has to be iterable,
+            one-dimensional object with specified values of ``j``.
         parameters : dict | None
             Keys for the dict define the expressions that occur in ``H_str``.
             They are added to (and take precedence over) the parameters given in the constructor.

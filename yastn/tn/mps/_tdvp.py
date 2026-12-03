@@ -69,7 +69,8 @@ def tdvp_(psi, H,
     method : str | yastn.Method
         Algorithm to use among ``'1site'``, ``'2site'``, ``'12site'``, and ``'krylov'``.
         ``'12site'`` uses the 2-site update only for bonds that are expected to grow: bonds below ``opts_svd['D_total']``
-        for which the 2-site update would add Schmidt values above ``0.1 * opts_svd['tol']`` (``1e-15`` without ``tol``), estimated from the part of
+        for which the 2-site update would add Schmidt values above ``0.1 * opts_svd['tol']`` (``1e-15`` without ``tol``),
+        estimated from the part of
         :math:`H|\psi\rangle` in the two-site tangent space at the bond, see :meth:`yastn.tn.mps.projection_error`;
         a part below :math:`10^{-12}` relative to the action of the 2-site effective Hamiltonian is treated as round-off.
         For MPO (purification), the 2-site update is used if the smallest Schmidt value at the bond in some charge sector
@@ -83,10 +84,12 @@ def tdvp_(psi, H,
                     method.update_('2site')
 
         ``'krylov'`` performs a global Krylov time step: the state is evolved in the span of up to ``ncv_max`` Krylov vectors
-        :math:`|v_0\rangle \propto |\psi\rangle`, :math:`|v_{k+1}\rangle \propto H|v_k\rangle - \ldots`, each compressed to an MPS.
+        :math:`|v_0\rangle \propto |\psi\rangle`, :math:`|v_{k+1}\rangle \propto H|v_k\rangle - \ldots`, each compressed to an
+        MPS.
         Overlaps and matrix elements of :math:`H` between the vectors are calculated explicitly,
         and the time step is solved exactly in their span, so that orthogonality of the vectors is not assumed.
-        It is not limited by the projection on the tangent space of the MPS manifold, see :meth:`yastn.tn.mps.projection_error`,
+        It is not limited by the projection on the tangent space of the MPS manifold, see
+        :meth:`yastn.tn.mps.projection_error`,
         and has no time-step splitting error for time-independent :math:`H`; ``order`` and ``opts_expmv`` are then ignored.
         For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
         The size of the Krylov space is adapted to reach ``krylov_tol``.
@@ -119,8 +122,8 @@ def tdvp_(psi, H,
         The default is ``False``.
     precompute : bool
         Controls MPS-MPO-MPS contraction order.
-        If ``False``, use an approach optimal for a single matrix-vector product calculation during iterative Krylov-space building,
-        scaling as O(D^3 M d + D^2 M^2 d^2).
+        If ``False``, use an approach optimal for a single matrix-vector product calculation during iterative Krylov-space
+        building, scaling as O(D^3 M d + D^2 M^2 d^2).
         If ``True``, uses less optimal contraction order, scaling as O(D^3 M d^2 + D^2 M^2 d^2).
         However, the latter allows precomputing and reusing part of the diagram during consecutive iterations.
         Which one is more efficient depends on the parameters. The default is ``False``.
@@ -137,19 +140,19 @@ def tdvp_(psi, H,
               the error is estimated as :math:`\delta_m^2 / \delta_{m-1}`, assuming its geometric decrease with :math:`m`.
               The default is 0.1 times the larger of ``tol`` in ``opts_svd`` and in ``opts_svd_k``, but not below 1e-10,
               and 1e-10 if neither gives ``tol``. A smaller target does not pay off: truncation of the evolved state
-              makes an error of the order of ``tol`` in each step, and the estimate, limited by the compression of the Krylov vectors,
-              stops decreasing at roughly :math:`10^{-3}` to :math:`10^{-1}` times ``tol``.
+              makes an error of the order of ``tol`` in each step, and the estimate, limited by the compression of the Krylov
+              vectors, stops decreasing at roughly :math:`10^{-3}` to :math:`10^{-1}` times ``tol``.
             * ``thresh_G`` relative cutoff on eigenvalues of the Gram matrix of Krylov vectors; the default is 1e-12.
             * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
             * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
             * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
               and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
-            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors,
-              i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
+            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max``
+              vectors, i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
     opts_expand : dict | None
         Bond expansion in ``'1site'`` steps for MPS; it is ignored in steps of other methods, which is useful when switching
-        methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'``, ``'12site'``, and ``'krylov'``,
-        and for ``'1site'`` with MPO ``psi`` (purification), where it would never be used.
+        methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'``, ``'12site'``, and
+        ``'krylov'``, and for ``'1site'`` with MPO ``psi`` (purification), where it would never be used.
         Requires ``opts_svd``, which sets ``D_total`` and the tolerance of truncation, see below.
         The default is ``None``, i.e., no expansion. Unspecified options take the default values:
 
@@ -168,13 +171,14 @@ def tdvp_(psi, H,
               whether to project also on the null space of the isometry obtained by factorizing the central site,
               as in CBE; and ``svd_policy`` (the default is ``'fullrank'``) passed to :meth:`yastn.linalg.svd`.
 
-        Before each site update in the sweep, the expansion appends vectors to the virtual space of the bond in front of the site,
-        chosen from the part of :math:`H|\psi\rangle` outside the 1-site tangent space and inside the 2-site one.
+        Before each site update in the sweep, the expansion appends vectors to the virtual space of the bond in front of the
+        site, chosen from the part of :math:`H|\psi\rangle` outside the 1-site tangent space and inside the 2-site one.
         After the update, the bond is truncated with SVD according to ``opts_svd``.
         Truncation breaks exact conservation of the norm and energy of 1-site TDVP at the level of the discarded weight,
         which is reported in ``info``. The expansion is supported for MPS (not MPO).
         Like ``'2site'``, it cannot capture the projection error outside the 2-site tangent space,
-        see :meth:`yastn.tn.mps.projection_error`; ``'krylov'`` can be used in the initial stage of the evolution in such cases.
+        see :meth:`yastn.tn.mps.projection_error`; ``'krylov'`` can be used in the initial stage of the evolution in such
+        cases.
 
     Returns
     -------
@@ -230,17 +234,21 @@ def tdvp_(psi, H,
             return lambda t, dt0, env: _tdvp_sweep_1site_expand_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize,
                                                                 subtract_E, precompute, expander, opts_expand, step_info)
         if name == '1site':
-            return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv, normalize, subtract_E, precompute)
+            return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
+                                                          normalize, subtract_E, precompute)
         if name == '2site':
-            return lambda t, dt0, env: _tdvp_sweep_2site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
+            return lambda t, dt0, env: _tdvp_sweep_2site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
+                                                          opts_svd, normalize, subtract_E, precompute)
         if name == '12site':
-            return lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
+            return lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
+                                                           opts_svd, normalize, subtract_E, precompute)
         if name == 'krylov':
             return lambda t, dt0, info: _krylov_step_(psi, Ht(t), dt0, u, opts_krylov, opts_svd, normalize, info)
         raise YastnError(f"TDVP: tdvp method {name} not recognized; use '1site', '2site', '12site', or 'krylov'.")
 
     current = _method_name(method)
-    env, routine, warned = None, get_routine(current), set()  # get_routine validates the input; warnings are emitted once per call
+    # get_routine validates the input; warnings are emitted once per call
+    env, routine, warned = None, get_routine(current), set()
 
     def step(t, ds):
         nonlocal env, current, routine
@@ -337,13 +345,15 @@ def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, normaliz
     return env
 
 
-def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normalize, subtract_E, precompute, expander, opts_expand, info):
+def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normalize, subtract_E, precompute,
+                              expander, opts_expand, info):
     r"""
-    Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`yastn.tn.mps.tdvp_` for description.
+    Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`yastn.tn.mps.tdvp_` for
+    description.
 
     For the sweep toward the last site and the central site n, vectors from the expander are appended to the right-canonical
-    tensor at n + 1, the central site is evolved (acquiring blocks for the new states), and its SVD truncated to ``opts_svd`` gives
-    the left-canonical tensor at n and the central block, which is evolved backward and absorbed into the site n + 1.
+    tensor at n + 1, the central site is evolved (acquiring blocks for the new states), and its SVD truncated to ``opts_svd``
+    gives the left-canonical tensor at n and the central block, which is evolved backward and absorbed into the site n + 1.
     The sweep toward the first site is a mirror image. ``info`` accumulates the number of added vectors per bond,
     and the discarded weight of truncations.
     """
@@ -385,14 +395,16 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
     return env
 
 
-def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None, normalize=True, subtract_E=False, precompute=False):
+def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None,
+                       normalize=True, subtract_E=False, precompute=False):
     r""" Perform sweep with 2-site TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description. """
 
     env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
 
     for to, dn in (('last', 1), ('first', 0)):
         for n in psi.sweep(to=to, dl=1):
-            _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+            _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd,
+                       normalize=normalize, subtract_E=subtract_E, precompute=precompute)
             psi.absorb_central_(to=to)
             env.clear_site_(n, n + 1)
             env.update_env_(n + 1 - dn, to=to)
@@ -406,7 +418,7 @@ def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd
 
 GROWTH_SAFETY = 0.1  # 2-site update in '12site' if new Schmidt values are expected above GROWTH_SAFETY * tol
 GROWTH_ROUNDOFF = 1e-12  # ... and if the projected two-site block is above round-off, relative to the unprojected one
-SCHMIDT_MARGIN = 1.1  # for MPO in '12site': 2-site update if the smallest Schmidt value in a block is above SCHMIDT_MARGIN * tol
+SCHMIDT_MARGIN = 1.1  # MPO in '12site': 2-site update if the smallest Schmidt value in a block is above SCHMIDT_MARGIN * tol
 
 
 def _enlarge_bond_precheck(env, bd, opts_svd):
@@ -458,7 +470,8 @@ def _enlarge_bond_schmidt(env, bd, opts_svd):
 
 def _enlarge_bond(env, bd, to, opts_svd, du):
     r"""
-    Decide if '12site' sweep should use 2-site update around the bond ``bd``; the central site is in front of it in the direction ``to``.
+    Decide if '12site' sweep should use 2-site update around the bond ``bd``; the central site is in front of it in the
+    direction ``to``.
 
     After the checks of :func:`_enlarge_bond_precheck` (missing charges, ``D_total`` reached, full rank),
     the decision for an MPS is based on the part of :math:`H|\psi\rangle` in the two-site tangent space at the bond
@@ -466,7 +479,8 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     A 2-site half-step of size :math:`|du|/2` adds Schmidt states with weights of order :math:`|du| \|T_b\| / 2`,
     relative to the norm of the state; the 2-site update is used if they are expected to survive truncation,
     i.e., above ``GROWTH_SAFETY * opts_svd['tol']`` (with ``tol=1e-14`` if not given).
-    :math:`T_b` is also required to be above ``GROWTH_ROUNDOFF`` times the norm of the unprojected block :math:`H^{\rm eff}_2 AA`;
+    :math:`T_b` is also required to be above ``GROWTH_ROUNDOFF`` times the norm of the unprojected block
+    :math:`H^{\rm eff}_2 AA`;
     below that, it is round-off, e.g., in a stationary part of the state, and the decision would be random without ``tol``.
     For MPO (purification), the decision is based on the Schmidt values, see :func:`_enlarge_bond_schmidt`.
     """
@@ -486,7 +500,8 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     return 0.5 * abs(du) * nT / nC > GROWTH_SAFETY * opts_svd.get('tol', 1e-14)
 
 
-def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None, normalize=True, subtract_E=False, precompute=False):
+def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None,
+                        normalize=True, subtract_E=False, precompute=False):
     r"""
     Perform sweep with mixed TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description.
 
@@ -509,7 +524,8 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
                     _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
                     psi.absorb_central_(to=to)
             else:
-                _update_AA(env, (n - dn, n - dn + 1), -u * 0.5 * dt, opts, opts_svd, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+                _update_AA(env, (n - dn, n - dn + 1), -u * 0.5 * dt, opts, opts_svd,
+                           normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                 psi.absorb_central_(to=to)
                 env.clear_site_(n - dn, n - dn + 1)
                 env.update_env_(n + 1 - 2 * dn, to=to)
@@ -517,6 +533,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
                     _update_A(env, n, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                 else:
                     psi.orthogonalize_site_(n, to=to, normalize=normalize)
+                    env.clear_site_(n)
                     env.update_env_(n, to=to)
                     _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
                     psi.absorb_central_(to=to)
@@ -602,8 +619,8 @@ def tdvp_Kraus_(psi, H, K,
     i.e., ``u=1j`` in :meth:`yastn.tn.mps.tdvp_`, which cannot be changed.
     The two sweeps mirror each other, so that the time step is symmetric and the method is of second order in ``dt``.
 
-    Kraus operators are applied on the ket (physical) legs, and their index is absorbed into the ancilla leg of the purification,
-    which is then truncated with ``opts_svd_kraus``.
+    Kraus operators are applied on the ket (physical) legs, and their index is absorbed into the ancilla leg of the
+    purification, which is then truncated with ``opts_svd_kraus``.
     This local truncation cannot remove the entanglement between ancillas of different sites,
     so ancilla and virtual dimensions grow quickly; in practice, they should be limited with ``D_total``
     in ``opts_svd_kraus`` and ``opts_svd``.
@@ -747,7 +764,8 @@ def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_
         psi.absorb_central_(to='first')
         env.clear_site_(n, n + 1)
         env.update_env_(n + 1, to='first')
-        _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)  # before the backward step: mirror of the sweep to the last site
+        # before the backward step: mirror of the sweep to the last site
+        _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)
         if n != psi.first:
             _update_A(env, n, u * 0.5 * dt, opts)
 

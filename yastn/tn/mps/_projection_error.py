@@ -44,7 +44,8 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
     r"""
     Projection error of 1-site TDVP and its decomposition into the part captured by the two-site tangent space and the rest.
 
-    With :math:`|\phi\rangle = (H - E)|\psi\rangle`, :math:`E = \langle \psi|H|\psi\rangle` for normalized :math:`|\psi\rangle`,
+    With :math:`|\phi\rangle = (H - E)|\psi\rangle`, :math:`E = \langle \psi|H|\psi\rangle` for normalized
+    :math:`|\psi\rangle`,
     and :math:`P_{1s}`, :math:`P_{2s}` the projectors on the 1-site and 2-site tangent spaces of :math:`|\psi\rangle`,
 
     .. math::
@@ -60,11 +61,11 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
     :math:`A_b` is left-canonical and :math:`B_{b+1}` is right-canonical.
     :math:`\epsilon_{2s}` is the part of the error that 2-site TDVP or controlled bond expansion can capture,
     and :math:`\epsilon_{\rm rest}` is the part that neither can.
-    Shifting :math:`H` by :math:`E` does not change :math:`(1 - P)H|\psi\rangle`, as :math:`|\psi\rangle` lies in its own tangent space;
-    it removes cancellations of order :math:`E^2` between the terms.
+    Shifting :math:`H` by :math:`E` does not change :math:`(1 - P)H|\psi\rangle`, as :math:`|\psi\rangle` lies in its own
+    tangent space; it removes cancellations of order :math:`E^2` between the terms.
 
-    All terms are of the order of the variance :math:`\|\phi\|^2`, so :math:`\epsilon` and :math:`\epsilon_{\rm rest}` are resolved
-    down to about :math:`\sqrt{\textrm{machine precision} \times \textrm{variance}}`,
+    All terms are of the order of the variance :math:`\|\phi\|^2`, so :math:`\epsilon` and :math:`\epsilon_{\rm rest}` are
+    resolved down to about :math:`\sqrt{\textrm{machine precision} \times \textrm{variance}}`,
     which is adequate for thresholds of :math:`10^{-5}` and above.
     Squared values in the output can be slightly negative due to round-off; square roots are clipped at zero.
 
@@ -84,7 +85,8 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
         (summed over the MPOs in ``H``). The cost scales as :math:`w^2 D^3` for MPS bond dimension :math:`D`.
         For ``'compress'``, :math:`|\phi\rangle` is formed as an MPS of bond dimension :math:`(w + 1) D`
         and truncated with ``opts_svd``. This is cheaper for large :math:`D`,
-        but it underestimates the variance by the discarded weight, so that :math:`\epsilon` is then only a lower-bound estimate.
+        but it underestimates the variance by the discarded weight, so that :math:`\epsilon` is then only a lower-bound
+        estimate.
     opts_svd : dict | None
         Options passed to :meth:`yastn.tn.mps.MpsMpoOBC.truncate_` for ``norm_method='compress'``.
 

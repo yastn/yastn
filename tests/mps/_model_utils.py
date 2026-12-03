@@ -48,7 +48,7 @@ def heisenberg_nn(ops, N, J=1.0):
 
 
 def heisenberg_ring(ops, N, J=1.0):
-    """ Nearest-neighbour Heisenberg ring, i.e., with periodic boundary conditions (written as an MPO with open boundaries). """
+    """ Nearest-neighbour Heisenberg ring, i.e., with periodic boundary conditions, written as an MPO with open boundaries. """
     couplings = {(i, (i + 1) % N): J for i in range(N)}
     return _build(ops, N, _heisenberg_terms(ops, couplings))
 
@@ -177,7 +177,10 @@ def tangent_vectors(psi, leg, n_sites=1):
 
 
 def tangent_projector(psi, leg, n_sites=1, tol=1e-10):
-    """ Dense orthogonal projector on the n_sites-site tangent space of psi (span of :func:`tangent_vectors`, orthonormalized by SVD). """
+    """
+    Dense orthogonal projector on the n_sites-site tangent space of psi
+    (span of :func:`tangent_vectors`, orthonormalized by SVD).
+    """
     V = tangent_vectors(psi, leg, n_sites=n_sites)
     U, S, _ = np.linalg.svd(V, full_matrices=False)
     U = U[:, S > tol * S[0]]

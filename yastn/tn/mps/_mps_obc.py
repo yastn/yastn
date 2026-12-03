@@ -57,7 +57,8 @@ def Mpo(N, periodic=False) -> MpsMpoOBC | MpoPBC:
 
 def add(*states, amplitudes=None) -> MpsMpoOBC:
     r"""
-    Linear superposition of several MPS/MPOs with specific amplitudes, i.e., :math:`\sum_j \textrm{amplitudes[j]}{\times}\textrm{states[j]}`.
+    Linear superposition of several MPS/MPOs with specific amplitudes, i.e.,
+    :math:`\sum_j \textrm{amplitudes[j]}{\times}\textrm{states[j]}`.
 
     Compression (truncation of bond dimensions) is not performed.
 
@@ -234,13 +235,13 @@ class MpsMpoOBC(_MpsMpoParent):
 
         :ref:`The legs' order <mps/properties:index convention>` of each tensor is:
         (0) virtual leg pointing towards the first site, (1) 1st physical leg, i.e., :math:`|\textrm{ket}\rangle`,
-        (2) virtual leg pointing towards the last site, and, in case of MPO, (3) 2nd physical leg, i.e., :math:`\langle \textrm{bra}|`.
+        (2) virtual leg pointing towards the last site, and, in case of MPO, (3) 2nd physical leg, i.e.,
+        :math:`\langle \textrm{bra}|`.
 
         Parameter ``self.factor`` allows separating the norm of the object (potentially different from :math:`1`)
         from the canonical form of MPS or MPO tensors.
         """
         super().__init__(N=N, nr_phys=nr_phys)
-        self.pC = None  # index of the central block, None if it does not exist
 
     def __add__(self, phi) -> MpsMpoOBC:
         """ Sum of two Mps's or two Mpo's. """
@@ -290,7 +291,8 @@ class MpsMpoOBC(_MpsMpoParent):
             The central block at the end of the procedure is normalized to unity.
         """
         if self.pC is not None:
-            raise YastnError('orthogonalize_site_: only one central block is allowed. Attach the existing central block before orthogonalizing site.')
+            raise YastnError('orthogonalize_site_: only one central block is allowed. '
+                             'Attach the existing central block before orthogonalizing site.')
 
         if to == 'first':
             self.pC = (n - 1, n)
