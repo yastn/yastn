@@ -18,10 +18,10 @@ import pytest
 import yastn
 import yastn.tn.mps as mps
 try:
-    from ._model_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake, fermions_nn_hopping,
+    from ._model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping,
                                dense_H, dense_state, exact_evolution, fidelity)
 except ImportError:  # running the file directly
-    from _model_utils import (heisenberg_nn, heisenberg_long_range, heisenberg_ladder_snake, fermions_nn_hopping,
+    from _model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping,
                               dense_H, dense_state, exact_evolution, fidelity)
 
 opts_expmv = {'hermitian': True, 'tol': 1e-12}
@@ -57,32 +57,6 @@ def test_cbe_heisenberg_chain(config_kwargs, project_right):
     info = outs[0].info
     assert len(info) == outs[0].steps and all(set(x['expand']) == {'added', 'discarded'} for x in info)
     assert sum(info[0]['expand']['added'].values()) > 0  # the first step expands the bonds of the product state
-
-
-def test_cbe_ladder_needs_krylov(config_kwargs):
-    """
-    Rung-decoupled ladder from a product state with the projection error outside of the two-site tangent space:
-    '1site' TDVP with CBE alone does not evolve; 'krylov' for the initial stage followed by '1site' with CBE follows the exact evolution.
-    """
-    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    up, dn = ops.vec_z(val=1), ops.vec_z(val=-1)
-    _, _, H = heisenberg_ladder_snake(ops, L=3)
-    psi0 = mps.product_mps([up, up, up, dn, dn, dn])
-    Hd, leg = dense_H(H)
-    v0 = dense_state(psi0, leg)
-    opts = {'opts_svd': {'D_total': 8, 'tol': 1e-12}, 'opts_expand': {}}
-
-    psi = psi0.copy()
-    list(mps.tdvp_(psi, H, times=(0, 0.2), dt=0.05, method='1site', opts_expmv=opts_expmv, **opts))
-    assert 1 - fidelity(dense_state(psi, leg), v0) < 1e-12
-    assert max(psi.get_bond_dimensions()) == 1
-
-    psi = psi0.copy()
-    method = yastn.Method('krylov')
-    for out in mps.tdvp_(psi, H, times=(0, 0.2, 0.4, 0.6), dt=0.05, method=method, opts_expmv=opts_expmv, **opts):
-        method.update_('1site')
-        assert 1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)) < 1e-10
-    assert out.method == '1site'
 
 
 def test_cbe_long_range_after_krylov(config_kwargs):

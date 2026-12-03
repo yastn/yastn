@@ -17,7 +17,6 @@ import pytest
 import numpy as np
 import yastn
 import yastn.tn.mps as mps
-import time
 
 
 def mpo_hopping_Hterm(config_kwargs, sym='U1', J=[[1, 1, 1], [0, 1, 1], [0, 0, 1]]):
@@ -65,22 +64,6 @@ def mpo_hopping_Hterm(config_kwargs, sym='U1', J=[[1, 1, 1], [0, 1, 1], [0, 0, 1
     H = mps.generate_mpo(I, Hterms)
     #
     return H
-
-
-def bench_mpo_generator(config_kwargs={}, N=64):
-    J = np.triu(np.random.rand(N, N))
-    #
-    # we make it hermitian
-    J += np.tril(J.T, 1).conj()
-
-    # N^2 terms in Hamiltonian makes it expensive for this generator.
-    t0 = time.time()
-    H = mpo_hopping_Hterm(config_kwargs, 'U1', J)
-    t1 = time.time()
-
-    print("N =", N)
-    print("Bond dimensions:", H.get_bond_dimensions())
-    print("Time [sek]:", t1 - t0)
 
 
 def test_mpo_hopping_Hterm(config_kwargs, tol=1e-12):
@@ -219,4 +202,3 @@ def test_generate_mpo_vs_fkron(config_kwargs):
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
-    bench_mpo_generator(N=64)

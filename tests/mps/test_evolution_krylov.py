@@ -90,8 +90,8 @@ def test_krylov_convergence(config_kwargs):
 def test_krylov_ladder_beyond_tangent_space(config_kwargs):
     """
     Rung-decoupled ladder in snake ordering, from a product state with aligned spins on all bonds at distance 1:
-    the whole projection error lies outside the two-site tangent space, so that '1site' and '2site' TDVP stay stuck,
-    while 'krylov' follows the exact evolution.
+    the whole projection error lies outside the two-site tangent space, so that '1site' (also with CBE) and '2site' TDVP
+    stay stuck, while 'krylov' follows the exact evolution, also when followed by '1site' with CBE.
     """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     up, dn = ops.vec_z(val=1), ops.vec_z(val=-1)
@@ -105,15 +105,23 @@ def test_krylov_ladder_beyond_tangent_space(config_kwargs):
 
     times = (0, 0.5, 1.0)
     opts = {'dt': 0.1, 'opts_svd': {'tol': 1e-12, 'D_total': 8}, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
-    for method in ('1site', '2site', 'krylov'):
+    for method, kwargs in [('1site', {}), ('1site', {'opts_expand': {}}), ('2site', {}), ('krylov', {})]:
         psi = psi0.copy()
-        for out in mps.tdvp_(psi, H, times=times, method=method, **opts):
+        for out in mps.tdvp_(psi, H, times=times, method=method, **opts, **kwargs):
             v, vex = dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)
             assert fidelity(vex, v0) < 0.9  # the exact state evolves
             if method == 'krylov':
                 assert 1 - fidelity(v, vex) < 1e-10
-            else:  # stuck in the initial state
+            else:  # stuck in the initial product state
                 assert 1 - fidelity(v, v0) < 1e-12
+                assert max(psi.get_bond_dimensions()) == 1
+
+    # 'krylov' for the initial stage, then '1site' with CBE
+    psi, method = psi0.copy(), yastn.Method('krylov')
+    for out in mps.tdvp_(psi, H, times=times, method=method, opts_expand={}, **opts):
+        method.update_('1site')
+        assert 1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)) < 1e-10
+    assert out.method == '1site'
 
 
 def test_krylov_loose_vector_compression(config_kwargs):

@@ -227,7 +227,7 @@ def test_dmrg_XX_model_U1(config_kwargs, tol=1e-6):
 
 def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
     """
-    Initialize random MPS of U1 tensors and tests _dmrg vs known results.
+    As test_dmrg_XX_model_U1, with H given as a sum of MPOs and precompute=True, in a single charge sector.
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
@@ -242,11 +242,7 @@ def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
     H_n = generate.mpo_from_latex(H_str_n, parameters)
     O_occ = generate.mpo_from_latex(r"\sum_{j \in rN} cp_{j} c_{j}", parameters)
 
-    Eng_sectors = {
-        2: [-2.861972627395, -2.213125929752], #  -1.779580427103],
-        3: [-3.427339492125, -2.661972627395], #  -2.013125929752],
-        4: [-3.227339492125, -2.461972627395], #  -1.813125929752]
-        }
+    Eng_sectors = {3: [-3.427339492125, -2.661972627395]}
 
     Dmax = 8
     opts_svd = {'tol': 1e-8, 'D_total': Dmax}
@@ -299,7 +295,6 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
                 # evolve in real time  # test Heff0 in PBC
                 tf = 0.1
                 next(mps.tdvp_(psi1, H, method='1site', times=(0, tf), dt=0.05, normalize=False, precompute=True))
-                print((EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm())
                 assert (EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm() < tol
 
 

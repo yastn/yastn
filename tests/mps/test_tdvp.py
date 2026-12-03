@@ -18,15 +18,14 @@ import numpy as np
 import pytest
 import yastn
 import yastn.tn.mps as mps
-
 try:
-    from test_generate_mpo import mpo_hopping_Hterm
-    from _model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
-                              dense_H, dense_state, exact_evolution, fidelity)
-except ModuleNotFoundError:
     from .test_generate_mpo import mpo_hopping_Hterm
     from ._model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
                                dense_H, dense_state, exact_evolution, fidelity)
+except ImportError:  # running the file directly
+    from test_generate_mpo import mpo_hopping_Hterm
+    from _model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
+                              dense_H, dense_state, exact_evolution, fidelity)
 
 
 @pytest.mark.parametrize('sym', ['U1', 'Z2'])
