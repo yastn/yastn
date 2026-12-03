@@ -140,6 +140,8 @@ def _compression_(psi, target, method,
 
     if overlap_tol is not None and not overlap_tol > 0:
         raise YastnError('Compression: overlap_tol has to be positive or None.')
+    if not max_sweeps >= 1:
+        raise YastnError('Compression: max_sweeps has to be a positive integer.')
 
     _check_method(str(method), opts_svd)  # validate the input before the first sweep
 
@@ -168,7 +170,7 @@ def _compression_(psi, target, method,
             converged.append(abs(doverlap) < overlap_tol)
 
         if Schmidt_tol is not None:
-            max_dS = max((Schmidt[k] - Schmidt_old[k]).norm() for k in Schmidt.keys())
+            max_dS = max(((Schmidt[k] - Schmidt_old[k]).norm() for k in Schmidt.keys()), default=0.)
             Schmidt_old = Schmidt.copy()
             converged.append(max_dS < Schmidt_tol)
 
@@ -233,7 +235,7 @@ def _compression_sweep_2site_(env, opts_svd=None, Schmidt=None):
     float
         The largest discarded weight among the bonds.
     """
-    max_disc_weight = -1.
+    max_disc_weight = 0.
     bra = env.bra
     for to, dn in (('last', 0), ('first', 1)):
         for n in bra.sweep(to=to, dl=1):

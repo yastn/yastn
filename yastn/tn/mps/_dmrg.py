@@ -109,7 +109,7 @@ def dmrg_(psi, H, project=None, method='1site',
 
             * ``sweeps`` number of performed dmrg sweeps.
             * ``method`` method used in the last sweep.
-            * ``energy`` energy after the last sweep.
+            * ``energy`` energy after the last sweep, i.e., the expectation value of ``H`` without the penalty terms of ``project``.
             * ``denergy`` absolute value of energy change in the last sweep.
             * ``max_dSchmidt`` norm of Schmidt values change on the worst cut in the last sweep.
             * ``max_discarded_weight`` the largest discarded weight among the bonds in the last '2site' sweep,
@@ -133,16 +133,16 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
     if not psi.is_canonical(to='first'):
         psi.canonize_(to='first', normalize=True)
 
-    env = Env(psi, [H, psi], precompute=precompute)
+    env_H = Env(psi, [H, psi], precompute=precompute)  # energy is measured without the penalty terms of project
+    env = env_H
     if project:
-        if not isinstance(env, Env_sum):
-            env = Env_sum([env])
+        env = Env_sum([env_H])
         for pr in project:
             penalty, st = (PROJECT_PENALTY, pr) if isinstance(pr, MpsMpoOBC) else pr
             env.envs.append(Env_project(psi, st, penalty))
     env.setup_(to='first')
 
-    E_old = env.measure().item().real
+    E_old = env_H.measure().item().real
 
     if opts_eigs is None:
         opts_eigs = {'hermitian': True, 'ncv': 3, 'which': 'SR'}
@@ -158,6 +158,8 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
 
     if energy_tol is not None and not energy_tol > 0:
         raise YastnError('DMRG: energy_tol has to be positive or None.')
+    if not max_sweeps >= 1:
+        raise YastnError('DMRG: max_sweeps has to be a positive integer.')
 
     _check_method(str(method), opts_svd)  # validate the input before the first sweep
 
@@ -171,15 +173,15 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
             max_dw = _dmrg_sweep_2site_(env, opts_eigs=opts_eigs,
                                         opts_svd=opts_svd, Schmidt=Schmidt, precompute=precompute)
 
-        E = env.measure().item().real
+        E = env_H.measure().item().real
         dE, E_old = abs(E_old - E), E
         converged = []
 
         if energy_tol is not None:
-            converged.append(abs(dE) < energy_tol)
+            converged.append(dE < energy_tol)
 
         if Schmidt_tol is not None:
-            max_dS = max((Schmidt[k] - Schmidt_old[k]).norm().item() for k in Schmidt.keys())
+            max_dS = max(((Schmidt[k] - Schmidt_old[k]).norm().item() for k in Schmidt.keys()), default=0.)
             Schmidt_old = Schmidt.copy()
             converged.append(max_dS < Schmidt_tol)
 
@@ -233,7 +235,7 @@ def _dmrg_sweep_2site_(env, opts_eigs=None, opts_svd=None, Schmidt=None, precomp
     """
     psi = env.bra
 
-    max_disc_weight = -1.
+    max_disc_weight = 0.
     for to, dn in (('last', 0), ('first', 1)):
         for n in psi.sweep(to=to, dl=1):
             bd = (n, n + 1)

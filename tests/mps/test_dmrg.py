@@ -62,6 +62,7 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
         #
         eng = out.energy
         occ = mps.measure_mpo(psi, O_occ, psi)
+        assert abs(eng - mps.measure_mpo(psi, H, psi)) < 1e-10  # energy does not include penalty terms of project
         #
         # Print the result:
         #
@@ -292,6 +293,7 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
 
 
 def test_dmrg_method_change(config_kwargs):
+    """ yastn.Method updated in between sweeps; dmrg_ for a single site. """
     N = 10  # Consider a system of 10 sites
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
     I, _, HXX = ising_transverse(ops, N, g=0, periodic=True)
@@ -306,6 +308,15 @@ def test_dmrg_method_change(config_kwargs):
         if out.sweeps == 2:
             method.update_('1site')
         assert out.method == ('2site' if out.sweeps <= 2 else '1site')
+    #
+    # a single site has no bonds for Schmidt values or truncation
+    I = mps.product_mpo(ops.I(), N=1)
+    H = mps.generate_mpo(I, [mps.Hterm(-1, [0], [ops.z()])])
+    psi = mps.random_mps(I, n=0, D_total=1)  # sector with Sz = 1/2
+    out = mps.dmrg_(psi, H, method='1site', Schmidt_tol=1e-8, max_sweeps=2)
+    assert abs(out.energy + 1) < 1e-10 and out.max_dSchmidt == 0
+    out = mps.dmrg_(psi, H, method='2site', Schmidt_tol=1e-8, max_sweeps=2, opts_svd=opts_svd)
+    assert out.max_dSchmidt == 0 and out.max_discarded_weight == 0
 
 
 def test_dmrg_raise(config_kwargs):
@@ -328,6 +339,8 @@ def test_dmrg_raise(config_kwargs):
         # DMRG: provide opts_svd for 2site method.
     with pytest.raises(yastn.YastnError, match="Env_project works only for MPS"):
         mps.dmrg_(psi, H, method='1site', project=[mps.random_mpo(I, D_total=2)])
+    with pytest.raises(yastn.YastnError, match="DMRG: max_sweeps has to be a positive integer"):
+        mps.dmrg_(psi, H, method='1site', max_sweeps=0)
     #
     # yastn.Method updated in between sweeps is validated before each sweep
     H = mps.generate_mpo(I, [mps.Hterm(-1, [n, n + 1], [ops.z(), ops.z()]) for n in range(6)])

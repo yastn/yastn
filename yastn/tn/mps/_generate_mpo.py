@@ -71,7 +71,7 @@ def ind_list(el, unique):
     return ind
 
 
-def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
+def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
     r"""
     Generate MPO provided a list of :class:`Hterm`\-s and identity operator ``I``.
 
@@ -100,9 +100,6 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
     N : int | None
         Number of MPO sites.
         If identity MPO is provided, it is overridden by ``I.N``.
-    f_map : Sequence[int] | None
-        A map between the site index and its position in the fermionic order.
-        The default is ``None``, in which case fermionic order coincides with the linear order of site indices.
 
     Returns
     -------
@@ -161,8 +158,7 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
         if any(op.s != unique_ops[Iind[site]].s for op, site in zip(term.operators, term.positions)):
             raise YastnError("Hterm: operator should be a Tensor with ndim=2 and signature matching identity I at the corresponding site.")
         #
-        f_positions = term.positions if f_map is None else [f_map[site] for site in term.positions]
-        signs.append(sign_canonical_order(*term.operators, sites=f_positions, f_ordered=f_ordered))
+        signs.append(sign_canonical_order(*term.operators, sites=term.positions, f_ordered=f_ordered))
         sites_ops = sorted(zip(term.positions, term.operators), key=itemgetter(0))
         sites, ops = [], []
         for site, group in groupby(sites_ops, key=itemgetter(0)):
@@ -183,20 +179,17 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
     mapH = np.zeros((M, N), dtype=np.int64)
     charges_ops = []
     for mH, sites, ind in zip(mapH, sitess, opss):
-        ops, acc_n_pattern, n_pattern = op_patterns[ind], acc_n_patterns[ind], n_patterns[ind]
+        ops, acc_n_pattern = op_patterns[ind], acc_n_patterns[ind]
         ii = 0
         site, tl = sites[ii], acc_n_pattern[ii]
         for n in range(N):
             if n == site:
                 op, tr = ops[ii], acc_n_pattern[ii + 1]
-                f_charge = tr if f_map is None else sym.add_charges(*[nn for st, nn in zip(sites, n_pattern) if f_map[n] < f_map[st]])
-                # fermionic charge to swap
-                mH[n] = ind_list((tl, op, tr, f_charge), charges_ops)
+                mH[n] = ind_list((tl, op, tr, tr), charges_ops)  # the last one is the fermionic charge to swap
                 ii += 1
                 site, tl = sites[ii], acc_n_pattern[ii]
             else:
-                f_charge = tl if f_map is None else sym.add_charges(*[nn for st, nn in zip(sites, n_pattern) if f_map[n] < f_map[st]])
-                mH[n] = ind_list((tl, Iind[n], tl, f_charge), charges_ops)
+                mH[n] = ind_list((tl, Iind[n], tl, tl), charges_ops)
 
     # turn 2-leg local operators into 4-legs local operators that will build MPO
     dressed_ops = []

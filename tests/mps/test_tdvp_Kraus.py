@@ -126,6 +126,8 @@ def test_tdvp_Kraus_raise(config_kwargs):
         next(mps.tdvp_Kraus_(psi, H, K, opts_svd={'D_total': 4}))
     with pytest.raises(yastn.YastnError, match="provide opts_svd for 2site"):
         next(mps.tdvp_Kraus_(psi, H, K, opts_svd_kraus={'D_total': 2}))
+    with pytest.raises(yastn.YastnError, match="TDVP: tdvp_Kraus_ requires psi to be a purification"):
+        next(mps.tdvp_Kraus_(mps.random_mps(I, D_total=4), H, K, **opts))
     with pytest.raises(yastn.YastnError, match="method 3site not recognized"):
         next(mps.tdvp_Kraus_(psi, H, K, method='3site', **opts))
     with pytest.raises(yastn.YastnError, match="dt should be positive"):

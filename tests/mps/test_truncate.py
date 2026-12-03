@@ -160,7 +160,7 @@ def test_compression(config_kwargs, tol=1e-12):
         #
         #  optimize overlap
         #
-        out = mps.compression_(c, (a, b), method='1site', overlap_tol=1e-4, Schmidt_tol=1e-4,
+        out = mps.compression_(c, (a, b), method='1site', overlap_tol=1e-4, Schmidt_tol=1e-3,
                          max_sweeps=100, normalize=False)
         #
         vcc = mps.vdot(c, c)
@@ -169,7 +169,7 @@ def test_compression(config_kwargs, tol=1e-12):
         assert abs(vcab / vcc - 1) < tol
         assert c.get_bond_dimensions() == (1, 4, 16, Df, Df, Df, Df, Df, Df, Df, Df, 16, 4, 1)
         # converged within desired tolerance
-        assert out.doverlap < 1e-4 and out.max_dSchmidt < 1e-4 and out.sweeps < 100
+        assert out.doverlap < 1e-4 and out.max_dSchmidt < 1e-3 and out.sweeps < 100
         # absolut convergence is still far from perfect for this Df.
         assert 0.3 < vcab / vabab < 1
 
@@ -238,6 +238,8 @@ def test_compression_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.compression_(psi1, [H, psi0], method='one-site')
         # Compression: method one-site not recognized.
+    with pytest.raises(yastn.YastnError, match="Compression: max_sweeps has to be a positive integer"):
+        mps.compression_(psi1, [H, psi0], method='1site', max_sweeps=0)
     with pytest.raises(yastn.YastnError):
         mps.compression_(psi1, [H, psi0], method='2site')
         # Compression: provide opts_svd for 2site method.

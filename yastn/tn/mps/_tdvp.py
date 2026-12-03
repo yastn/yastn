@@ -72,6 +72,8 @@ def tdvp_(psi, H,
         for which the 2-site update would add Schmidt values above ``opts_svd['tol']``, estimated from the part of
         :math:`H|\psi\rangle` in the two-site tangent space at the bond, see :meth:`yastn.tn.mps.projection_error`;
         a part below :math:`10^{-12}` relative to the action of the 2-site effective Hamiltonian is treated as round-off.
+        For MPO (purification), the 2-site update is used if the smallest Schmidt value at the bond in some charge sector
+        is above ``opts_svd['tol']``; without ``tol``, the bonds do not grow.
         The method is read before each time step. Auxiliary class :class:`yastn.Method` allows changing it
         in between the snapshots given by ``times``, i.e., when the iterator yields, e.g.::
 
@@ -662,6 +664,8 @@ def tdvp_Kraus_(psi, H, K,
             * ``method`` method used in the last time-step.
             * ``info`` is ``None``.
     """
+    if psi.nr_phys != 2:
+        raise YastnError("TDVP: tdvp_Kraus_ requires psi to be a purification, i.e., MPO with physical and ancilla legs.")
     if opts_svd_kraus is None:
         raise YastnError("TDVP: provide opts_svd_kraus.")
 
