@@ -197,7 +197,7 @@ def test_mps_spectrum_ghz(config_kwargs, sym, tol=1e-12):
 
 @pytest.mark.parametrize('sym', ['dense', 'Z3', 'U1'])
 def test_mpo_spectrum(config_kwargs, sym, tol=1e-12):
-    """ Test measuring Schmidt spectrum and entropy of mps. """
+    """ Test measuring Schmidt spectrum and entropy of mpo. """
     N = 8
     ops = yastn.operators.Spin1(sym=sym, **config_kwargs)
     #
@@ -423,7 +423,7 @@ def test_measure_syntax_raises(config_kwargs):
 
 @pytest.mark.parametrize("nr_phys", [1, 2])
 def test_rdm(config_kwargs, nr_phys, tol=1e-12):
-    """ Initialize small MPS and measure fermionic correlators. Additionally text measure_2site syntax. """
+    """ Reduced density matrices of 2 and 4 sites of a fermionic MPS or MPO reproduce expectation values of fermionic operators. """
 
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     N = 12

@@ -199,7 +199,7 @@ def test_generate_mpo_raise(config_kwargs):
 
 
 def test_generate_mpo_vs_fkron(config_kwargs):
-    """ test generate_mpo on simple fermionic examples """
+    """ generate_mpo of a product of fermionic operators agrees with yastn.fkron. """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     #
     cp, c, I = ops.cp(), ops.c(), ops.I()

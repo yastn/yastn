@@ -288,6 +288,15 @@ def test_compression_sum(config_kwargs, tol=1e-10):
         mps.compression_(phi, target, method=method, max_sweeps=10, opts_svd=opts_svd, normalize=False)
         assert (phi - ref).norm() < tol * ref.norm()
     #
+    # scaled MPS multiplied from the right, as in Krylov vectors; with normalize=True, out.overlap is the norm of the target
+    w = mps.random_mps(I, n=0, D_total=2)
+    target = [[H, psi], [psi * -0.7], [w * (0.3 - 0.2j)]]
+    ref = H @ psi - 0.7 * psi + (0.3 - 0.2j) * w
+    phi = mps.zipper(H, psi, opts_svd=opts_svd)
+    out = mps.compression_(phi, target, method='2site', max_sweeps=2, opts_svd=opts_svd)
+    assert abs(out.overlap - ref.norm()) < tol * ref.norm()
+    assert (phi - ref / ref.norm()).norm() < tol
+    #
     # the same for MPO; (H - 1)^2 = H H - 2 H + 1
     target = [[H, H], [-2 * H], [I]]
     ref = H @ H - 2 * H + I

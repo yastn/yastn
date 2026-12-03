@@ -32,6 +32,7 @@ def test_canonize(config_kwargs, tol=1e-12):
     check_canonize(H, tol)
 
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N=N)
     psi = mps.random_mps(I, D_total=16, dtype='complex128')
     check_canonize(psi, tol)
     H = mps.random_mpo(I, D_total=8)
@@ -72,7 +73,7 @@ def check_canonize(psi, tol=1e-12):
 
 
 def test_reverse(config_kwargs, tol=1e-12):
-    """ Initialize random mps and checks canonization. """
+    """ reverse_sites of MPS with a central block and of MPO; reversing twice gives back the same state. """
     N = 8
     ops = yastn.operators.Spin1(sym='Z3', **config_kwargs)
     I = mps.product_mpo(ops.I(), N=N)

@@ -42,8 +42,8 @@ def test_addition_example(config_kwargs, tol=1e-12):
     nresA, nresB, nresC = resA.norm(), resB.norm(), resC.norm()
     assert abs(mps.vdot(resA, resB) / (nresA * nresB) - 1) < tol
     assert abs(mps.vdot(resA, resC) / (nresA * nresC) - 1) < tol
-    assert (x.get_bond_dimensions() == (1, 8, 8, 8, 8, 8, 8, 8, 1)
-            for x in (resA, resB, resC))
+    assert all(x.get_bond_dimensions() == (1, 8, 8, 8, 8, 8, 8, 8, 1)
+               for x in (resA, resB, resC))
 
 
 def test_add(config_kwargs, tol=1e-8):
@@ -85,11 +85,11 @@ def test_multiply(config_kwargs):
 
     H1psi = H1 @ psi
     assert H1psi.get_bond_dimensions() == (1, 15, 15, 15, 1)
-    assert (H1psi[n].s == (-1, 1, 1) for n in H1psi.sweep())
+    assert all(H1psi[n].s == (-1, 1, 1) for n in H1psi.sweep())
     assert H1psi.nr_phys == 1
     H1H2 = H1 @ H2
     assert H1H2.get_bond_dimensions() == (1, 12, 12, 12, 1)
-    assert (H1H2[n].s == (-1, 1, 1, -1) for n in H1H2.sweep())
+    assert all(H1H2[n].s == (-1, 1, 1, -1) for n in H1H2.sweep())
     assert H1H2.nr_phys == 2
 
 

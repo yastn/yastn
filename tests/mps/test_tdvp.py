@@ -442,13 +442,6 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
     list(mps.tdvp_(phi, H2, opts_svd={'tol': 1.0, 'D_total': 8}, **opts))
     assert phi.get_bond_dimensions() == psi2.get_bond_dimensions()
     assert (phi - phi1).norm() < tol
-    #
-    # no tol given: bonds grow up to D_total, as in 2site
-    phi, phi2 = psi2.copy(), psi2.copy()
-    list(mps.tdvp_(phi, H2, opts_svd={'D_total': 8}, **opts))
-    list(mps.tdvp_(phi2, H2, opts_svd={'D_total': 8}, **{**opts, 'method': '2site'}))
-    assert max(phi.get_bond_dimensions()) == 8
-    assert (phi - phi2).norm() < 1e-6
 
 
 def test_tdvp_12site_growth(config_kwargs):

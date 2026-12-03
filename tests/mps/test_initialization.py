@@ -115,7 +115,7 @@ def test_product_mps(config_kwargs, tol=1e-12):
     psi = mps.random_dense_mps(N=5, D=4, d=3, **config_kwargs)
     assert len(psi) == 5
     assert psi.get_bond_dimensions() == (1, 4, 4, 4, 4, 1)
-    assert (leg.D == (3,) for leg in psi.get_physical_legs())
+    assert all(leg.D == (3,) for leg in psi.get_physical_legs())
     assert config_kwargs["default_device"] in psi[0].device
     assert config_kwargs["backend"] == psi.config.backend.BACKEND_ID
 
@@ -147,7 +147,7 @@ def test_product_mpo(config_kwargs, tol=1e-12):
     H = mps.random_dense_mpo(N=5, D=4, d=3, **config_kwargs)
     assert len(H) == 5
     assert H.get_bond_dimensions() == (1, 4, 4, 4, 4, 1)
-    assert (leg[0].D == (3,) and leg[1].D == (3,) for leg in H.get_physical_legs())
+    assert all(leg[0].D == (3,) and leg[1].D == (3,) for leg in H.get_physical_legs())
     assert config_kwargs["default_device"] in H[0].device
     assert config_kwargs["backend"] == H.config.backend.BACKEND_ID
 

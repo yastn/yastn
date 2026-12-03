@@ -31,22 +31,6 @@ tol = 1e-10  # pylint: disable=invalid-name
 opts_exact = {'tol': 1e-14}  # no truncation for N = 6
 
 
-def test_compression_scaled_target(config_kwargs):
-    """ Summed targets with scaled MPS, as used to build Krylov vectors, are compressed correctly. """
-    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
-    I, _, H = heisenberg_long_range(ops, N=6)
-    v, w = mps.random_mps(I, n=0, D_total=3), mps.random_mps(I, n=0, D_total=2)
-    Hd, leg = dense_H(H)
-    vd, wd = dense_state(v, leg), dense_state(w, leg)
-    target = [[H, v], [v * -0.7], [w * (0.3 - 0.2j)]]
-    ref = Hd @ vd - 0.7 * vd + (0.3 - 0.2j) * wd
-    phi = mps.zipper(H, v, opts_svd=opts_exact)
-    out = mps.compression_(phi, target, method='2site', max_sweeps=2, opts_svd=opts_exact)
-    assert abs(out.overlap - np.linalg.norm(ref)) < 1e-10
-    assert np.linalg.norm(dense_state(phi, leg) - ref / np.linalg.norm(ref)) < 1e-10
-
-
 def test_krylov_convergence(config_kwargs):
     """
     Long-range model from a product state: the error decreases with ncv_max and with the bond dimension in opts_svd.

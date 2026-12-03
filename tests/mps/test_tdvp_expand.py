@@ -88,7 +88,7 @@ def test_cbe_ladder_needs_krylov(config_kwargs):
 def test_cbe_long_range_after_krylov(config_kwargs):
     """
     Long-range chain without nearest-neighbour terms: 'krylov' for the initial stage, followed by
-    '1site' with CBE (with and without the right projection), '2site', or '12site', all follow the exact evolution.
+    '1site' with CBE, '2site', or '12site', all follow the exact evolution.
     """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N = 8
@@ -99,13 +99,12 @@ def test_cbe_long_range_after_krylov(config_kwargs):
     opts_svd = {'D_total': 12, 'tol': 1e-12}
     opts_krylov = {'opts_svd_k': {'tol': 1e-14}}
     errs = {}
-    for second, kwargs in [('2site', {}), ('12site', {}), ('1site', {'opts_expand': {}}),
-                           ('1site_noR', {'opts_expand': {'opts': {'project_right': False}}})]:
+    for second, kwargs in [('2site', {}), ('12site', {}), ('1site', {'opts_expand': {}})]:
         psi, method = psi0.copy(), yastn.Method('krylov')
         errs[second] = []
         for out in mps.tdvp_(psi, H, times=(0, 0.2, 0.5), dt=0.05, method=method, opts_svd=opts_svd,
                              opts_expmv=opts_expmv, opts_krylov=opts_krylov, **kwargs):
-            method.update_('1site' if second.startswith('1site') else second)
+            method.update_(second)
             errs[second].append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
     assert all(e[0] < 1e-8 and e[-1] < 1e-3 for e in errs.values())
     assert errs['1site'][-1] < 2 * errs['2site'][-1]

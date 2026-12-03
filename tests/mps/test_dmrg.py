@@ -262,7 +262,8 @@ def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
 
 def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     """
-    Initialize random MPS of U1 tensors and tests _dmrg vs known results.
+    Initialize random MPS of Z2 tensors and tests _dmrg vs known results for the Ising ring given as a periodic MPO;
+    eigenstates are also checked with compression_ of H|psi> and with tdvp_.
     """
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
     N = 8
@@ -316,7 +317,7 @@ def test_dmrg_method_change(config_kwargs):
                          opts_eigs=opts_eigs, energy_tol=1e-10, Schmidt_tol=1e-10):
         if out.sweeps == 2:
             method.update_('1site')
-        assert out.method == '2site' if out.sweeps <= 2 else '1site'
+        assert out.method == ('2site' if out.sweeps <= 2 else '1site')
 
 
 def test_dmrg_raise(config_kwargs):
