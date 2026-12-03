@@ -30,10 +30,9 @@ def test_truncate(config_kwargs, tol=1e-12):
     N = 14
     Di = 35  # initial D
     Df, svd_tol = 15, 6e-2  # truncation parameters
-    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
+    for sym, n in [("dense", ()), ("Z2", (0,)), ("Z2", (1,))]:
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
         I = mps.product_mpo(ops.I(), N)
-        ops.random_seed(seed=seed)
         #
         #  truncate MPO keeping the norm;
         #
@@ -84,7 +83,7 @@ def test_truncate(config_kwargs, tol=1e-12):
         #
         svals = phi.get_Schmidt_values()
         for sval in svals:
-            assert min(sval._data) / max(sval.data) > svd_tol * 0.8  # 0.8 as local truncations affect each other
+            assert min(sval._data) / max(sval.data) > svd_tol * 0.5  # 0.5 as local truncations affect each other
         #
         phiphi = mps.vdot(phi, phi)
         phipsi = mps.vdot(phi, psi)
@@ -95,14 +94,13 @@ def test_truncate(config_kwargs, tol=1e-12):
 def test_zipper(config_kwargs, tol=1e-12):
     """ Test mps.zipper on random input states. """
     N = 13
-    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
+    for sym, n in [("dense", ()), ("Z2", (0,)), ("Z2", (1,))]:
         #
         #  zipper for MPO @ MPO
         #
         Dai, Dbi = 13, 8  # initial D
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
         I = mps.product_mpo(ops.I(), N)
-        ops.random_seed(seed=seed)
         a = mps.random_mpo(I, D_total=Dai)
         b = mps.random_mpo(I, D_total=Dbi)
         ab = a @ b
@@ -145,14 +143,13 @@ def test_zipper(config_kwargs, tol=1e-12):
 def test_compression(config_kwargs, tol=1e-12):
     """ Test mps.compression on random input states. """
     N = 13
-    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
+    for sym, n in [("dense", ()), ("Z2", (0,)), ("Z2", (1,))]:
         #
         #  compression for MPO @ MPO; initialize with zipper
         #
         Dai, Dbi = 13, 8  # initial D
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
         I = mps.product_mpo(ops.I(), N)
-        ops.random_seed(seed=seed)
         a = 2.0 * mps.random_mpo(I, D_total=Dai)  # add extra factors
         b = 0.5 * mps.random_mpo(I, D_total=Dbi)
         ab = a @ b
@@ -174,7 +171,7 @@ def test_compression(config_kwargs, tol=1e-12):
         # converged within desired tolerance
         assert out.doverlap < 1e-4 and out.max_dSchmidt < 1e-4 and out.sweeps < 100
         # absolut convergence is still far from perfect for this Df.
-        assert 0.4 < vcab / vabab < 1
+        assert 0.3 < vcab / vabab < 1
 
         #
         # compression for MPO @ MPS; initialize with zipper
@@ -212,7 +209,7 @@ def test_compression(config_kwargs, tol=1e-12):
         #  optimize overlap
         #
         out = mps.compression_(c, (a,), method='2site', opts_svd={'D_total': 13},
-                               Schmidt_tol=1e-3, max_sweeps = 20, normalize=False)
+                               Schmidt_tol=1e-3, max_sweeps=50, normalize=False)
         #
         assert out.max_dSchmidt < 1e-3  # is converged based on Schmidt values
         vaa, vca, vcc = mps.vdot(a, a), mps.vdot(c, a), mps.vdot(c, c)

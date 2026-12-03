@@ -29,7 +29,6 @@ tol = 1e-12  # pylint: disable=invalid-name
 def test_mps_mpo_to_nonsymmetric(config_kwargs, key):
     """ Overlaps and expectation values are the same after converting MPS and MPO. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     I, _, H = heisenberg_nn(ops, N=6)  # noqa: E741
     psi = mps.random_mps(I, n=0, D_total=8)
     psi.canonize_(to='first')  # canonical form makes the legs of neighboring tensors consistent
@@ -52,7 +51,6 @@ def test_mps_mpo_to_nonsymmetric(config_kwargs, key):
 def test_mps_to_nonsymmetric_fused(config_kwargs):
     """ Hard-fused physical legs keep their fusion; fused virtual legs raise an error. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     _, _, H = heisenberg_nn(ops, N=4)
     # MPO legs are (left, ket, right, bra); fused ket and bra legs give MPS with a hard-fused physical leg
     phi = mps.Mps(N=H.N)

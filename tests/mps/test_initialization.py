@@ -265,9 +265,9 @@ def test_generate_random_mps(config_kwargs):
     with pytest.raises(yastn.YastnError,
                        match="random_mpo: random mpo is a zero state"):
         ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
-        ops.random_seed(seed=0)  # fix seed
+        ops.random_seed(seed=0)  # fixed seed: for a few seeds, the random MPO is not zero
         I = mps.product_mpo(ops.I(), 100)  # identity MPS
-        mps.random_mpo(I, D_total=1, sigma=4, method='rand')
+        mps.random_mpo(I, D_total=1, sigma=5, method='rand')
 
 
 

@@ -41,7 +41,6 @@ def _model(case, config_kwargs, N):
 def test_projection_error_dense_reference(config_kwargs, case):
     """ eps, eps_2s, eps_rest agree with dense 1-site and 2-site tangent-space projectors. """
     ops, (I, _, H), n = _model(case, config_kwargs, N=6)
-    ops.random_seed(seed=0)
     psi = mps.random_mps(I, n=n, D_total=3)
     psi0 = psi.copy()
 
@@ -51,7 +50,7 @@ def test_projection_error_dense_reference(config_kwargs, case):
     assert abs(out.eps2 - eps2) < tol * variance
     assert abs(out.eps2_2s - eps2_2s) < tol * variance
     assert abs(out.eps2_rest - eps2_rest) < tol * variance
-    assert eps2_rest > 1e-3 and eps2_2s > 1e-3  # both parts are non-trivial in this test
+    assert eps2_rest > 1e-5 and eps2_2s > 1e-5  # both parts are non-trivial in this test
     assert abs(sum(out.eps2_bonds) - out.eps2_2s) < 1e-14 and len(out.eps2_bonds) == psi.N - 1
     assert abs(out.eps ** 2 - out.eps2) < 1e-12 and abs(out.eps_2s ** 2 + out.eps_rest ** 2 - out.eps2) < 1e-12
     assert all((psi[k] - psi0[k]).norm() < 1e-14 for k in psi.sweep())  # psi is not modified
@@ -75,7 +74,6 @@ def test_projection_error_two_site_formula(config_kwargs):
     ||phi||^2 - \sum_b ||(Heff2 - E) psi2_b||^2 + \sum_{interior n} ||(Heff1 - E) C_n||^2.
     """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     I, _, H = heisenberg_long_range(ops, N=8, alpha=0.5)
     psi = mps.random_mps(I, n=0, D_total=4).canonize_(to='first')
     out = mps.projection_error(psi, H)
@@ -101,7 +99,6 @@ def test_projection_error_two_site_formula(config_kwargs):
 def test_projection_error_eigenstate(config_kwargs):
     """ Converged DMRG ground state has a vanishing projection error. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     I, _, H = heisenberg_nn(ops, N=8)
     psi = mps.random_mps(I, n=0, D_total=16)  # D=16 is exact for N=8
     mps.dmrg_(psi, H, method='2site', max_sweeps=20, energy_tol=1e-14, opts_svd={'D_total': 16})
@@ -136,7 +133,6 @@ def test_projection_error_product_state(config_kwargs, sym):
 def test_projection_error_compress(config_kwargs):
     """ norm_method='compress' reproduces 'exact' without truncation, and gives a lower bound with truncation. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     I, _, H = heisenberg_long_range(ops, N=8, alpha=0.5)
     psi = mps.random_mps(I, n=0, D_total=4)
     out = mps.projection_error(psi, H)

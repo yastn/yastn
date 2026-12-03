@@ -26,7 +26,6 @@ def test_sample_mps(config_kwargs):
     # Create a state to sample from.
     #
     ops = yastn.operators.Spin1(sym='dense', **config_kwargs)
-    ops.random_seed(seed=0)  # Fix seed for testing.
     #
     # Eigenvectors of local Sz spin-1 operator.
     vecs = {v: ops.vec_z(val=v) for v in [-1, 0, 1]}
@@ -51,8 +50,7 @@ def test_sample_mps(config_kwargs):
     probs = [a ** 2 for a in amplitudes]  # amplitudes to probabilities
     probs = [pr / sum(probs) for pr in probs]  # normalize
     for cnt, pr in zip(counts, probs):
-        assert abs(cnt / number - pr) < 2 * number ** -0.5
-        # number of occurances in samples is wihin the expected standard deviation.
+        assert abs(cnt / number - pr) < 5 * (pr * (1 - pr) / number) ** 0.5  # within 5 standard deviations
     assert np.allclose(unique, states)
     assert all(abs(pr - probs[ind]) < 1e-10 for pr, ind in zip(probabiliies, inds))
     #
@@ -68,7 +66,6 @@ def test_sample_mps_purification(config_kwargs):
     # pure state + matrix projectors
     #
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)  # fix seed for testing
     #
     vecs = {v: ops.vec_n(val=v) for v in [0, 1]}
     #
@@ -90,7 +87,7 @@ def test_sample_mps_purification(config_kwargs):
     probs = [a ** 2 for a in amplitudes]  # amplitudes to probabilities
     probs = [pr / sum(probs) for pr in probs]  # normalize
     for cnt, pr in zip(counts, probs):
-        assert abs(cnt / number - pr) < number ** -0.5  # number of occurances in samples is wihin the expected standard deviation.
+        assert abs(cnt / number - pr) < 5 * (pr * (1 - pr) / number) ** 0.5  # within 5 standard deviations
     assert np.allclose(unique, states)
     assert all(abs(pr - probs[ind]) < 1e-10 for pr, ind in zip(probabiliies, inds))
     #
@@ -114,7 +111,7 @@ def test_sample_mps_purification(config_kwargs):
     probs = [a ** 2 for a in amplitudes]  # amplitudes to probabilities
     probs = [pr / sum(probs) for pr in probs]  # normalize
     for cnt, pr in zip(counts, probs):
-        assert abs(cnt / number - pr) < number ** -0.5  # number of occurances in samples is wihin the expected standard deviation.
+        assert abs(cnt / number - pr) < 5 * (pr * (1 - pr) / number) ** 0.5  # within 5 standard deviations
     assert np.allclose(unique, states)
     #
     # perform sampling
@@ -127,7 +124,7 @@ def test_sample_mps_purification(config_kwargs):
     probs = [a ** 2 for a in amplitudes]  # amplitudes to probabilities
     probs = [pr / sum(probs) for pr in probs]  # normalize
     for cnt, pr in zip(counts, probs):
-        assert abs(cnt / number - pr) < number ** -0.5  # number of occurances in samples is wihin the expected standard deviation.
+        assert abs(cnt / number - pr) < 5 * (pr * (1 - pr) / number) ** 0.5  # within 5 standard deviations
     assert np.allclose(unique, states)
     #
     # psi is not affected by mps.sample; copy of psi is made vefor canonization .

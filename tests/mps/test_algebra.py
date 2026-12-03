@@ -119,10 +119,6 @@ def test_multiplication_example_gs(config_kwargs, tol=1e-12):
         terms.append(mps.Hterm(mu, [i], [ops.cp() @ ops.c()]))
     H = mps.generate_mpo(I, terms)
     #
-    # To standardize this test we fix a seed for random MPS we use.
-    #
-    ops.random_seed(seed=0)
-    #
     # In this example we use yastn.Tensor with U1 symmetry.
     #
     total_charge = 3

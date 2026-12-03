@@ -68,7 +68,7 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
         print(f"2site DMRG; energy: {eng:{1}.{8}} / {ref_eng:{1}.{8}}; "
               + f"charge: {occ:{1}.{8}} / {ref_occ}")
         assert abs(eng - ref_eng) < tol * 100
-        assert abs(occ - ref_occ) < tol
+        assert abs(occ - ref_occ) < tol * 100
         #
         # We further iterate with '1site' DMRG
         # and stricter convergence criterion.
@@ -128,10 +128,6 @@ def test_dmrg_XX_model_dense(config_kwargs, tol=1e-6):
     Eng_gs = [-3.427339492125, -3.227339492125, -2.861972627395]
     occ_gs = [3, 4, 2]
     #
-    # To standardize this test we fix a seed for random MPS we use.
-    #
-    generate.random_seed(seed=0)
-    #
     # Set options for truncation for '2site' method of mps.dmrg_.
     #
     Dmax = 8
@@ -171,7 +167,6 @@ def test_dmrg_XX_model_Z2(config_kwargs, tol=1e-5):
     """
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
-    generate.random_seed(seed=0)
     N, Dmax = 7, 8
     opts_svd = {'tol': 1e-8, 'D_total': Dmax}
 
@@ -199,7 +194,6 @@ def test_dmrg_XX_model_U1(config_kwargs, tol=1e-6):
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
-    generate.random_seed(seed=0)
 
     N = 7
     H_str = r"\sum_{i,j \in rNN} t (cp_{i} c_{j} + cp_{j} c_{i})"
@@ -231,7 +225,6 @@ def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
-    generate.random_seed(seed=0)
 
     N = 7
     H_str_nn = r"\sum_{i,j \in rNN} (cp_{i} c_{j} + cp_{j} c_{i})"

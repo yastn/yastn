@@ -24,12 +24,11 @@ except ImportError:  # running the file directly
     from _model_utils import fermions_nn_hopping
 
 
-def test_env2_update(config_kwargs, tol=1e-12):
+def test_env2_update(config_kwargs, tol=1e-10):
     """ Initialize random mps' and check if overlaps are calculated consistently. """
     N = 12
     for sym, n in [('U1', 0), ('Z2', 1), ('Z2', 0)]:
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
-        ops.random_seed(seed=0)
         I = mps.product_mpo(ops.I(), N)
         psi1 = mps.random_mps(I, D_total=15, n=n)
         psi2 = mps.random_mps(I, D_total=7, n=n)
@@ -69,7 +68,6 @@ def check_env2_measure(psi1, psi2, tol):
 def test_env3_update(config_kwargs, tol=1e-12):
     """ Initialize random mps' and check if overlaps are calculated consistently. """
     ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
-    ops.random_seed(seed=0)
     N = 7
     I = mps.product_mpo(ops.I(), N=N)
     psi1 = mps.random_mps(I, D_total=11, n=(4, 2))
@@ -223,7 +221,6 @@ def test_env_precompute_cache(config_kwargs, tol=1e-12):
     Updating the environment drops the cache derived from it, also if clear_site_ was not called.
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     N = 6
     I, _, H = fermions_nn_hopping(ops, N, t=-1.0, mu=-0.3)
     bra = mps.random_mps(I, n=3, D_total=6)

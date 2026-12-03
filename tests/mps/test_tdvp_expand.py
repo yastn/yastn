@@ -180,7 +180,6 @@ class RandomExpander:
 def test_expander_interface_and_raise(config_kwargs):
     """ A user-supplied expander runs through tdvp_; invalid input raises. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     N = 6
     _, _, H = heisenberg_nn(ops, N)
     psi = mps.random_mps(mps.product_mpo(ops.I(), N), n=0, D_total=2).canonize_(to='first')

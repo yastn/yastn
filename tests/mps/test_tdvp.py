@@ -39,7 +39,6 @@ def test_tdvp_sudden_quench(config_kwargs, sym, tol=1e-10):
     # Load operators
     #
     ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
-    ops.random_seed(seed=0)
     #
     # Hopping matrix, functions consuming it use only upper-triangular part.
     #
@@ -165,7 +164,6 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
     """
     N, n = 6, 3
     ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
-    ops.random_seed(seed=0)
 
     J0 = [[1,   0.5j, 0,    0.3,  0.1,  0   ],
           [0,  -1,    0.5j, 0,    0.3,  0.1 ],
@@ -248,7 +246,6 @@ def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
     # Load operators
     #
     ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
-    ops.random_seed(seed=0)
     #
     # Hopping matrix, it is hermitized inside functions consuming it.
     #
@@ -328,7 +325,6 @@ def test_tdvp_KZ_quench(config_kwargs, sym):
     # Load spin-1/2 operators
     #
     ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
-    ops.random_seed(seed=0)
     #
     # Hterm-s to generate H = -sum_i X_i X_{i+1} - g * Z_i
     #
@@ -549,7 +545,6 @@ def test_tdvp_12site_transport(config_kwargs, tol=1e-4):
 def test_tdvp_canonize(config_kwargs, tol=1e-10):
     """ tdvp_ canonizes psi to the first site; the result does not depend on the canonical form of the input. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
     N = 6
     I, _, H = heisenberg_long_range(ops, N, alpha=0, rmin=1)  # all pairs of sites with equal couplings
     psi0 = mps.random_mps(I, n=0, D_total=4)
@@ -567,7 +562,6 @@ def test_tdvp_canonize(config_kwargs, tol=1e-10):
 
 def test_tdvp_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
-    ops.random_seed(seed=0)
     I = mps.product_mpo(ops.I(), N=3)
     H = mps.random_mpo(I, D_total=3)
     psi = mps.random_mpo(I, D_total=2)
