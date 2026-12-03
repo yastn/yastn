@@ -37,18 +37,23 @@ Quench across a quantum critical point in a transverse Ising chain
         :pyobject: test_tdvp_KZ_quench
 
 
-Dephasing in a time-dependent field
------------------------------------
+Amplitude damping in a spin chain
+---------------------------------
 
-Evolution of a purification with :code:`yastn.tn.mps.tdvp_Kraus_()`, where dephasing is given by Kraus operators.
+Evolution of a purification with :code:`yastn.tn.mps.tdvp_Kraus_()`, where amplitude damping is given by Kraus operators,
+compared with the exact solution of the Lindblad equation.
 
 .. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
-        :pyobject: test_tdvp_Kraus_dephasing
+        :pyobject: test_tdvp_Kraus_lindblad
 
-The purification and Kraus operators are built with the auxiliary functions
+The example employs auxiliary functions to build Kraus operators and the purification,
+and to calculate the exact reference for a few sites.
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: amplitude_damping_channel
 
 .. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
         :pyobject: purification_from_mps
 
 .. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
-        :pyobject: dephasing_channel
+        :pyobject: lindblad_reference

@@ -16,20 +16,21 @@
 """ test tdvp_Kraus_ """
 import numpy as np
 import pytest
+from scipy.linalg import expm
 import yastn
 import yastn.tn.mps as mps
 
 
-def dephasing_channel(dt, gamma, ops):
+def amplitude_damping_channel(dt, gamma, ops):
     """
-    Kraus operators of dephasing, rho -> (1 - p) rho + p Z rho Z, during time dt,
-    with p = (1 - exp(-2 gamma dt)) / 2, so that coherences decay as exp(-2 gamma dt).
+    Kraus operators of amplitude damping with jump operator sqrt(gamma) S^-, during time dt,
+    K_0 = I - (1 - sqrt(1 - p)) S^+ S^- and K_1 = sqrt(p) S^-, with p = 1 - exp(-gamma dt).
     Returns rank-3 tensor with the last leg enumerating Kraus operators.
     """
-    p = (1 - np.exp(-2 * gamma * dt)) / 2
-    I3 = ops.I().add_leg(axis=2, s=1)
-    Z3 = ops.z().add_leg(axis=2, s=1)
-    return yastn.block({0: np.sqrt(1 - p) * I3, 1: np.sqrt(p) * Z3}, common_legs=(0, 1))
+    p = 1 - np.exp(-gamma * dt)
+    K0 = ops.I() - (1 - np.sqrt(1 - p)) * (ops.sp() @ ops.sm())
+    K1 = np.sqrt(p) * ops.sm()
+    return yastn.block({0: K0.add_leg(axis=2, s=1), 1: K1.add_leg(axis=2, s=1)}, common_legs=(0, 1))
 
 
 def purification_from_mps(psi):
@@ -40,87 +41,75 @@ def purification_from_mps(psi):
     return psi
 
 
-def test_tdvp_Kraus_dephasing(config_kwargs, tol=1e-10):
+def lindblad_reference(rho0, H, gamma, Ls, tf, M=200):
     """
-    Spins in a time-dependent field H(t) = -h(t) sum_i Z_i with dephasing at rate gamma,
-    starting from all spins along x. Each spin evolves independently, with
-    <X_i>(t) = exp(-2 gamma t) cos(2 Phi(t)), where Phi(t) = int_0^t h(s) ds.
-    Here, H and dephasing commute, and the midpoint rule used for H(t) is exact for linear h(t),
-    so the result of tdvp_Kraus_ is exact.
+    Solution of the Lindblad equation d rho / dt = -i [H(t), rho] + gamma(t) sum_L (L rho L^+ - {L^+ L, rho} / 2)
+    for dense matrices, as a product of exponents of the Lindbladian at midpoints of M time steps.
+    It acts on rho flattened row-major, where vec(A rho B) = kron(A, B.T) vec(rho).
     """
-    N = 4
-    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
-    I = mps.product_mpo(ops.I(), N)
-    HZ = mps.generate_mpo(I, [mps.Hterm(-1, [i], [ops.z()]) for i in range(N)])
-    h = lambda t: 1 + 2 * t
-    Phi = lambda t: t + t ** 2
-    H = lambda t: h(t) * HZ
-    #
-    gamma = 0.3
-    K = lambda n, t, dt: dephasing_channel(dt, gamma, ops)
-    #
-    psi = purification_from_mps(mps.product_mps(ops.vec_x(val=1), N))
-    opts = {'opts_expmv': {'hermitian': True, 'tol': 1e-13},
-            'opts_svd': {'D_total': 4}, 'opts_svd_kraus': {'D_total': 4}}  # no truncation needed
-    #
-    times = (0, 0.25, 0.5)
-    for step, t in zip(mps.tdvp_Kraus_(psi, H, K, times=times, dt=0.05, **opts), times[1:]):
-        assert abs(step.tf - t) < 1e-12 and step.steps == 5 and not step.time_independent and step.method == '2site'
-        EX = mps.measure_1site(psi, ops.x(), psi)
-        EZ = mps.measure_1site(psi, ops.z(), psi)
-        ref = np.exp(-2 * gamma * t) * np.cos(2 * Phi(t))
-        assert all(abs(EX[n] - ref) < tol for n in range(N))
-        assert all(abs(EZ[n]) < tol for n in range(N))
-        assert abs(mps.vdot(psi, psi) - 1) < tol  # Kraus operators preserve the trace
+    Id = np.eye(rho0.shape[0])
+    def lindbladian(t):
+        Ht = H(t)
+        L = -1j * (np.kron(Ht, Id) - np.kron(Id, Ht.T))
+        for A in Ls:
+            AdA = A.conj().T @ A
+            L += gamma(t) * (np.kron(A, A.conj()) - 0.5 * np.kron(AdA, Id) - 0.5 * np.kron(Id, AdA.T))
+        return L
+    rho = rho0.reshape(-1)
+    for k in range(M):
+        rho = expm(tf / M * lindbladian((k + 0.5) * tf / M)) @ rho
+    return rho.reshape(rho0.shape)
 
 
 @pytest.mark.parametrize("method", ['1site', '2site'])
-def test_tdvp_Kraus_second_order(config_kwargs, method):
+@pytest.mark.parametrize("time_dependent", [False, True])
+def test_tdvp_Kraus_lindblad(config_kwargs, method, time_dependent):
     """
-    A single unitary Kraus operator K = exp(-i dt hz Z) on each site, which does not commute with H.
-    The purification remains a pure state, evolving with H + hz sum_i Z_i.
-    The initial state has maximal bond dimensions, so that 1-site TDVP is not limited by the projection on the MPS manifold.
-    The error of a symmetric sweep is second order in dt.
+    Spin chain with amplitude damping, compared with the exact solution of the Lindblad equation
+    d rho / dt = -i [H, rho] + gamma sum_i (S^-_i rho S^+_i - {S^+_i S^-_i, rho} / 2).
+    For time_dependent, the field along x, f(t), and the damping rate, gamma(t), depend on time.
+    For method='1site', the first snapshot is reached with '2site' steps that grow the bond dimensions.
+    H and Kraus maps do not commute, and the error is second order in dt.
     """
-    N, tf, hz = 4, 0.8, 0.6
+    N, tf = 3, 1.0
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
     I = mps.product_mpo(ops.I(), N)
     terms = [mps.Hterm(1, [i, i + 1], [ops.x(), ops.x()]) for i in range(N - 1)]
-    terms += [mps.Hterm(0.5, [i], [ops.x()]) for i in range(N)]
-    H = mps.generate_mpo(I, terms)
-    Hz = mps.generate_mpo(I, [mps.Hterm(hz, [i], [ops.z()]) for i in range(N)])
-    #
-    def K(n, t, dt):  # exp(-i a Z) = cos(a) I - i sin(a) Z, as Z^2 = I
-        U = np.cos(dt * hz) * ops.I() - 1j * np.sin(dt * hz) * ops.z()
-        return U.add_leg(axis=2, s=1)
+    terms += [mps.Hterm(0.7, [i], [ops.z()]) for i in range(N)]
+    H0 = mps.generate_mpo(I, terms)
+    H1 = mps.generate_mpo(I, [mps.Hterm(0.5, [i], [ops.x()]) for i in range(N)])
+    if time_dependent:
+        f = lambda t: 1 + np.sin(2 * t)
+        gamma = lambda t: 0.4 * (1 + t)
+        H = lambda t: [H0, f(t) * H1]
+    else:
+        f = lambda t: 1
+        gamma = lambda t: 0.4
+        H = H0 + H1
+    K = lambda n, t, dt: amplitude_damping_channel(dt, gamma(t), ops)
     #
     # exact reference
-    psi0 = mps.random_mps(I, D_total=2 ** (N // 2))
-    psi0.canonize_(to='first')
-    Hd = (H + Hz).to_tensor().to_numpy()
-    Hd = Hd.transpose(list(range(0, 2 * N, 2)) + list(range(1, 2 * N, 2))).reshape((2 ** N, 2 ** N))
-    psi_ex = psi0.to_tensor().to_numpy().reshape(-1)
-    val, vec = np.linalg.eigh(Hd)
-    psi_ex = vec @ (np.exp(-1j * tf * val) * (vec.conj().T @ psi_ex))
-    Os = {'x': ops.x(), 'y': ops.y()}
-    ref = {}
-    for k, O in Os.items():
-        Od = O.to_numpy()
-        ref[k] = []
-        for n in range(N):
-            phi = np.moveaxis(np.tensordot(Od, np.moveaxis(psi_ex.reshape([2] * N), n, 0), axes=(1, 0)), 0, n)
-            ref[k].append(np.vdot(psi_ex, phi.reshape(-1)).real)
+    psi0 = purification_from_mps(mps.product_mps(ops.vec_x(val=1), N))
+    rho0 = (psi0 @ psi0.H).to_matrix().to_numpy()
+    H0d, H1d = H0.to_matrix().to_numpy(), H1.to_matrix().to_numpy()
+    Ls = [mps.generate_mpo(I, [mps.Hterm(1, [n], [ops.sm()])]).to_matrix().to_numpy() for n in range(N)]
+    rho_ex = lindblad_reference(rho0, lambda t: H0d + f(t) * H1d, gamma, Ls, tf)
     #
     opts = {'opts_expmv': {'hermitian': True, 'tol': 1e-13},
-            'opts_svd': {'tol': 1e-13}, 'opts_svd_kraus': {'tol': 1e-13}}
+            'opts_svd': {'D_total': 8, 'tol': 1e-12},
+            'opts_svd_kraus': {'D_total': 8, 'tol': 1e-12}}  # limits growing dimensions
     errs = []
     for dt in (0.1, 0.05):
-        psi = purification_from_mps(psi0.copy())
-        for step in mps.tdvp_Kraus_(psi, H, K, times=tf, dt=dt, method=method, **opts):
-            assert step.method == method
-        errs.append(max(abs(mps.measure_1site(psi, O, psi)[n] - ref[k][n]) for k, O in Os.items() for n in range(N)))
-    assert errs[0] < 0.01
-    assert errs[0] / errs[1] > 3.5  # second order gives 4; the first-order error gives 2
+        psi = psi0.copy()
+        current = yastn.Method('2site')
+        for step in mps.tdvp_Kraus_(psi, H, K, times=(0, 0.2, tf), dt=dt, method=current, **opts):
+            current.update_(method)
+        assert step.method == method and step.time_independent != time_dependent
+        rho = (psi @ psi.H).to_matrix().to_numpy()
+        assert abs(np.trace(rho) - 1) < 1e-10  # Kraus maps preserve the trace
+        errs.append(np.linalg.norm(rho - rho_ex))
+    assert errs[1] < 2e-3
+    assert errs[0] / errs[1] > 3.5  # second order gives 4
 
 
 def test_tdvp_Kraus_raise(config_kwargs):
@@ -130,7 +119,7 @@ def test_tdvp_Kraus_raise(config_kwargs):
     I = mps.product_mpo(ops.I(), N)
     H = mps.generate_mpo(I, [mps.Hterm(-1, [i], [ops.z()]) for i in range(N)])
     psi = purification_from_mps(mps.random_mps(I, D_total=4))
-    K = lambda n, t, dt: dephasing_channel(dt, 0.1, ops)
+    K = lambda n, t, dt: amplitude_damping_channel(dt, 0.1, ops)
     opts = {'opts_svd': {'D_total': 4}, 'opts_svd_kraus': {'D_total': 2}}
 
     with pytest.raises(yastn.YastnError, match="provide opts_svd_kraus"):
