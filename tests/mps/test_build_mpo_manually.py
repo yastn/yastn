@@ -47,13 +47,12 @@ def mpo_nn_hopping_manually(config_kwargs, sym='U1', N=9, t=1, mu=1):
     # We set fermionic=True for consistency as in tests
     # MPO is compared with operators.SpinlessFermions.
 
-
     config = yastn.make_config(sym=sym, fermionic=True, **config_kwargs)
 
     if sym == 'dense':  # no symmetry
         # Basic rank-2 blocks (matrices) of on-site tensors
         cp = np.array([[0, 0], [1, 0]])
-        c  = np.array([[0, 1], [0, 0]])
+        c = np.array([[0, 1], [0, 0]])
         nn = np.array([[0, 0], [0, 1]])
         ee = np.array([[1, 0], [0, 1]])
         oo = np.array([[0, 0], [0, 0]])
@@ -115,35 +114,35 @@ def mpo_nn_hopping_manually(config_kwargs, sym='U1', N=9, t=1, mu=1):
             H[n] = yastn.Tensor(config=config, s=(-1, 1, 1, -1), n=0)
             if n == H.first:
                 H[n].set_block(ts=(0, 0, 0, 0),
-                                 val=[0, 1], Ds=(1, 1, 2, 1))
+                               val=[0, 1], Ds=(1, 1, 2, 1))
                 H[n].set_block(ts=(0, 1, 0, 1),
-                                 val=[mu, 1], Ds=(1, 1, 2, 1))
+                               val=[mu, 1], Ds=(1, 1, 2, 1))
                 H[n].set_block(ts=(0, 0, 1, 1),
-                                 val=[t], Ds=(1, 1, 1, 1))
+                               val=[t], Ds=(1, 1, 1, 1))
                 H[n].set_block(ts=(0, 1, -1, 0),
-                                 val=[t], Ds=(1, 1, 1, 1))
+                               val=[t], Ds=(1, 1, 1, 1))
             elif n == H.last:
                 H[n].set_block(ts=(0, 0, 0, 0),
-                                 Ds=(2, 1, 1, 1), val=[1, 0])
+                               Ds=(2, 1, 1, 1), val=[1, 0])
                 H[n].set_block(ts=(0, 1, 0, 1),
-                                 Ds=(2, 1, 1, 1), val=[1, mu])
+                               Ds=(2, 1, 1, 1), val=[1, mu])
                 H[n].set_block(ts=(1, 1, 0, 0),
-                                 Ds=(1, 1, 1, 1), val=[1])
+                               Ds=(1, 1, 1, 1), val=[1])
                 H[n].set_block(ts=(-1, 0, 0, 1),
-                                 Ds=(1, 1, 1, 1), val=[1])
+                               Ds=(1, 1, 1, 1), val=[1])
             else:
                 H[n].set_block(ts=(0, 0, 0, 0),
-                                 Ds=(2, 1, 2, 1), val=[[1, 0], [0, 1]])
+                               Ds=(2, 1, 2, 1), val=[[1, 0], [0, 1]])
                 H[n].set_block(ts=(0, 1, 0, 1),
-                                 Ds=(2, 1, 2, 1), val=[[1, 0], [mu, 1]])
+                               Ds=(2, 1, 2, 1), val=[[1, 0], [mu, 1]])
                 H[n].set_block(ts=(0, 0, 1, 1),
-                                 Ds=(2, 1, 1, 1), val=[0, t])
+                               Ds=(2, 1, 1, 1), val=[0, t])
                 H[n].set_block(ts=(0, 1, -1, 0),
-                                 Ds=(2, 1, 1, 1), val=[0, t])
+                               Ds=(2, 1, 1, 1), val=[0, t])
                 H[n].set_block(ts=(1, 1, 0, 0),
-                                 Ds=(1, 1, 2, 1), val=[1, 0])
+                               Ds=(1, 1, 2, 1), val=[1, 0])
                 H[n].set_block(ts=(-1, 0, 0, 1),
-                                 Ds=(1, 1, 2, 1), val=[1, 0])
+                               Ds=(1, 1, 2, 1), val=[1, 0])
     return H
 
 

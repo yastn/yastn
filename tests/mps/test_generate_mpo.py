@@ -135,7 +135,7 @@ def test_generate_mpo_basic(config_kwargs):
 
     # make O hetmitian
     Hterms = [mps.Hterm(1., positions=[2, 3, 0, 3], operators=[c, cp, cp, c]),
-               mps.Hterm(1., positions=[0, 3, 2, 3], operators=[c, cp, cp, c])]
+              mps.Hterm(1., positions=[0, 3, 2, 3], operators=[c, cp, cp, c])]
     O = mps.generate_mpo(I1, Hterms)
     assert abs(mps.vdot(psi, O, psi) + 2) < 1e-12
     psir = mps.random_mps(I1, n=2, D_total=16, dtype='complex128')
@@ -148,8 +148,8 @@ def test_generate_mpo_basic(config_kwargs):
     v0110 = mps.product_mps([v0, v1, v1, v0])
     psi2 = v1100 - v1001 - 1j * v0110
     # psi = v0111 + v1101
-    Hterms = [mps.Hterm(1., positions=[2, 0, 1], operators=[c, cp, c]), # 0111 + 1101 -> 0011 - 1001 -> 1011 -> -1001
-              mps.Hterm(1j, positions=[0, 2, 3], operators=[cp, c, c]), # 0111 + 1101 -> 0110 + 1100 -> -0100 -> -1100
+    Hterms = [mps.Hterm(1., positions=[2, 0, 1], operators=[c, cp, c]),  # 0111 + 1101 -> 0011 - 1001 -> 1011 -> -1001
+              mps.Hterm(1j, positions=[0, 2, 3], operators=[cp, c, c]),  # 0111 + 1101 -> 0110 + 1100 -> -0100 -> -1100
               mps.Hterm(1, positions=[2, 3, 2], operators=[cp, c, c])]  # 0111 + 1101 -> -0101 -> 0100 -> -0110
 
     O23 = mps.generate_mpo(I1, Hterms)

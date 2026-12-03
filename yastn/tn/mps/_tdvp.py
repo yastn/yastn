@@ -232,7 +232,7 @@ def tdvp_(psi, H,
             raise YastnError(f"TDVP: provide opts_svd for {name} method.")
         if name == '1site' and expand:
             return lambda t, dt0, env: _tdvp_sweep_1site_expand_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize,
-                                                                subtract_E, precompute, expander, opts_expand, step_info)
+                                                                 subtract_E, precompute, expander, opts_expand, step_info)
         if name == '1site':
             return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
                                                           normalize, subtract_E, precompute)

@@ -34,7 +34,7 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
     #
     #  directly assigning tensors to sites
     config = yastn.make_config(sym='none', **config_kwargs)
-    T3 = yastn.ones(config , s=(-1, 1, 1), D=(2, 3, 4))
+    T3 = yastn.ones(config, s=(-1, 1, 1), D=(2, 3, 4))
     T4 = yastn.ones(config, s=(-1, 1, 1, -1), D=(2, 3, 4, 5))
     psi3[1] = T3
     psi4[1] = T4
@@ -83,7 +83,7 @@ def test_product_mps(config_kwargs, tol=1e-12):
         vp1 = ops.vec_z(val=+1)
         vm1 = ops.vec_z(val=-1)
 
-        psi = mps.product_mps(vectors=[vp1, vm1], N=7)  #  mps of [vp1, vm1, vp1, vm1, vp1, vm1, vp1]
+        psi = mps.product_mps(vectors=[vp1, vm1], N=7)  # mps of [vp1, vm1, vp1, vm1, vp1, vm1, vp1]
 
         assert pytest.approx(mps.vdot(psi, psi).item(), rel=tol) == 1.0
         assert psi.virtual_leg('first').t == (nl,)
@@ -142,7 +142,6 @@ def test_product_mpo(config_kwargs, tol=1e-12):
         with pytest.raises(yastn.YastnError,
                            match="product_mpo: operator should have ndim = 2"):
             mps.product_mpo(ops.vec_z(val=1), N=8)
-
 
     H = mps.random_dense_mpo(N=5, D=4, d=3, **config_kwargs)
     assert len(H) == 5
@@ -270,7 +269,6 @@ def test_generate_random_mps(config_kwargs):
         mps.random_mpo(I, D_total=1, sigma=5, method='rand')
 
 
-
 @pytest.mark.parametrize('sym', ['Z2', 'U1'])
 def test_product_mpo_fermionic(config_kwargs, sym):
     """ product_mpo of charged fermionic operators equals the single-term generate_mpo """
@@ -281,6 +279,7 @@ def test_product_mpo_fermionic(config_kwargs, sym):
         ref = mps.generate_mpo(mps.product_mpo(I, N=N), [mps.Hterm(1, list(range(N)), term)])
         H = mps.product_mpo(term)
         assert (H.to_tensor() - ref.to_tensor()).norm() < 1e-12 * ref.to_tensor().norm()
+
 
 def test_conj_keep_virtual_signature(config_kwargs):
     """ conj() and conjugate_transpose() with keep_virtual_signature=True, for fermionic MPS/MPO with a central block. """
@@ -461,7 +460,6 @@ def test_MpsMpoOBC_to_tensor(config_kwargs, N):
         mps.mps_from_tensor(tpsi, canonize='left')
 
 
-
 def test_MpoPBC_to_tensor(config_kwargs):
     """ Test turning MPS/MPO into a single tensor and back. """
     config = yastn.make_config(sym='dense', **config_kwargs)
@@ -483,7 +481,6 @@ def test_MpoPBC_to_tensor(config_kwargs):
 
     with pytest.raises(yastn.YastnError, match="MpoPBC: nr_phys should be 2"):
         mps.MpoPBC(N=3, nr_phys=1)
-
 
 
 if __name__ == '__main__':

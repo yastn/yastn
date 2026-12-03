@@ -66,7 +66,7 @@ def test_truncate(config_kwargs, tol=1e-12):
         #
         # truncate MPS forgetting the norm;
         #
-        psi = 0.5j * mps.random_mps(I, D_total=Di, n=n)  #extra factor
+        psi = 0.5j * mps.random_mps(I, D_total=Di, n=n)  # extra factor
         assert psi.get_bond_dimensions() == (1, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, 1)
         psipsi = mps.vdot(psi, psi)
         #
@@ -113,7 +113,7 @@ def test_zipper(config_kwargs, tol=1e-12):
         vcab = mps.vdot(c, ab)
         assert c.is_canonical(to='first', tol=tol)
         assert abs(vcab / vcc - 1) < tol
-        assert abs(vcab / vabab + discarded**2 - 1)  <  0.1  # discarded is only an estimate
+        assert abs(vcab / vabab + discarded**2 - 1) < 0.1  # discarded is only an estimate
         assert c.get_bond_dimensions() == (1, Df, Df, Df, Df, Df, Df, Df, Df, Df, Df, 16, 4, 1)
 
         #
@@ -132,7 +132,7 @@ def test_zipper(config_kwargs, tol=1e-12):
         assert abs(mps.vdot(c, c) - 1) < tol
         #
         vcab = mps.vdot(c, ab)
-        assert abs(vcab ** 2 / vabab + discarded**2 - 1)  <  0.1  # discarded is only an estimate
+        assert abs(vcab ** 2 / vabab + discarded**2 - 1) < 0.1  # discarded is only an estimate
         #
         #  default opts_svd truncates only at tol=1e-14, which is exact here
         #
@@ -161,7 +161,7 @@ def test_compression(config_kwargs, tol=1e-12):
         #  optimize overlap
         #
         out = mps.compression_(c, (a, b), method='1site', overlap_tol=1e-4, Schmidt_tol=1e-3,
-                         max_sweeps=100, normalize=False)
+                               max_sweeps=100, normalize=False)
         #
         vcc = mps.vdot(c, c)
         vcab = mps.vdot(c, ab)
@@ -190,7 +190,7 @@ def test_compression(config_kwargs, tol=1e-12):
         overlap_old, doverlap_old = 0, 1
         for out in mps.compression_(c, (a, b),
                                     method='2site', opts_svd={'D_total': 13},
-                                    max_sweeps = 2, iterator=True):  # normalize=True
+                                    max_sweeps=2, iterator=True):  # normalize=True
             assert doverlap_old > out.doverlap and overlap_old < out.overlap
             overlap_old, doverlap_old = out.overlap, out.doverlap
             assert out.max_discarded_weight > 0
@@ -215,7 +215,7 @@ def test_compression(config_kwargs, tol=1e-12):
         vaa, vca, vcc = mps.vdot(a, a), mps.vdot(c, a), mps.vdot(c, c)
         assert c.is_canonical(to='first', tol=tol)
         assert abs(vca / vcc - 1) < tol
-        assert 0.6 < vca / vaa  < 1
+        assert 0.6 < vca / vaa < 1
 
 
 def test_compression_raise(config_kwargs):

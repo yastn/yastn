@@ -49,6 +49,7 @@ def lindblad_reference(rho0, H, gamma, Ls, tf, M=200):
     It acts on rho flattened row-major, where vec(A rho B) = kron(A, B.T) vec(rho).
     """
     Id = np.eye(rho0.shape[0])
+
     def lindbladian(t):
         Ht = H(t)
         L = -1j * (np.kron(Ht, Id) - np.kron(Id, Ht.T))

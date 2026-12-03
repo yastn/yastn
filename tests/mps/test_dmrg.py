@@ -38,7 +38,7 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
     # and a few consecutive lowest-energy eigenstates.
     #
     project, states = [], []
-    for ref_eng, ref_occ  in zip(E_target, occ_target):
+    for ref_eng, ref_occ in zip(E_target, occ_target):
         #
         # We find a state and check that its energy and total occupation
         # matches the expected reference values.
@@ -199,9 +199,9 @@ def test_dmrg_XX_model_U1(config_kwargs, tol=1e-6):
     O_occ = generate.mpo_from_latex(r"\sum_{j\in rN} cp_{j} c_{j}", parameters)
 
     Eng_sectors = {
-        2: [-2.861972627395, -2.213125929752], #  -1.779580427103],
-        3: [-3.427339492125, -2.661972627395], #  -2.013125929752],
-        4: [-3.227339492125, -2.461972627395], #  -1.813125929752]
+        2: [-2.861972627395, -2.213125929752],  # -1.779580427103],
+        3: [-3.427339492125, -2.661972627395],  # -2.013125929752],
+        4: [-3.227339492125, -2.461972627395],  # -1.813125929752]
         }
 
     Dmax = 8
@@ -222,7 +222,7 @@ def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
 
     N = 7
     H_str_nn = r"\sum_{i,j \in rNN} (cp_{i} c_{j} + cp_{j} c_{i})"
-    H_str_n  = r"\sum_{j \in rN} cp_{j} c_{j}"
+    H_str_n = r"\sum_{j \in rN} cp_{j} c_{j}"
     parameters = {"rN": list(range(N)),
                   "rNN": [(i, i+1) for i in range(N - 1)]}
     H_nn = generate.mpo_from_latex(H_str_nn, parameters)
@@ -262,8 +262,8 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
         P[(n + dn) % N] = P0[n].copy()
 
     Eng_sectors = {
-        0: [-10.2516617910, -8.6909392148], #  -7.2490195708, -7.2490195708, -7.2490195708, -7.2490195708, -6.1454220537],
-        1: [-10.0546789842, -8.5239452547], #  -8.5239452547, -7.2262518595, -7.2262518595, -6.9932115253, -6.3591608542],
+        0: [-10.2516617910, -8.6909392148],  # -7.2490195708, -7.2490195708, -7.2490195708, -7.2490195708, -6.1454220537],
+        1: [-10.0546789842, -8.5239452547],  # -8.5239452547, -7.2262518595, -7.2262518595, -6.9932115253, -6.3591608542],
         }
 
     Dmax = 16

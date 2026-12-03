@@ -31,9 +31,9 @@ def test_sample_mps(config_kwargs):
     vecs = {v: ops.vec_z(val=v) for v in [-1, 0, 1]}
     #
     # Set three classical product states
-    states = np.array([[-1, 0,-1, 0, 1, 1,-1,-1],
-                       [-1, 0, 1, 1,-1,-1, 0, 0],
-                       [ 0, 1, 0, 0, 0, 1,-1,-1]])
+    states = np.array([[-1, 0, -1, 0, 1, 1, -1, -1],
+                       [-1, 0, 1, 1, -1, -1, 0, 0],
+                       [0, 1, 0, 0, 0, 1, -1, -1]])
     psis = [mps.product_mps([vecs[v] for v in st]) for st in states]
     amplitudes = [5, 4, 3]  # unnormalized amplitudes
     psi = mps.add(psis[0], psis[1], psis[2], amplitudes=amplitudes)
@@ -166,6 +166,7 @@ def test_sample_mps_raises(config_kwargs):
                        match="sample: projectors should consist of vectors"):
         vecs = [yastn.ncon([v0, v0, v0], [[-0], [-1], [-2]])]
         mps.sample(psi, projectors=vecs)
+
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

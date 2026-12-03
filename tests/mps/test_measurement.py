@@ -231,7 +231,7 @@ def test_mpo_spectrum(config_kwargs, sym, tol=1e-12):
     assert psi.get_bond_dimensions() == bds
     #
     # schmidt values are stored as diagonal yastn.Tensors
-    #s
+    #
     assert all(sv.isdiag and sv.get_shape() == (bd, bd) for sv, bd in zip(schmidt_spectra, bds))
     #
     # mps.get_Schmidt_values is used by mps.get_entropy
@@ -270,10 +270,10 @@ def test_measure_fermions_and_unbalanced(config_kwargs, sym, tol=1e-12):
     #
     # psi3 is not normalized;  measure_2site, measure_1site, measure_nsite do not normalise the state.
     #
-    psi3_cp_c_psi3 = np.array([[ 1.0, 0.0, -1.0, 0.0],
-                               [ 0.0, 2.0,  0.0, 0.0],
+    psi3_cp_c_psi3 = np.array([[1.0, 0.0, -1.0, 0.0],
+                               [0.0, 2.0,  0.0, 0.0],
                                [-1.0, 0.0,  1.0, 0.0],
-                               [ 0.0, 0.0,  0.0, 2.0]])
+                               [0.0, 0.0,  0.0, 2.0]])
     #
     en33 = mps.measure_1site(psi3, ops.n(), psi3)  # all sites
     ecpc33 = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='a')  # all pairs of sites
@@ -314,9 +314,9 @@ def test_measure_fermions_and_unbalanced(config_kwargs, sym, tol=1e-12):
     psi1 = v0100 + v0010 + v0001
     assert abs(mps.vdot(psi1, psi1) - 3.0) < tol
     #
-    psi1_c_c_psi3 = np.array([[ 0.0, -1.0,  0.0,  1.0],
-                              [ 1.0,  0.0, -1.0,  1.0],
-                              [ 0.0,  1.0,  0.0, -1.0],
+    psi1_c_c_psi3 = np.array([[0.0, -1.0,  0.0,  1.0],
+                              [1.0,  0.0, -1.0,  1.0],
+                              [0.0,  1.0,  0.0, -1.0],
                               [-1.0, -1.0,  1.0,  0.0]])
     #
     ecc13 = mps.measure_2site(psi1, ops.c(), ops.c(), psi3, bonds='a')
@@ -359,25 +359,25 @@ def test_measure_syntax_raises(config_kwargs):
     assert all(k in out for k in [(1, 0), (2, 1), (3, 2), (0, 3)]) and len(out) == 4
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='r-3r-2')  # step -3 and -2
-    assert all(k in out for k in [(3, 0), (3, 1), (2, 0)])  and len(out) == 3
+    assert all(k in out for k in [(3, 0), (3, 1), (2, 0)]) and len(out) == 3
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='<=')  # i <= j
-    assert all(k[0] <= k[1] for k in out ) and len(out) == N * (N + 1) // 2
+    assert all(k[0] <= k[1] for k in out) and len(out) == N * (N + 1) // 2
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='>=')  # i >= j
-    assert all(k[0] >= k[1] for k in out ) and len(out) == N * (N + 1) // 2
+    assert all(k[0] >= k[1] for k in out) and len(out) == N * (N + 1) // 2
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3)  # i < j  (default)
-    assert all(k[0] < k[1] for k in out ) and len(out) == N * (N - 1) // 2
+    assert all(k[0] < k[1] for k in out) and len(out) == N * (N - 1) // 2
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=(0, 2))
     assert abs(out + 1.0) < 1e-12  # out is a number
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=[(0, 2)])
-    assert abs(out[(0, 2)] + 1.0) < 1e-12 and len(out) == 1 # out is a dict
+    assert abs(out[(0, 2)] + 1.0) < 1e-12 and len(out) == 1  # out is a dict
     #
     out = mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=[(0, 2)])
-    assert len(out) == 0 # empty dict
+    assert len(out) == 0  # empty dict
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=(np.int64(0), np.int64(2)))
     assert abs(out + 1.0) < 1e-12  # numpy integers also give a single bond

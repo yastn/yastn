@@ -64,7 +64,7 @@ def test_tdvp_sudden_quench(config_kwargs, sym, tol=1e-10):
     # global ground state is for n=3, i.e., works for Z2 and U1
     #
     I = mps.product_mpo(ops.I(), N)
-    n_psi = n % 2 if sym=='Z2' else n  # for U1; charge of MPS
+    n_psi = n % 2 if sym == 'Z2' else n  # for U1; charge of MPS
     psi = mps.random_mps(I, D_total=Dmax, n=n_psi)
     #
     out = mps.dmrg_(psi, H0, method='2site', max_sweeps=2, opts_svd=opts_svd)
@@ -116,15 +116,15 @@ def test_tdvp_sudden_quench(config_kwargs, sym, tol=1e-10):
 
 
 def correlation_matrix_from_mps(psi, ops, tol):
-        """
-        Calculate correlation matrix for MPS psi.
-        """
-        assert abs(psi.norm() - 1) < tol  # check normalization
-        cpc = mps.measure_2site(psi, ops.cp(), ops.c(), psi, bonds='<=>') # all
-        C = np.zeros((psi.N, psi.N), dtype=np.complex128)
-        for (n1, n2), v in cpc.items():
-            C[n2, n1] = v
-        return C
+    """
+    Calculate correlation matrix for MPS psi.
+    """
+    assert abs(psi.norm() - 1) < tol  # check normalization
+    cpc = mps.measure_2site(psi, ops.cp(), ops.c(), psi, bonds='<=>')  # all
+    C = np.zeros((psi.N, psi.N), dtype=np.complex128)
+    for (n1, n2), v in cpc.items():
+        C[n2, n1] = v
+    return C
 
 
 def gs_correlation_matrix_exact(J, n):
@@ -176,7 +176,7 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
     Dmax = 8
     opts_svd = {'tol': 1e-15, 'D_total': Dmax}
     I = mps.product_mpo(ops.I(), N)
-    n_psi = n % 2 if sym=='Z2' else n # for U1; charge of MPS
+    n_psi = n % 2 if sym == 'Z2' else n  # for U1; charge of MPS
     psi = mps.random_mps(I, D_total=Dmax, n=n_psi)
     out = mps.dmrg_(psi, H0, method='2site', max_sweeps=2, opts_svd=opts_svd)
     out = mps.dmrg_(psi, H0, method='1site', max_sweeps=10,
@@ -201,7 +201,7 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
          [ 0,   0  ,   0,   0,   0,   1  ]])
     J1s = [np.zeros_like(J1) for _ in range(J1.shape[0])]
     for i in range(len(J1s)):
-        J1s[i][:, i]= J1[:, i]
+        J1s[i][:, i] = J1[:, i]
     H1 = [mpo_hopping_Hterm(config_kwargs, sym, col) for col in J1s]
     #
     # Run time evolution and calculate correlation matrix at two snapshots
@@ -261,7 +261,7 @@ def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
     Dmax = 8
     opts_svd = {'tol': 1e-15, 'D_total': Dmax}
     I = mps.product_mpo(ops.I(), N)
-    n_psi = n % 2 if sym=='Z2' else n # for U1; charge of MPS
+    n_psi = n % 2 if sym == 'Z2' else n  # for U1; charge of MPS
     psi = mps.random_mps(I, D_total=Dmax, n=n_psi)
     #
     out = mps.dmrg_(psi, H0, method='2site', max_sweeps=2, opts_svd=opts_svd)
@@ -345,7 +345,7 @@ def test_tdvp_KZ_quench(config_kwargs, sym):
     # at g = 1 and g = 0 (for tauQ=1, gi=2 and N=10)
     #
     XXex = {1: 0.470182292934, 0: 0.738769410121}
-    Zex  = {1: 0.776255260472, 0: 0.163491011822}
+    Zex = {1: 0.776255260472, 0: 0.163491011822}
     Egs = -2.127120881869  # the ground state energy at gi = 2
     #
     # Start with the ground state at gi = 2
