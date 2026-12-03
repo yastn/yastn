@@ -200,12 +200,6 @@ def tdvp_(psi, H,
               also ``E`` and ``variance`` of the normalized state at the beginning of the step,
               the latter estimated from the compression of :math:`(H-E)|\psi\rangle`.
     """
-    if dt <= 0:
-        raise YastnError('TDVP: dt should be positive.')
-    if not hasattr(times, '__iter__'):
-        times = (0, times)
-    if any(t1 - t0 <= 0 for t0, t1 in zip(times[:-1], times[1:])):
-        raise YastnError('TDVP: times should be an ascending tuple.')
     if order not in ('2nd', '4th'):
         raise YastnError("TDVP: order should be in ('2nd', '4th')")
     opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
@@ -243,54 +237,79 @@ def tdvp_(psi, H,
             return lambda t, dt0, info: _krylov_step_(psi, Ht(t), dt0, u, opts_krylov, opts_svd, normalize, info)
         raise YastnError(f'TDVP: tdvp method {name} not recognized')
 
-    get_routine(_method_name(method))  # validate the input before the first step
+    current = _method_name(method)
+    env, routine, warned = None, get_routine(current), set()  # get_routine validates the input; warnings are emitted once per call
+
+    def step(t, ds):
+        nonlocal env, current, routine
+        name = _method_name(method)
+        if name != current:
+            routine, current, env = get_routine(name), name, None
+        if name == 'krylov':
+            info = {'t': t}
+            env = routine(t + ds / 2, ds, info)  # midpoint H for time-dependent problem; returns None
+            # stacklevel=4 points warnings to the user code iterating tdvp_: step <- _time_steps <- tdvp_ <- user
+            if any(err >= opts_krylov['krylov_tol'] for err in info['err']):
+                if 'unconverged' not in warned:
+                    warnings.warn("TDVP: Krylov error estimate did not reach opts_krylov['krylov_tol'] with "
+                                  "opts_krylov['ncv_max'] vectors and at most 2 ** opts_krylov['max_halvings'] substeps; "
+                                  "it may be limited by truncation of Krylov vectors. See 'err' in TDVP_out.info.",
+                                  RuntimeWarning, stacklevel=4)
+                    warned.add('unconverged')
+            elif info['substeps'] > 1 and 'substeps' not in warned:
+                warnings.warn("TDVP: Krylov error did not converge within opts_krylov['ncv_max'] vectors; "
+                              "the time step was split into substeps.", RuntimeWarning, stacklevel=4)
+                warned.add('substeps')
+            return info
+        step_info.clear()
+        if order == '2nd':
+            env = routine(t + ds/2, ds, env)
+        else:  # order == '4th':
+            s2 = 0.41449077179437573714
+            env = routine(t + 0.5 * s2 * ds, ds * s2, env)
+            env = routine(t + 1.5 * s2 * ds, ds * s2, env)
+            env = routine(t + 0.5 * ds, ds * (1 - 4 * s2), env)
+            env = routine(t + (1 - 1.5 * s2) * ds, ds * s2, env)
+            env = routine(t + (1 - 0.5 * s2) * ds, ds * s2, env)
+        return {'t': t, 'expand': dict(step_info)} if step_info else None
+
+    snapshot = lambda t0, t, ds, steps, infos: TDVP_out(t0, t, time_independent, ds, steps, current, infos if infos else None)
+    yield from _time_steps(psi, times, dt, step, snapshot, progressbar, yield_initial)
+
+
+def _time_steps(psi, times, dt, step, snapshot, progressbar, yield_initial):
+    r"""
+    Time-stepping loop shared by :meth:`yastn.tn.mps.tdvp_` and :meth:`yastn.tn.mps.tdvp_Kraus_`.
+
+    Validates ``times`` and ``dt``, and canonizes ``psi`` to the first site if needed.
+    Between consecutive snapshots in ``times``, ``dt`` is adjusted down to an integer number of time steps ``steps``
+    of length ``ds``, and ``step(t, ds)`` performs the time step from ``t`` to ``t + ds``.
+    After reaching each snapshot, yields ``snapshot(t0, t, ds, steps, infos)``, where ``infos`` lists
+    the values other than ``None`` returned by ``step`` in this time interval.
+    With ``yield_initial``, first yields ``snapshot(times[0], times[0], dt, 0, [])``.
+    """
+    if dt <= 0:
+        raise YastnError('TDVP: dt should be positive.')
+    if not hasattr(times, '__iter__'):
+        times = (0, times)
+    if any(t1 - t0 <= 0 for t0, t1 in zip(times[:-1], times[1:])):
+        raise YastnError('TDVP: times should be an ascending tuple.')
 
     if not psi.is_canonical(to='first'):
         psi.canonize_(to='first', normalize=False)
 
-    env, current, routine, warned = None, None, None, set()  # warnings are emitted once per call
     if yield_initial:
-        yield TDVP_out(times[0], times[0], time_independent, dt, 0, _method_name(method))
-    # perform time-steps
+        yield snapshot(times[0], times[0], dt, 0, [])
     for t0, t1 in zip(times[:-1], times[1:]):
         steps = int((t1 - t0 - 1e-12) // dt) + 1
         t, ds = t0, (t1 - t0) / steps
         infos = []
-        rsteps = tqdm(range(steps), desc="TDVP...", disable=not progressbar)
-        for _ in rsteps:
-            name = _method_name(method)
-            if name != current:
-                routine, current, env = get_routine(name), name, None
-            if name == 'krylov':
-                info = {'t': t}
-                env = routine(t + ds / 2, ds, info)  # midpoint H for time-dependent problem; returns None
+        for _ in tqdm(range(steps), desc="TDVP...", disable=not progressbar):
+            info = step(t, ds)
+            if info is not None:
                 infos.append(info)
-                if any(err >= opts_krylov['krylov_tol'] for err in info['err']):
-                    if 'unconverged' not in warned:
-                        warnings.warn("TDVP: Krylov error estimate did not reach opts_krylov['krylov_tol'] with "
-                                      "opts_krylov['ncv_max'] vectors and at most 2 ** opts_krylov['max_halvings'] substeps; "
-                                      "it may be limited by truncation of Krylov vectors. See 'err' in TDVP_out.info.",
-                                      RuntimeWarning, stacklevel=2)
-                        warned.add('unconverged')
-                elif info['substeps'] > 1 and 'substeps' not in warned:
-                    warnings.warn("TDVP: Krylov error did not converge within opts_krylov['ncv_max'] vectors; "
-                                  "the time step was split into substeps.", RuntimeWarning, stacklevel=2)
-                    warned.add('substeps')
-            else:
-                step_info.clear()
-                if order == '2nd':
-                    env = routine(t + ds/2, ds, env)
-                else:  # order == '4th':
-                    s2 = 0.41449077179437573714
-                    env = routine(t + 0.5 * s2 * ds, ds * s2, env)
-                    env = routine(t + 1.5 * s2 * ds, ds * s2, env)
-                    env = routine(t + 0.5 * ds, ds * (1 - 4 * s2), env)
-                    env = routine(t + (1 - 1.5 * s2) * ds, ds * s2, env)
-                    env = routine(t + (1 - 0.5 * s2) * ds, ds * s2, env)
-                if step_info:
-                    infos.append({'t': t, 'expand': dict(step_info)})
             t = t + ds
-        yield TDVP_out(t0, t, time_independent, ds, steps, current, infos if infos else None)
+        yield snapshot(t0, t, ds, steps, infos)
 
 
 def _method_name(method):
@@ -558,31 +577,41 @@ def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, pr
     env.bra.post_2site_(AA, bd, opts_svd)
 
 
-def _update_A_Kraus(env, n, K, opts_svdK):
+def _update_A_Kraus(env, n, K, opts_svd_kraus):
     """ Updates env.bra[n] by applying Kraus operator K and truncating purification leg. """
     tmp = env.bra[n].tensordot(K, axes=(1, 1))
     tmp = tmp.swap_gate(axes=(0, 4))
-    U, S, _ = tmp.svd_with_truncation(axes=((0, 3, 1), (2, 4)), sU=env.bra[n].s[3], **opts_svdK)
+    U, S, _ = tmp.svd_with_truncation(axes=((0, 3, 1), (2, 4)), sU=env.bra[n].s[3], **opts_svd_kraus)
     env.bra.A[n] = U @ (S / S.norm())
 
 
 def tdvp_Kraus_(psi, H, K,
-                times=(0, 0.1), dt=0.1,
-                opts_expmv=None, opts_svd=None, opts_svdK=None,
+                times=(0, 0.1), dt=0.1, method='2site',
+                opts_expmv=None, opts_svd=None, opts_svd_kraus=None,
                 progressbar=False, yield_initial=False):
     r"""
-    Combine 2-site TDVP with local application of Kraus operators
-    to simulate Lindbladian dynamics in purification picture.
+    Combine 1-site or 2-site TDVP with local Kraus maps to simulate open-system (e.g., Lindbladian) dynamics of a purification.
 
+    The density matrix :math:`\rho = {\rm Tr}_{\rm anc} |\psi\rangle \langle \psi|` is represented by a purification
+    :math:`|\psi\rangle`, given as an MPO with ancilla (bra) legs.
+    Each time step consists of a sweep toward the last site and back, each for half of the time step.
+    In a sweep, the TDVP updates of the unitary part are interleaved with Kraus maps applied at the orthogonality center.
     The unitary part is real-time evolution, :math:`\frac{d}{dt} |\psi(t)\rangle = -iH|\psi(t)\rangle`,
     i.e., ``u=1j`` in :meth:`yastn.tn.mps.tdvp_`, which cannot be changed.
+    The two sweeps mirror each other, so that the time step is symmetric and the method is of second order in ``dt``.
+
     Kraus operators are applied on the ket (physical) legs, and their index is absorbed into the ancilla leg of the purification,
-    which is then truncated with ``opts_svdK``.
+    which is then truncated with ``opts_svd_kraus``.
+    This local truncation cannot remove the entanglement between ancillas of different sites,
+    so ancilla and virtual dimensions grow quickly; in practice, they should be limited with ``D_total``
+    in ``opts_svd_kraus`` and ``opts_svd``.
+    With ``method='1site'``, virtual dimensions do not change, which also limits the ancilla dimension at each site.
 
     Parameters
     ----------
     psi : yastn.tn.mps.MpsMpoOBC
-        Initial state given as an MPO purification, i.e., with physical (ket) and ancilla (bra) legs.
+        Initial purification, i.e., MPO with physical (ket) and ancilla (bra) legs.
+        A pure state can be given as an MPS with an ancilla leg of dimension one added to each tensor.
         It is updated during execution.
         It is first canonized to the first site, if not provided in such a form.
         Resulting state is also canonized to the first site.
@@ -600,6 +629,11 @@ def tdvp_Kraus_(psi, H, K,
     dt : float
         Time step.
         It is adjusted down to have an integer number of time-steps to reach the next snapshot.
+    method : str | yastn.Method
+        TDVP updates in a sweep, ``'2site'`` (the default) or ``'1site'``.
+        ``'1site'`` does not change virtual dimensions, which should be large enough already in the initial state.
+        The method can be changed in between the snapshots using the mutable :class:`yastn.Method`,
+        e.g., switching from ``'2site'`` to ``'1site'`` once the virtual dimensions have grown.
     opts_expmv : dict | None
         Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
         Unspecified options use default :meth:`yastn.expmv` settings.
@@ -607,8 +641,8 @@ def tdvp_Kraus_(psi, H, K,
         the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict
         Options passed to :meth:`yastn.linalg.svd_with_truncation`
-        used to truncate virtual MPS spaces. Required.
-    opts_svdK : dict
+        used to truncate virtual MPS spaces. Required for ``method='2site'``.
+    opts_svd_kraus : dict
         Options passed to :meth:`yastn.linalg.svd_with_truncation` used to truncate auxiliary purification spaces. Required.
     progressbar : bool
         Whether to show the progress bar toward the next snapshot. The default is ``False``.
@@ -625,48 +659,73 @@ def tdvp_Kraus_(psi, H, K,
             * ``time_independent`` whether the Hamiltonian is time-independent.
             * ``dt`` time-step used.
             * ``steps`` number of time-steps in the last time-interval.
-
-        Fields ``method`` and ``info`` are not used (``''`` and ``None``).
+            * ``method`` method used in the last time-step.
+            * ``info`` is ``None``.
     """
-    if opts_svd is None or opts_svdK is None:
-        raise YastnError("TDVP: provide opts_svd and opts_svdK")
+    if opts_svd_kraus is None:
+        raise YastnError("TDVP: provide opts_svd_kraus.")
 
-    if dt <= 0:
-        raise YastnError('TDVP: dt should be positive.')
-    if not hasattr(times, '__iter__'):
-        times = (0, times)
-    if any(t1 - t0 <= 0 for t0, t1 in zip(times[:-1], times[1:])):
-        raise YastnError('TDVP: times should be an ascending tuple.')
+    def get_routine(name):  # name is a str
+        if name == '1site':
+            return lambda Ht, Kt, ds, env: _tdvp_sweep_1site_Kraus_(psi, Ht, Kt, ds, env, opts_expmv, opts_svd_kraus)
+        if name == '2site':
+            if opts_svd is None:
+                raise YastnError("TDVP: provide opts_svd for 2site method.")
+            return lambda Ht, Kt, ds, env: _tdvp_sweep_2site_Kraus_(psi, Ht, Kt, ds, env, opts_expmv, opts_svd, opts_svd_kraus)
+        raise YastnError(f"TDVP: method {name} not recognized in tdvp_Kraus_; use '1site' or '2site'.")
 
     time_independent = not callable(H)
+    current = _method_name(method)
+    env, routine = None, get_routine(current)  # get_routine validates the input
 
-    if not psi.is_canonical(to='first'):
-        psi.canonize_(to='first', normalize=False)
+    def step(t, ds):
+        nonlocal env, current, routine
+        name = _method_name(method)
+        if name != current:
+            routine, current, env = get_routine(name), name, None
+        tm = t + ds / 2  # midpoint H and K for time-dependent problem
+        Ht = H if time_independent else H(tm)
+        Kt = lambda n, dt: K(n, tm, dt)
+        env = routine(Ht, Kt, ds, env if time_independent else None)
 
-    env = None
-    if yield_initial:
-        yield TDVP_out(times[0], times[0], time_independent, dt, 0)
-    # perform time-steps
-    for t0, t1 in zip(times[:-1], times[1:]):
-        steps = int((t1 - t0 - 1e-12) // dt) + 1
-        t, ds = t0, (t1 - t0) / steps
-        rsteps = tqdm(range(steps), desc="TDVP...", disable=not progressbar)
-        for _ in rsteps:
-            t = t + ds / 2
-            Ht = H if time_independent else H(t)
-            Kt = lambda n, dt: K(n, t, dt)
-            env = _tdvp_sweep_2site_Kraus_(psi, Ht, Kt, ds, env if time_independent else None, opts_expmv, opts_svd, opts_svdK)
-            t = t + ds / 2
-        yield TDVP_out(t0, t, time_independent, ds, steps)
+    snapshot = lambda t0, t, ds, steps, infos: TDVP_out(t0, t, time_independent, ds, steps, current)
+    yield from _time_steps(psi, times, dt, step, snapshot, progressbar, yield_initial)
 
 
-def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_svd=None, opts_svdK=None):
+def _tdvp_sweep_1site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_svd_kraus=None):
+    r""" Perform sweep of 1-site TDVP with Kraus operators, see :meth:`yastn.tn.mps.tdvp_Kraus_` for description. """
+    u = 1j
+    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute=False)
+
+    for n in psi.sweep(to='last'):
+        _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)
+        _update_A(env, n, -u * 0.5 * dt, opts)
+        psi.orthogonalize_site_(n, to='last')
+        env.clear_site_(n)
+        env.update_env_(n, to='last')
+        _update_C(env, u * 0.5 * dt, opts)
+        psi.absorb_central_(to='last')
+
+    for n in psi.sweep(to='first'):
+        _update_A(env, n, -u * 0.5 * dt, opts)
+        _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)  # after the forward step: mirror of the sweep to the last site
+        psi.orthogonalize_site_(n, to='first')
+        env.clear_site_(n)
+        env.update_env_(n, to='first')
+        _update_C(env, u * 0.5 * dt, opts)
+        psi.absorb_central_(to='first')
+
+    env.update_env_(psi.first, to='first')
+    return env
+
+
+def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_svd=None, opts_svd_kraus=None):
     r""" Perform sweep of 2-site TDVP with Kraus operators, see :meth:`yastn.tn.mps.tdvp_Kraus_` for description. """
     u = 1j
     env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute=False)
 
     n = psi.first
-    _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svdK)
+    _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)
     for n in psi.sweep(to='last', dl=1):
         _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd)
         psi.absorb_central_(to='last')
@@ -674,18 +733,18 @@ def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_
         env.update_env_(n, to='last')
         if n + 1 != psi.last:
             _update_A(env, n + 1, u * 0.5 * dt, opts)
-        _update_A_Kraus(env, n + 1, K(n + 1, 0.5 * dt), opts_svdK)
+        _update_A_Kraus(env, n + 1, K(n + 1, 0.5 * dt), opts_svd_kraus)
 
     n = psi.last
-    _update_A_Kraus(env, psi.last, K(n, 0.5 * dt), opts_svdK)
+    _update_A_Kraus(env, psi.last, K(n, 0.5 * dt), opts_svd_kraus)
     for n in psi.sweep(to='first', dl=1):
         _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd)
         psi.absorb_central_(to='first')
         env.clear_site_(n, n + 1)
         env.update_env_(n + 1, to='first')
+        _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)  # before the backward step: mirror of the sweep to the last site
         if n != psi.first:
             _update_A(env, n, u * 0.5 * dt, opts)
-        _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svdK)
 
     env.clear_site_(psi.first)
     env.update_env_(psi.first, to='first')

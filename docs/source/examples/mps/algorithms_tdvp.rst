@@ -35,3 +35,20 @@ Quench across a quantum critical point in a transverse Ising chain
 
 .. literalinclude:: /../../tests/mps/test_tdvp.py
         :pyobject: test_tdvp_KZ_quench
+
+
+Dephasing in a time-dependent field
+-----------------------------------
+
+Evolution of a purification with :code:`yastn.tn.mps.tdvp_Kraus_()`, where dephasing is given by Kraus operators.
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: test_tdvp_Kraus_dephasing
+
+The purification and Kraus operators are built with the auxiliary functions
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: purification_from_mps
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: dephasing_channel

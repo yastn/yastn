@@ -1,3 +1,6 @@
+02-12-2026
+- new `yastn.tn.mps.tdvp_Kraus_` combining 1-site or 2-site TDVP with local Kraus maps to simulate open-system dynamics of a purification.
+
 30-11-2026
 - `yastn.linalg.svd_with_truncation` (also `yastn.Tensor.svd_with_truncation`) has a new argument `return_discarded`;
   if `True`, it also returns the discarded weight, i.e., the norm of truncated singular values divided by the norm of all.

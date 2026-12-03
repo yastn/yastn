@@ -27,6 +27,16 @@ switching from :code:`'krylov'` to :code:`'2site'` once the bond dimension has g
 
 .. autofunction:: yastn.tn.mps.tdvp_
 
+TDVP with Kraus operators
+-------------------------
+
+:code:`yastn.tn.mps.tdvp_Kraus_()` simulates open-system dynamics of a purification, given as MPO with ancilla legs.
+It interleaves 1-site or 2-site TDVP updates of real-time evolution with local Kraus maps,
+whose index is absorbed into the ancilla legs and truncated with :code:`opts_svd_kraus`.
+See the example at :ref:`examples/mps/algorithms_tdvp:dephasing in a time-dependent field`.
+
+.. autofunction:: yastn.tn.mps.tdvp_Kraus_
+
 Projection error
 ----------------
 
