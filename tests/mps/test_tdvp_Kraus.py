@@ -34,11 +34,12 @@ def amplitude_damping_channel(dt, gamma, ops):
 
 
 def purification_from_mps(psi):
-    """ Add an auxiliary leg of dimension 1 to each tensor of MPS. """
-    psi._nr_phys = 2
+    """ MPO purification of MPS, adding an ancilla leg of dimension 1 to each tensor. """
+    phi = mps.Mpo(psi.N)
     for n in psi.sweep():
-        psi[n] = psi[n].add_leg(axis=3, s=-1)
-    return psi
+        phi[n] = psi[n].add_leg(axis=3, s=-1)
+    phi.factor = psi.factor
+    return phi
 
 
 def lindblad_reference(rho0, H, gamma, Ls, tf, M=200):

@@ -33,9 +33,8 @@ class Generator:
         ----------
         N : int
             Number of sites of MPO.
-        operators : object | dict[str, yastn.Tensor]
+        operators : object
             A set of local operators, e.g., an instance of :class:`yastn.operators.Spin12`.
-            Or a dictionary with string-labeled local operators, including at least ``{'I': <identity operator>,...}``.
         map : dict[int, int] | None
             Custom labels of N sites indexed from 0 to N-1 , e.g., ``{3: 0, 21: 1, ...}``.
             If ``None``, the sites are labeled as :code:`{site: site for site in range(N)}`.

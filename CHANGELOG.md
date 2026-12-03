@@ -10,8 +10,6 @@
 26-11-2026
 - new `yastn.is_full_rank` (also `yastn.Tensor.is_full_rank`) checking if a tensor, as a matrix between two groups of legs,
   spans the space of the legs on one side, including charge sectors allowed by the legs but without blocks in the tensor.
-- `yastn.tn.mps.tdvp_` with `method='krylov'`: the default `opts_krylov['krylov_tol']` is 0.1 times the truncation
-  tolerance `opts_svd['tol']` (or `opts_krylov['opts_svd_k']['tol']`, if larger), but not below the previous default 1e-10.
 
 25-11-2026
 - `yastn.tn.mps.tdvp_` with `method='12site'` for MPS decides between 1-site and 2-site updates from the part of `H|psi>`
@@ -34,9 +32,8 @@
 
 18-11-2026
 - remove `yastn.tn.mps.MpsMpoOBC.save_to_hdf5`, as HDF5 is no longer supported; use `to_dict` / `from_dict`.
-  `h5py` is no longer a dependency.
-- `yastn.tn.mps.MpsMpoOBC.virtual_leg` raises `YastnError` for `ind` other than `'first'` or `'last'`
-  (previously returned `None`).
+- `yastn.tn.mps.MpsMpoOBC.virtual_leg` has its argument renamed from `ind` to `to`, and raises `YastnError` for `to`
+  other than `'first'` or `'last'` (previously returned `None`).
 - `yastn.tn.mps.MpsMpoOBC.from_dict` raises `YastnError` for an unsupported `dict_ver` (previously returned `None`).
 - `yastn.truncation_mask` with the default `tol` / `tol_block` (no tolerance) keeps an all-zero spectrum up to
   `D_total` / `D_block`; previously `-inf * 0` gave `nan` (with a numpy `RuntimeWarning`) and all values were truncated.
@@ -52,14 +49,9 @@
 - new `yastn.sym.SYMMETRIES` registry mapping names to predefined symmetries; `make_config(sym=<str>)`
   resolves names there, and its error message lists the registered names.
 
-
 15-11-2026
-- new `to_nonsymmetric(native=False, key=None)` for `mps.MpsMpoOBC`/`MpoPBC`, `fpeps.Peps`, `fpeps.EnvCTM`
-  and `fpeps.EnvBoundaryMPS`, converting all tensors with `Tensor.to_nonsymmetric`. Hard-fused physical legs
-  (and ket-bra legs of environment tensors) keep their fusion; connected CTM environment legs are filled in
-  to a common set of charge sectors. Raises `YastnError` for fermionic configs (swap gates act trivially on
-  non-symmetric tensors) and for MPS/MPO with fused virtual legs.
-
+- new `to_nonsymmetric(native=False, key=None)` for `yastn.tn.mps.MpsMpoOBC` / `MpoPBC`, `yastn.tn.fpeps.Peps`,
+  `EnvCTM` and `EnvBoundaryMPS`, converting all tensors with `Tensor.to_nonsymmetric`; not supported for fermionic configs.
 
 10-10-2026
 - license changed from Apache-2.0 to GPL-3.0-or-later; LICENSE, package metadata and
@@ -216,7 +208,8 @@
   `svd_lowrank` calls `svd` with policy = `lowrank`
 
 06-01-2022
-- change function names `export_to_dict` to `save_to_dict` and `import_from_dict` to `load_from_dict`
+- change function names `export_to_dict` to `save_to_dict`, `export_to_hdf5` to `save_to_hdf5`
+  `import_from_dict` to `load_from_dict`; `import_from_hdf5` to `load_from_hdf5`
 - save/load functions are changed to use 1d data container.
   It is now also more robust, using only native python/numpy data structures, i.e. no NamedTuples used by yastn.
   WARNING: Backward compatibility is broken!

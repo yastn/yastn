@@ -353,7 +353,7 @@ def measure_nsite(bra, *operators, ket, sites=None) -> Number:
     return sign * env.measure(bd=(bra.N - 1, bra.N))
 
 
-def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray[int] | tuple[np.ndarray[int], Sequence[float]]:
+def sample(psi, projectors, number=1, return_probabilities=False) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     r"""
     Sample random configurations from an MPS psi.
 

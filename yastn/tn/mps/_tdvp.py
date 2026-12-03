@@ -69,7 +69,7 @@ def tdvp_(psi, H,
     method : str | yastn.Method
         Algorithm to use among ``'1site'``, ``'2site'``, ``'12site'``, and ``'krylov'``.
         ``'12site'`` uses the 2-site update only for bonds that are expected to grow: bonds below ``opts_svd['D_total']``
-        for which the 2-site update would add Schmidt values above ``opts_svd['tol']``, estimated from the part of
+        for which the 2-site update would add Schmidt values above ``0.1 * opts_svd['tol']`` (``1e-15`` without ``tol``), estimated from the part of
         :math:`H|\psi\rangle` in the two-site tangent space at the bond, see :meth:`yastn.tn.mps.projection_error`;
         a part below :math:`10^{-12}` relative to the action of the 2-site effective Hamiltonian is treated as round-off.
         For MPO (purification), the 2-site update is used if the smallest Schmidt value at the bond in some charge sector
@@ -128,6 +128,24 @@ def tdvp_(psi, H,
         Whether to show the progress bar toward the next snapshot. The default is ``False``.
     yield_initial : bool
         Whether to yield the initial state before performing evolution. The default is ``False``.
+    opts_krylov : dict | None
+        Options for ``method='krylov'``. Unspecified options take the default values:
+
+            * ``ncv_max`` maximal size of the Krylov space in a time step; the default is 8.
+            * ``krylov_tol`` target error of a time step.
+              With :math:`\delta_m` the change of the solution after adding the :math:`m`-th Krylov vector,
+              the error is estimated as :math:`\delta_m^2 / \delta_{m-1}`, assuming its geometric decrease with :math:`m`.
+              The default is 0.1 times the larger of ``tol`` in ``opts_svd`` and in ``opts_svd_k``, but not below 1e-10,
+              and 1e-10 if neither gives ``tol``. A smaller target does not pay off: truncation of the evolved state
+              makes an error of the order of ``tol`` in each step, and the estimate, limited by the compression of the Krylov vectors,
+              stops decreasing at roughly :math:`10^{-3}` to :math:`10^{-1}` times ``tol``.
+            * ``thresh_G`` relative cutoff on eigenvalues of the Gram matrix of Krylov vectors; the default is 1e-12.
+            * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
+            * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
+            * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
+              and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
+            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors,
+              i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
     opts_expand : dict | None
         Bond expansion in ``'1site'`` steps for MPS; it is ignored in steps of other methods, which is useful when switching
         methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'`` and ``'12site'``,
@@ -157,24 +175,6 @@ def tdvp_(psi, H,
         which is reported in ``info``. The expansion is supported for MPS (not MPO).
         Like ``'2site'``, it cannot capture the projection error outside the 2-site tangent space,
         see :meth:`yastn.tn.mps.projection_error`; ``'krylov'`` can be used in the initial stage of the evolution in such cases.
-    opts_krylov : dict | None
-        Options for ``method='krylov'``. Unspecified options take the default values:
-
-            * ``ncv_max`` maximal size of the Krylov space in a time step; the default is 8.
-            * ``krylov_tol`` target error of a time step.
-              With :math:`\delta_m` the change of the solution after adding the :math:`m`-th Krylov vector,
-              the error is estimated as :math:`\delta_m^2 / \delta_{m-1}`, assuming its geometric decrease with :math:`m`.
-              The default is 0.1 times the larger of ``tol`` in ``opts_svd`` and in ``opts_svd_k``, but not below 1e-10,
-              and 1e-10 if neither gives ``tol``. A smaller target does not pay off: truncation of the evolved state
-              makes an error of the order of ``tol`` in each step, and the estimate, limited by the compression of the Krylov vectors,
-              stops decreasing at roughly :math:`10^{-3}` to :math:`10^{-1}` times ``tol``.
-            * ``thresh_G`` relative cutoff on eigenvalues of the Gram matrix of Krylov vectors; the default is 1e-12.
-            * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
-            * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
-            * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
-              and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
-            * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors,
-              i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
 
     Returns
     -------
@@ -528,7 +528,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
 
 
 def _init_tdvp(psi, H, env, opts_expmv, precompute):
-    """ Tests and initializations for all tdvp methods. """
+    """ Initialize the environment and expmv options for all tdvp methods. """
     opts = {} if opts_expmv is None else opts_expmv.copy()
     if env is None:
         env = Env(psi, [H, psi], precompute=precompute).setup_(to='first')
@@ -624,7 +624,8 @@ def tdvp_Kraus_(psi, H, K,
     K : Callable[[int, float, float], yastn.Tensor]
         ``K(n, t, dt)`` returns a rank-3 tensor combining Kraus operators :math:`K_k` acting on site ``n``
         at time ``t`` for a time step ``dt``, with legs (new physical leg, physical leg of ``psi``, Kraus index :math:`k`).
-        In each time step, it is called twice for each site with ``dt`` equal to half of the time step.
+        In each time step, it is called twice for each site, with ``t`` at the midpoint of the time step
+        and ``dt`` equal to half of the time step.
     times : float | tuple[float, ...]
         Initial and final times; can also provide intermediate times for snapshots returned
         by the iterator. If only the final time is provided, initial time is set to 0.

@@ -64,4 +64,4 @@ Reduced density matrix
 Sampling
 --------
 
-.. automethod:: yastn.tn.mps.sample
+.. autofunction:: yastn.tn.mps.sample

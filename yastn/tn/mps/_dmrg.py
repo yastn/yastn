@@ -113,7 +113,7 @@ def dmrg_(psi, H, project=None, method='1site',
             * ``denergy`` absolute value of energy change in the last sweep.
             * ``max_dSchmidt`` norm of Schmidt values change on the worst cut in the last sweep.
             * ``max_discarded_weight`` the largest discarded weight among the bonds in the last '2site' sweep,
-              see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`; ``None`` for '1site'.
+              see ``return_discarded`` in :meth:`yastn.linalg.svd_with_truncation`; ``None`` for '1site'.
     """
     # Legacy: kwargs["iterator_step"] is kept for backward compatibility; the public API is iterator.
     # Do not document it.

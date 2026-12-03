@@ -91,7 +91,7 @@ class CBEExpander:
     A. Gleis, J.-W. Li, and J. von Delft, *Controlled bond expansion for density matrix renormalization group
     ground state search at single-site costs*, Phys. Rev. Lett. 130, 246402 (2023).
 
-    TODO: the "shrewd selection" of the paper, which avoids building the two-site block, is a cost optimization.
+    The "shrewd selection" of the paper, which avoids building the two-site block, is not implemented.
 
     Options in ``opts_expand['opts']``:
 

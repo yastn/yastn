@@ -71,8 +71,8 @@ For symmetric MPS/MPO the virtual space is a direct sum of simple spaces, dubbed
 .. math::
     V_{j,j+1} = \bigoplus_{t} V^t_{j,j+1},\quad \textrm{where}\quad V^t_{j,j+1} = \mathbb{R}^{D^t_{j,j+1}}\ \textrm{or}\ \mathbb{C}^{D^t_{j,j+1}}.
 
-The effective control parameter is the maximal total dimension :math:`D_{\text{total}} = \sum_t D_t`, 
-where the sums goes over blocks labeled by symmetry charges :math:`t` and :math:`D_t` is corresponding bond dimension. 
+The effective control parameter is the maximal total dimension :math:`D_{\text{total}} = \sum_t D_t`,
+where the sum goes over blocks labeled by symmetry charges :math:`t` and :math:`D_t` is corresponding bond dimension.
 
 A number of functions allow extracting this information directly from MPS/MPO:
 

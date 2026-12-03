@@ -281,7 +281,7 @@ class EnvParent(metaclass=abc.ABCMeta):
         Parameters
         ----------
         AA : yastn.Tensor
-            Merged tensor for 2 sites, see :meth:`yastn.tn.mps.MpsMpoOBC.pre_2site`.
+            Merged tensor for 2 sites, see ``MpsMpoOBC.pre_2site``.
             Physical legs should be fused turning it effectively into 1-site update.
         bd : tuple[int, int]
             Index of bond on which it acts, e.g. (1, 2) [or (2, 1) as it gets ordered].

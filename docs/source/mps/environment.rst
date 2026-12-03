@@ -7,7 +7,7 @@ Those are supported by environment classes, initialized by :meth:`Env()<yastn.tn
 
 .. autofunction:: yastn.tn.mps.Env
 
-.. autofunction:: yastn.tn.mps.MpsMpoOBC.on_bra
+.. automethod:: yastn.tn.mps.MpsMpoOBC.on_bra
 
 Environment classes
 -------------------

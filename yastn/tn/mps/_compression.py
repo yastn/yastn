@@ -105,7 +105,7 @@ def compression_(psi, target, method='1site',
             * :code:`doverlap` absolute value of relative overlap change in the last sweep.
             * :code:`max_dSchmidt` norm of Schmidt values change on the worst cut in the last sweep.
             * :code:`max_discarded_weight` the largest discarded weight among the bonds in the last '2site' sweep,
-              see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`; ``None`` for '1site'.
+              see ``return_discarded`` in :meth:`yastn.linalg.svd_with_truncation`; ``None`` for '1site'.
     """
     # Legacy: kwargs["iterator_step"] is kept for backward compatibility; the public API is iterator.
     # Do not document it.
@@ -156,7 +156,7 @@ def _compression_(psi, target, method,
 
         psi.factor = 1
         overlap = env.measure()
-        doverlap = (overlap - overlap_old) / overlap if overlap else 0.
+        doverlap = abs((overlap - overlap_old) / overlap) if overlap else 0.
         overlap_old = overlap
         converged = []
 
@@ -167,14 +167,14 @@ def _compression_(psi, target, method,
                 psi.A[0] = psi.A[0] * (overlap / am)
 
         if overlap_tol is not None:
-            converged.append(abs(doverlap) < overlap_tol)
+            converged.append(doverlap < overlap_tol)
 
         if Schmidt_tol is not None:
             max_dS = max(((Schmidt[k] - Schmidt_old[k]).norm() for k in Schmidt.keys()), default=0.)
             Schmidt_old = Schmidt.copy()
             converged.append(max_dS < Schmidt_tol)
 
-        logger.info('Sweep = %03d  overlap = %s  doverlap = %0.4e  dSchmidt = %s', sweep, overlap, abs(doverlap), max_dS)
+        logger.info('Sweep = %03d  overlap = %s  doverlap = %0.4e  dSchmidt = %s', sweep, overlap, doverlap, max_dS)
 
         if len(converged) > 0 and all(converged):
             break
@@ -228,7 +228,7 @@ def _compression_sweep_2site_(env, opts_svd=None, Schmidt=None):
     A single sweep of 2-site variational compression, from the first site to the last and back.
 
     Analogous to :meth:`_compression_sweep_1site_`, but the bond dimensions are updated
-    and truncated using ``opts_svd``, see :meth:`yastn.tn.mps.MpsMpoOBC.post_2site_`.
+    and truncated using ``opts_svd``, see :meth:`yastn.linalg.svd_with_truncation`.
 
     Returns
     -------

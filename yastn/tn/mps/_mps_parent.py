@@ -65,7 +65,7 @@ class _MpsMpoParent:
 
     @property
     def nr_phys(self) -> int:
-        r""" Number of physical legs of each tensor: 1 for MPS and 2 for MPO. """
+        r""" Number of physical legs of each tensor, i.e., 1 for MPS and 2 for MPO. """
         return self._nr_phys
 
     @property
@@ -206,6 +206,11 @@ class _MpsMpoParent:
             using :meth:`yastn.Tensor.switch_signature`, which is more expensive than conjugation alone.
             Charges on virtual legs are flipped, consistently with the conjugated total charge.
             The default is ``False``.
+
+        Returns
+        -------
+        yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC
+            New MPS/MPO; tensors are not copied if not changed.
         """
         phi = self.shallow_copy()
         for ind, ten in phi.A.items():
@@ -231,6 +236,11 @@ class _MpsMpoParent:
             Passed to :meth:`yastn.Tensor.to_nonsymmetric`.
         key : Callable | str | None
             Passed to :meth:`yastn.Tensor.to_nonsymmetric`.
+
+        Returns
+        -------
+        yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC
+            New MPS/MPO with non-symmetric tensors.
 
         Raises
         ------
@@ -276,6 +286,11 @@ class _MpsMpoParent:
             If ``True``, switch the signatures of virtual legs back to the original ones,
             using :meth:`yastn.Tensor.switch_signature`, which is more expensive than conjugation alone.
             The default is ``False``.
+
+        Returns
+        -------
+        yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC
+            New MPS/MPO.
         """
         if self.nr_phys == 1:
             return self.conj(keep_virtual_signature=keep_virtual_signature)
@@ -419,7 +434,7 @@ class _MpsMpoParent:
     def to_dict(self, level=2) -> dict:
         r"""
         Serialize MPS/MPO to a dictionary.
-        Complementary functions are :meth:`yastn.tn.mps.MpsMpoOBC.from_dict` and :meth:`yastn.tn.mps.MpoPBC.from_dict`,
+        Complementary functions are :meth:`yastn.tn.mps.MpsMpoOBC.from_dict` (also for ``MpoPBC``),
         or a general :meth:`yastn.from_dict`.
         See :meth:`yastn.Tensor.to_dict` for further description.
         """
