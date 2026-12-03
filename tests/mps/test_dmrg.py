@@ -58,16 +58,11 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
         #
         # Output of _dmrg is a nametuple with information about the run,
         # including the final energy.
-        # Occupation number has to be calcuted using measure_mpo.
+        # Occupation number has to be calculated using measure_mpo.
         #
         eng = out.energy
         occ = mps.measure_mpo(psi, O_occ, psi)
         assert abs(eng - mps.measure_mpo(psi, H, psi)) < 1e-10  # energy does not include penalty terms of project
-        #
-        # Print the result:
-        #
-        print(f"2site DMRG; energy: {eng:{1}.{8}} / {ref_eng:{1}.{8}}; "
-              + f"charge: {occ:{1}.{8}} / {ref_occ}")
         assert abs(eng - ref_eng) < tol * 100
         assert abs(occ - ref_occ) < tol * 100
         #
@@ -79,9 +74,7 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
 
         eng = mps.measure_mpo(psi, H, psi)
         occ = mps.measure_mpo(psi, O_occ, psi)
-        print(f"1site DMRG; energy: {eng:{1}.{8}} / {ref_eng:{1}.{8}}; "
-              + f"occupation: {occ:{1}.{8}} / {ref_occ}")
-        # test that energy outputed by dmrg is correct
+        # test that energy output by dmrg is correct
         assert abs(eng - ref_eng) < tol
         assert abs(occ - ref_occ) < tol
         assert abs(eng - out.energy) < tol  # test dmrg_ output information
@@ -260,12 +253,13 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     I, _, H0 = ising_transverse(ops, N, periodic=True)  # OBC MPO of the ring
     P0 = mps.product_mpo(ops.z(), N)
 
-    H1 = mps.Mpo(N, periodic=True)
-    P1 = mps.Mpo(N, periodic=True)
+    # the same MPOs as MpoPBC, with sites shifted by N // 2
+    H = mps.Mpo(N, periodic=True)
+    P = mps.Mpo(N, periodic=True)
     dn = N // 2
     for n in range(N):
-        H1[(n + dn) % N] = H0[n].copy()
-        P1[(n + dn) % N] = P0[n].copy()
+        H[(n + dn) % N] = H0[n].copy()
+        P[(n + dn) % N] = P0[n].copy()
 
     Eng_sectors = {
         0: [-10.2516617910, -8.6909392148], #  -7.2490195708, -7.2490195708, -7.2490195708, -7.2490195708, -6.1454220537],
@@ -275,21 +269,20 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     Dmax = 16
     opts_svd = {'tol': 1e-10, 'D_total': Dmax}
 
-    for H, P in [(H1, P1)]:
-        for parity, E_target in Eng_sectors.items():
-            psi = mps.random_mps(I, D_total=Dmax, n=(parity,)).canonize_(to='first')
-            parity_target = [(-1) ** parity] * len(E_target)
-            psis = run_dmrg(psi, H, P, E_target, parity_target, opts_svd, tol / 100, precompute=True)
-            for EE, psi in zip(E_target, psis):
-                psi1 = mps.zipper(H, psi, opts_svd=opts_svd, normalize=False)
-                mps.compression_(psi1, [H, psi], method='2site', max_sweeps=4, opts_svd=opts_svd, normalize=False)
-                mps.compression_(psi1, [H, psi], method='1site', max_sweeps=10, normalize=False)
-                assert (EE * psi - psi1).norm() < tol
-                #
-                # evolve in real time  # test Heff0 in PBC
-                tf = 0.1
-                next(mps.tdvp_(psi1, H, method='1site', times=(0, tf), dt=0.05, normalize=False, precompute=True))
-                assert (EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm() < tol
+    for parity, E_target in Eng_sectors.items():
+        psi = mps.random_mps(I, D_total=Dmax, n=(parity,)).canonize_(to='first')
+        parity_target = [(-1) ** parity] * len(E_target)
+        psis = run_dmrg(psi, H, P, E_target, parity_target, opts_svd, tol / 100, precompute=True)
+        for EE, psi in zip(E_target, psis):
+            psi1 = mps.zipper(H, psi, opts_svd=opts_svd, normalize=False)
+            mps.compression_(psi1, [H, psi], method='2site', max_sweeps=4, opts_svd=opts_svd, normalize=False)
+            mps.compression_(psi1, [H, psi], method='1site', max_sweeps=10, normalize=False)
+            assert (EE * psi - psi1).norm() < tol
+            #
+            # evolve in real time  # test Heff0 in PBC
+            tf = 0.1
+            next(mps.tdvp_(psi1, H, method='1site', times=(0, tf), dt=0.05, normalize=False, precompute=True))
+            assert (EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm() < tol
 
 
 def test_dmrg_method_change(config_kwargs):
@@ -337,15 +330,15 @@ def test_dmrg_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.dmrg_(psi, H, method='2site')
         # DMRG: provide opts_svd for 2site method.
-    with pytest.raises(yastn.YastnError, match="Env_project works only for MPS"):
+    with pytest.raises(yastn.YastnError, match="Env: Env_project works only for MPS"):
         mps.dmrg_(psi, H, method='1site', project=[mps.random_mpo(I, D_total=2)])
     with pytest.raises(yastn.YastnError, match="DMRG: max_sweeps has to be a positive integer"):
         mps.dmrg_(psi, H, method='1site', max_sweeps=0)
     #
     # yastn.Method updated in between sweeps is validated before each sweep
     H = mps.generate_mpo(I, [mps.Hterm(-1, [n, n + 1], [ops.z(), ops.z()]) for n in range(6)])
-    for new, msg in [('2site', "provide opts_svd for 2site method"),
-                     ('one-site', "dmrg method one-site not recognized")]:
+    for new, msg in [('2site', "DMRG: provide opts_svd for 2site method"),
+                     ('one-site', "DMRG: dmrg method one-site not recognized")]:
         phi = mps.random_mps(I, D_total=4)
         method = yastn.Method('1site')
         gen = mps.dmrg_(phi, H, method=method, max_sweeps=3, iterator=True)

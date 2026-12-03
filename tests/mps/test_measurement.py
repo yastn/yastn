@@ -384,7 +384,7 @@ def test_measure_syntax_raises(config_kwargs):
     #
     #  measure_1site syntax
     #
-    out = mps.measure_1site(psi3, ops.n(), psi3, sites=[0, 0, 4, 5])  # repeated or out-of-bound sites are dropped
+    out = mps.measure_1site(psi3, ops.n(), psi3, sites=[0, 0])  # repeated sites are dropped
     assert len(out) == 1
     #
     out = mps.measure_1site(psi3, {1: ops.n()}, psi3, sites=[0, 2])
@@ -399,25 +399,31 @@ def test_measure_syntax_raises(config_kwargs):
     #  measure_1site measure_2site raises
     #
     with pytest.raises(yastn.YastnError,
-                       match="measure_1site: all operators in O should have the same charge."):
+                       match="measure_1site: .*same charge"):
         mps.measure_1site(psi3, {1: ops.n(), 2: ops.c()}, psi3)
     with pytest.raises(yastn.YastnError,
-                       match="measure_2site: all operators in O should have the same charge."):
+                       match="measure_2site: all operators in O .*same charge"):
         mps.measure_2site(psi3, {1: ops.n(), 2: ops.c()}, ops.cp(), psi3)
     with pytest.raises(yastn.YastnError,
-                       match="measure_2site: all operators in P should have the same charge."):
+                       match="measure_2site: all operators in P .*same charge"):
         mps.measure_2site(psi3, ops.cp(), {1: ops.n(), 2: ops.c()}, psi3)
     with pytest.raises(yastn.YastnError,
-                       match="measure_1site: O has no operator at site 2."):
+                       match="measure_1site: O has no operator at site 2"):
         mps.measure_1site(psi3, {1: ops.n()}, psi3, sites=2)
     with pytest.raises(yastn.YastnError,
-                       match="measure_1site: site 4 is outside of the MPS."):
+                       match="measure_1site: site 4 is outside of the MPS"):
         mps.measure_1site(psi3, ops.n(), psi3, sites=4)
+    with pytest.raises(yastn.YastnError, match="measure_1site: sites .* outside of the MPS"):
+        mps.measure_1site(psi3, ops.n(), psi3, sites=[0, 4])
+    with pytest.raises(yastn.YastnError, match="measure_2site: bonds .* outside of the MPS"):
+        mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=[(0, 1), (0, 4)])
+    with pytest.raises(yastn.YastnError, match="measure_nsite: sites .* outside of the MPS"):
+        mps.measure_nsite(psi3, ops.cp(), ops.c(), ket=psi3, sites=(0, -1))
     with pytest.raises(yastn.YastnError,
                        match="measure_2site: O or P has no operator at the sites of bond"):
         mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=(0, 2))
     with pytest.raises(yastn.YastnError,
-                       match="measure_nsite: number of operators and sites should match."):
+                       match="measure_nsite: number of operators and sites"):
         mps.measure_nsite(psi3, ops.cp(), ket=psi3, sites=(1, 2))
 
 

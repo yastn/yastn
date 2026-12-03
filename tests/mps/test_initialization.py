@@ -42,16 +42,16 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
     #
     #  raising in getitem setitem
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: Tensor rank should be 3."):
+                       match="MpsMpoOBC: Tensor rank should be 3"):
         psi3[5] = T4
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: Tensor rank should be 4."):
+                       match="MpsMpoOBC: Tensor rank should be 4"):
         psi4[5] = T3
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: n should be an integer in 0, 1, ..., N-1."):
+                       match="MpsMpoOBC: n should be an integer"):
         psi4[5.] = T4
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: n should be an integer in 0, 1, ..., N-1."):
+                       match="MpsMpoOBC: n should be an integer"):
         psi3[9] = T3
     with pytest.raises(yastn.YastnError,
                        match="MpsMpoOBC: does not have site with index"):
@@ -59,18 +59,18 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
     #
     #  raising in MpsMpoOBC
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: number of sites N should be a positive integer."):
+                       match="MpsMpoOBC: number of sites N should be a positive integer"):
         mps.Mps(N=0)
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: number of sites N should be a positive integer."):
+                       match="MpsMpoOBC: number of sites N should be a positive integer"):
         mps.Mps(N=3.)
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: number of physical legs, nr_phys, should be 1 or 2."):
+                       match="MpsMpoOBC: number of physical legs"):
         mps.MpsMpoOBC(N=5, nr_phys=3)
     #
     #  raising in sweep
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC.sweep: to should be 'first' or 'last'."):
+                       match="MpsMpoOBC.sweep: to should be 'first' or 'last'"):
         psi = mps.Mps(5)
         psi.sweep(to='center')
 
@@ -109,7 +109,7 @@ def test_product_mps(config_kwargs, tol=1e-12):
         assert mps.measure_1site(psi, ops.n(), psi) == {0: 1.0, 1: 0.0, 2: 1.0, 3: 0.0, 4: 0.0, 5: 1.0, 6: 1.0}
 
         with pytest.raises(yastn.YastnError,
-                           match="product_mps: vector should have ndim = 1."):
+                           match="product_mps: vector should have ndim = 1"):
             psi = mps.product_mps(v1.add_leg(), N=4)
 
     psi = mps.random_dense_mps(N=5, D=4, d=3, **config_kwargs)
@@ -140,7 +140,7 @@ def test_product_mpo(config_kwargs, tol=1e-12):
             I.virtual_leg('middle')
 
         with pytest.raises(yastn.YastnError,
-                           match="product_mpo: operator should have ndim = 2."):
+                           match="product_mpo: operator should have ndim = 2"):
             mps.product_mpo(ops.vec_z(val=1), N=8)
 
 
@@ -248,7 +248,7 @@ def test_generate_random_mps(config_kwargs):
         # Profile should speficy the first, or all virtual charges.
 
     with pytest.raises(yastn.YastnError,
-                       match="random_mps: the charge on the last virtual leg should be zero."):
+                       match="random_mps: .*last virtual leg should be zero"):
         n_profile = [0, 0.5, 1, 1, 1.5, 2]
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
         # correct profile is e.g., [2, 1.5, 1, 1, 1, 0]
@@ -457,7 +457,7 @@ def test_MpsMpoOBC_to_tensor(config_kwargs, N):
     if N > 1:
         assert all(not op2.is_canonical(to=to) for to in ['first', 'last'])
 
-    with pytest.raises(yastn.YastnError, match="canonize should be 'first', 'last', or 'balance'"):
+    with pytest.raises(yastn.YastnError, match="mps_from_tensor: canonize should be"):
         mps.mps_from_tensor(tpsi, canonize='left')
 
 
@@ -481,7 +481,7 @@ def test_MpoPBC_to_tensor(config_kwargs):
     mop = op.to_matrix()
     assert mop.shape == (3, 5)
 
-    with pytest.raises(yastn.YastnError, match="MpoPBC: nr_phys should be 2."):
+    with pytest.raises(yastn.YastnError, match="MpoPBC: nr_phys should be 2"):
         mps.MpoPBC(N=3, nr_phys=1)
 
 

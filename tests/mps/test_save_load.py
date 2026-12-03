@@ -66,10 +66,10 @@ def test_save_load_mps_dict(config_kwargs, sym, tol=1e-12):
     assert type(phi_pbc1) is mps.MpoPBC
     assert type(phi_pbc2) is mps.MpoPBC
 
-    with pytest.raises(yastn.YastnError, match="does not match"):
+    with pytest.raises(yastn.YastnError, match="MpoPBC.from_dict: class does not match"):
         mps.MpoPBC.from_dict(tmp)
-        # MpoPBC does not match d['type'] == MpsMpoOBC
-    with pytest.raises(yastn.YastnError, match="unsupported dict_ver"):
+        # MpoPBC.from_dict: class does not match d['type'] == MpsMpoOBC.
+    with pytest.raises(yastn.YastnError, match="MpsMpoOBC.from_dict: unsupported dict_ver"):
         mps.MpsMpoOBC.from_dict({**tmp, 'dict_ver': -1})
         # MpsMpoOBC.from_dict: unsupported dict_ver == -1.
 

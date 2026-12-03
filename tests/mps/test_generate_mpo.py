@@ -160,12 +160,12 @@ def test_generate_mpo_raise(config_kwargs):
     I = mps.product_mpo(ops.I(), N=7)
 
     with pytest.raises(yastn.YastnError,
-                       match="Hterm: positions should be in 0, 1, ..., N-1."):
+                       match="Hterm: positions should be in"):
         Hterms = [mps.Hterm(1., positions=[7], operators=[ops.sz()])]
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,
-                       match="Hterm: numbers of provided positions and operators do not match."):
+                       match="Hterm: numbers of provided positions and operators"):
         Hterms = [mps.Hterm(1., positions=[2], operators=[ops.sz(), ops.sz()])]
         mps.generate_mpo(I, Hterms)
 
@@ -175,7 +175,7 @@ def test_generate_mpo_raise(config_kwargs):
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,
-                       match="generate_mpo: provided terms do not all add up to the same total charge."):
+                       match="generate_mpo: .*same total charge"):
         Hterms = [mps.Hterm(1., positions=[3], operators=[ops.sp()]),
                   mps.Hterm(1., positions=[3], operators=[ops.sm()])]
         mps.generate_mpo(I, Hterms)

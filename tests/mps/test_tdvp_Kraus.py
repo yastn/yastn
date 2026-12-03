@@ -123,17 +123,17 @@ def test_tdvp_Kraus_raise(config_kwargs):
     K = lambda n, t, dt: amplitude_damping_channel(dt, 0.1, ops)
     opts = {'opts_svd': {'D_total': 4}, 'opts_svd_kraus': {'D_total': 2}}
 
-    with pytest.raises(yastn.YastnError, match="provide opts_svd_kraus"):
+    with pytest.raises(yastn.YastnError, match="TDVP: provide opts_svd_kraus"):
         next(mps.tdvp_Kraus_(psi, H, K, opts_svd={'D_total': 4}))
-    with pytest.raises(yastn.YastnError, match="provide opts_svd for 2site"):
+    with pytest.raises(yastn.YastnError, match="TDVP: provide opts_svd for 2site"):
         next(mps.tdvp_Kraus_(psi, H, K, opts_svd_kraus={'D_total': 2}))
     with pytest.raises(yastn.YastnError, match="TDVP: tdvp_Kraus_ requires psi to be a purification"):
         next(mps.tdvp_Kraus_(mps.random_mps(I, D_total=4), H, K, **opts))
-    with pytest.raises(yastn.YastnError, match="method 3site not recognized"):
+    with pytest.raises(yastn.YastnError, match="TDVP: method 3site not recognized"):
         next(mps.tdvp_Kraus_(psi, H, K, method='3site', **opts))
-    with pytest.raises(yastn.YastnError, match="dt should be positive"):
+    with pytest.raises(yastn.YastnError, match="TDVP: dt should be positive"):
         next(mps.tdvp_Kraus_(psi, H, K, dt=0, **opts))
-    with pytest.raises(yastn.YastnError, match="times should be an ascending tuple"):
+    with pytest.raises(yastn.YastnError, match="TDVP: times should be an ascending tuple"):
         next(mps.tdvp_Kraus_(psi, H, K, times=(0, 0.2, 0.1), **opts))
 
     steps = list(mps.tdvp_Kraus_(psi, H, K, times=0.2, dt=0.1, yield_initial=True, **opts))

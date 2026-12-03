@@ -139,31 +139,31 @@ def test_sample_mps_raises(config_kwargs):
     psi = v1101 + v0111
     #
     with pytest.raises(yastn.YastnError,
-                       match="sample: projectors not defined for some sites."):
+                       match="sample: projectors not defined"):
         vecs = {v: ops.vec_n(val=v) for v in [0, 1]}
         mps.sample(psi, projectors={0: vecs, 2: vecs})
     #
     with pytest.raises(yastn.YastnError,
-                       match="sample: use integer numbers for projector keys."):
+                       match="sample: use integer numbers for projector keys"):
         vecs = {'n0': ops.vec_n(val=0), 'n1': ops.vec_n(val=1)}
         mps.sample(psi, projectors=vecs)
     #
     with pytest.raises(yastn.YastnError,
-                       match="sample: local states to project on should be normalized."):
+                       match="sample: .*should be normalized"):
         vecs = [2 * ops.vec_n(val=0)]
         mps.sample(psi, projectors=vecs)
     #
     with pytest.raises(yastn.YastnError,
-                       match="sample: matrix projectors should be projectors, P @ P == P."):
+                       match="sample: matrix projectors should be projectors"):
         vecs = [ops.c()]
         mps.sample(psi, projectors=vecs)
     #
     with pytest.raises(yastn.YastnError,
-                       match="sample: matrix projectors should be projectors, P @ P == P."):
+                       match="sample: matrix projectors should be projectors"):
         vecs = [2 * ops.n()]
         mps.sample(psi, projectors=vecs)
     with pytest.raises(yastn.YastnError,
-                       match="sample: projectors should consist of vectors with ndim=1 or matrices with ndim=2."):
+                       match="sample: projectors should consist of vectors"):
         vecs = [yastn.ncon([v0, v0, v0], [[-0], [-1], [-2]])]
         mps.sample(psi, projectors=vecs)
 

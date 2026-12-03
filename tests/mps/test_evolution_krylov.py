@@ -175,7 +175,7 @@ def test_krylov_step_halving(config_kwargs):
 def test_krylov_saturated_estimate(config_kwargs):
     """
     With Krylov vectors truncated by D_total, the error estimate saturates above krylov_tol and halving
-    the substep does not reduce the accumulated error; the step is then not split (it was into 2 ** max_halvings substeps).
+    the substep does not reduce the accumulated error; the step is then not split.
     """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     N, T = 8, 0.3
@@ -297,17 +297,17 @@ def test_krylov_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     _, _, H = heisenberg_nn(ops, N=4)
     psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=4)
-    with pytest.raises(yastn.YastnError, match="provide opts_svd for krylov method"):
+    with pytest.raises(yastn.YastnError, match="TDVP: provide opts_svd for krylov method"):
         next(mps.tdvp_(psi, H, method='krylov'))
-    with pytest.raises(yastn.YastnError, match="unknown keys in opts_krylov"):
+    with pytest.raises(yastn.YastnError, match="TDVP: unknown keys in opts_krylov"):
         next(mps.tdvp_(psi, H, method='krylov', opts_svd=opts_exact, opts_krylov={'ncv': 4}))
-    with pytest.raises(yastn.YastnError, match="ncv_max"):
+    with pytest.raises(yastn.YastnError, match=r"TDVP: opts_krylov\['ncv_max'\] should be at least 2"):
         next(mps.tdvp_(psi, H, method='krylov', opts_svd=opts_exact, opts_krylov={'ncv_max': 1}))
     method = yastn.Method('1site')
     gen = mps.tdvp_(psi, H, times=(0, 0.1, 0.2), method=method)
     next(gen)
     method.update_('2site')  # validated when the method changes
-    with pytest.raises(yastn.YastnError, match="provide opts_svd for 2site"):
+    with pytest.raises(yastn.YastnError, match="TDVP: provide opts_svd for 2site"):
         next(gen)
 
 

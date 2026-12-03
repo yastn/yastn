@@ -137,7 +137,10 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
         sites = [sites]
         return_float = True
     else:
-        sites = sorted(set(sites) & set(range(ket.N)))
+        sites = sorted(set(sites))
+        outside = [n for n in sites if not 0 <= n < ket.N]
+        if outside:
+            raise YastnError(f"measure_1site: sites {outside} are outside of the MPS.")
 
     if isinstance(O, dict):
         op = {k: O[k] for k in sites if k in O}
@@ -206,6 +209,9 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
         return_float = True
     else:
         pairs = bonds
+    outside = [tuple(pair) for pair in pairs if any(not 0 <= n < ket.N for n in pair)]
+    if outside:
+        raise YastnError(f"measure_2site: bonds {outside} are outside of the MPS.")
 
     O0 = _reference_operator(O, 'measure_2site', 'O')
     P0 = _reference_operator(P, 'measure_2site', 'P')
@@ -336,6 +342,9 @@ def measure_nsite(bra, *operators, ket, sites=None) -> Number:
     """
     if sites is None or len(operators) != len(sites):
         raise YastnError("measure_nsite: number of operators and sites should match.")
+    outside = [n for n in sites if not 0 <= n < bra.N]
+    if outside:
+        raise YastnError(f"measure_nsite: sites {outside} are outside of the MPS.")
     sign = sign_canonical_order(*operators, sites=sites, f_ordered=lambda s0, s1: s0 <= s1)
     n_left = bra.config.sym.add_charges(*(op.n for op in operators), new_signature=-1)
 

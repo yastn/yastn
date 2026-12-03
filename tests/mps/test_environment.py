@@ -206,11 +206,11 @@ def test_env_raise(config_kwargs):
         # Env: Application of MpoPBC on Mpo is not supported. Contact developers to add this functionality.
     for precompute in (False, True):
         env = mps.Env(psi12, [H12, psi12], precompute=precompute).setup_(to='first')
-        with pytest.raises(yastn.YastnError, match="to should be 'first' or 'last'"):
+        with pytest.raises(yastn.YastnError, match="Env: to should be 'first' or 'last'"):
             env.update_env_(0, to='right')
             # Env: to should be 'first' or 'last'.
     env = mps.Env(psi12, psi12).setup_(to='first')
-    with pytest.raises(yastn.YastnError, match="to should be 'first' or 'last'"):
+    with pytest.raises(yastn.YastnError, match="Env: to should be 'first' or 'last'"):
         env.update_env_op_(0, ops.n(spin='u'), to='right')
         # Env: to should be 'first' or 'last'.
 

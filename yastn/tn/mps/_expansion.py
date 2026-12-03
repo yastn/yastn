@@ -102,6 +102,7 @@ class CBEExpander:
           For partial SVD policies, the number of singular vectors per block is limited to ``k``.
     """
     hook = 'pre_site'
+    opts_keys = ('project_right', 'svd_policy')  # keys of opts_expand['opts'], validated in parse_opts_expand
 
     def candidates(self, env, psi, bd, to, k, opts):
         r"""
@@ -149,9 +150,12 @@ def parse_opts_expand(opts_expand, opts_svd):
         variant = EXPANDERS[variant]
     hook = getattr(variant, 'hook', None)
     if hook in HOOKS_RESERVED:
-        raise NotImplementedError(f"TDVP: expander hook {hook} is reserved, but not implemented.")
+        raise YastnError(f"TDVP: expander hook {hook} is reserved, but not implemented.")
     if hook not in HOOKS_IMPLEMENTED or not callable(getattr(variant, 'candidates', None)):
         raise YastnError("TDVP: expander should have hook='pre_site' and a method candidates(env, psi, bd, to, k, opts).")
+    keys = getattr(variant, 'opts_keys', None)  # None for expanders that do not declare their options
+    if keys is not None and set(opts['opts']) - set(keys):
+        raise YastnError(f"TDVP: unknown keys in opts_expand['opts']: {sorted(set(opts['opts']) - set(keys))}.")
     if opts['k_min'] < 0 or opts['eta'] < 0:
         raise YastnError("TDVP: opts_expand['k_min'] and opts_expand['eta'] should be non-negative.")
     return variant, opts

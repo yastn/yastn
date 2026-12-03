@@ -191,23 +191,26 @@ def test_expander_interface_and_raise(config_kwargs):
     assert sum(outs[-1].info[-1]['expand']['added'].values()) > 0
 
     opts = {'method': '1site', 'opts_svd': {'D_total': 8}}
-    with pytest.raises(yastn.YastnError, match="unknown opts_expand variant"):
+    with pytest.raises(yastn.YastnError, match="TDVP: unknown opts_expand variant"):
         next(mps.tdvp_(psi, H, opts_expand={'variant': 'gse'}, **opts))
-    with pytest.raises(yastn.YastnError, match="unknown keys in opts_expand"):
+    with pytest.raises(yastn.YastnError, match="TDVP: unknown keys in opts_expand"):
         next(mps.tdvp_(psi, H, opts_expand={'k': 2}, **opts))
-    with pytest.raises(yastn.YastnError, match="expander should have"):
+    with pytest.raises(yastn.YastnError, match="TDVP: expander should have"):
         next(mps.tdvp_(psi, H, opts_expand={'variant': object()}, **opts))
     for hook in ('post_site', 'pre_step'):
         expander = RandomExpander()
         expander.hook = hook
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(yastn.YastnError, match="TDVP: expander hook .* is reserved"):
             next(mps.tdvp_(psi, H, opts_expand={'variant': expander}, **opts))
-    with pytest.raises(yastn.YastnError, match="not supported for method='2site'"):
-        next(mps.tdvp_(psi, H, method='2site', opts_svd={'D_total': 8}, opts_expand={}))
-    with pytest.raises(yastn.YastnError, match="provide opts_svd with opts_expand"):
+    with pytest.raises(yastn.YastnError, match=r"TDVP: unknown keys in opts_expand\['opts'\]"):
+        next(mps.tdvp_(psi, H, opts_expand={'opts': {'project_rigth': False}}, **opts))
+    for method in ('2site', 'krylov'):
+        with pytest.raises(yastn.YastnError, match=f"TDVP: opts_expand .* not supported for method='{method}'"):
+            next(mps.tdvp_(psi, H, method=method, opts_svd={'D_total': 8}, opts_expand={}))
+    with pytest.raises(yastn.YastnError, match="TDVP: provide opts_svd with opts_expand"):
         next(mps.tdvp_(psi, H, method='1site', opts_expand={}))
     rho = mps.product_mpo(ops.I(), N)
-    with pytest.raises(yastn.YastnError, match="supported for MPS only"):
+    with pytest.raises(yastn.YastnError, match="TDVP: opts_expand is supported for MPS only"):
         next(mps.tdvp_(rho, H, opts_expand={}, **opts))
     #
     # opts_expand is ignored in steps of other methods, also after switching with yastn.Method
@@ -217,7 +220,7 @@ def test_expander_interface_and_raise(config_kwargs):
     method.update_('12site')
     out = next(gen)
     assert out.method == '12site' and out.info is None
-    out = next(mps.tdvp_(rho, H, method='krylov', opts_svd={'D_total': 64}, opts_expand={}))  # no truncation
+    out = next(mps.tdvp_(rho, H, method=yastn.Method('krylov'), opts_svd={'D_total': 64}, opts_expand={}))  # no truncation
     assert out.method == 'krylov'
     out = next(mps.tdvp_(rho, H, method=yastn.Method('1site'), opts_svd={'D_total': 8}, opts_expand={}))
     assert out.method == '1site' and out.info is None  # no expansion for MPO

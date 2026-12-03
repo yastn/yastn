@@ -148,7 +148,7 @@ def tdvp_(psi, H,
               i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
     opts_expand : dict | None
         Bond expansion in ``'1site'`` steps for MPS; it is ignored in steps of other methods, which is useful when switching
-        methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'`` and ``'12site'``,
+        methods with :class:`yastn.Method`. If ``method`` is given as a str, it raises for ``'2site'``, ``'12site'``, and ``'krylov'``,
         and for ``'1site'`` with MPO ``psi`` (purification), where it would never be used.
         Requires ``opts_svd``, which sets ``D_total`` and the tolerance of truncation, see below.
         The default is ``None``, i.e., no expansion. Unspecified options take the default values:
@@ -207,7 +207,7 @@ def tdvp_(psi, H,
     opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
     expander, opts_expand = parse_opts_expand(opts_expand, opts_svd)
     if expander is not None and isinstance(method, str):  # fixed method that would never use opts_expand
-        if method in ('2site', '12site'):
+        if method in ('2site', '12site', 'krylov'):
             raise YastnError(f"TDVP: opts_expand is used in '1site' steps only; it is not supported for method='{method}'.")
         if method == '1site' and psi.nr_phys != 1:
             raise YastnError("TDVP: opts_expand is supported for MPS only.")
@@ -237,7 +237,7 @@ def tdvp_(psi, H,
             return lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize, subtract_E, precompute)
         if name == 'krylov':
             return lambda t, dt0, info: _krylov_step_(psi, Ht(t), dt0, u, opts_krylov, opts_svd, normalize, info)
-        raise YastnError(f'TDVP: tdvp method {name} not recognized')
+        raise YastnError(f"TDVP: tdvp method {name} not recognized; use '1site', '2site', '12site', or 'krylov'.")
 
     current = _method_name(method)
     env, routine, warned = None, get_routine(current), set()  # get_routine validates the input; warnings are emitted once per call

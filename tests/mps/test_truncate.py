@@ -243,8 +243,8 @@ def test_compression_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.compression_(psi1, [H, psi0], method='2site')
         # Compression: provide opts_svd for 2site method.
-    for new, msg in [('2site', "provide opts_svd for 2site method"),
-                     ('one-site', "method one-site not recognized")]:
+    for new, msg in [('2site', "Compression: provide opts_svd for 2site method"),
+                     ('one-site', "Compression: method one-site not recognized")]:
         # yastn.Method updated in between sweeps is validated before each sweep
         method = yastn.Method('1site')
         gen = mps.compression_(psi1, [H, psi0], method=method, max_sweeps=3, iterator=True)
@@ -262,9 +262,9 @@ def test_compression_raise(config_kwargs):
         # Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.
 
     psi = mps.random_mps(I, D_total=4)
-    with pytest.raises(yastn.YastnError, match="first argument should be an MPO"):
+    with pytest.raises(yastn.YastnError, match="Zipper: the first argument should be an MPO"):
         mps.zipper(psi, psi, opts_svd={'tol': 1e-12})
-    with pytest.raises(yastn.YastnError, match="first argument should be an MPO"):
+    with pytest.raises(yastn.YastnError, match="Zipper: the first argument should be an MPO"):
         mps.zipper(psi, I, opts_svd={'tol': 1e-12})
 
 

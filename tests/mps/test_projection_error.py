@@ -146,17 +146,17 @@ def test_projection_error_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     I, _, H = heisenberg_nn(ops, N=4)
     psi = mps.random_mps(I, n=0, D_total=2)
-    with pytest.raises(yastn.YastnError, match="psi should be an MPS"):
+    with pytest.raises(yastn.YastnError, match="projection_error: psi should be an MPS"):
         mps.projection_error(mps.random_mpo(I, D_total=2), H)
-    with pytest.raises(yastn.YastnError, match="MpoPBC is not supported"):
+    with pytest.raises(yastn.YastnError, match="projection_error: MpoPBC is not supported"):
         mps.projection_error(psi, mps.Mpo(N=4, periodic=True))
-    with pytest.raises(yastn.YastnError, match="H should be an MPO"):
+    with pytest.raises(yastn.YastnError, match="projection_error: H should be an MPO"):
         mps.projection_error(psi, psi)
-    with pytest.raises(yastn.YastnError, match="provide at least one MPO"):
+    with pytest.raises(yastn.YastnError, match="projection_error: provide at least one MPO"):
         mps.projection_error(psi, [])
-    with pytest.raises(yastn.YastnError, match="norm_method should be"):
+    with pytest.raises(yastn.YastnError, match="projection_error: norm_method should be"):
         mps.projection_error(psi, H, norm_method='approximate')
-    with pytest.raises(yastn.YastnError, match="provide opts_svd"):
+    with pytest.raises(yastn.YastnError, match="projection_error: provide opts_svd"):
         mps.projection_error(psi, H, norm_method='compress')
 
 
