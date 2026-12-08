@@ -1,14 +1,19 @@
 """Multiprocessing dispatch for `_contract_with_sliced_unroll`.
 
 Spawns a pool of persistent worker processes (one or more per device) and
-dispatches the unrolled-combo sum across them. Workers are GIL-free; on small
-launch-overhead-bound workloads (block-sparse iPEPS energy with chi=98, D=7)
-this gives near-linear speedup vs the threaded path, which is GIL-bound.
+dispatches the unrolled-combo sum across them. Workers are GIL-free, so on
+launch-overhead-bound workloads (many small blocks per slice) they scale
+better than the threaded path, which is GIL-bound.
 
-Autograd: a custom torch.autograd.Function uses the **checkpoint pattern** —
-forward in workers is no_grad; on backward, workers re-run their assigned
-combos with autograd enabled, call backward per output_pos_key, and ship
-per-input gradient data tensors back via CUDA IPC.
+Autograd: a custom torch.autograd.Function. By default (``keep_graphs``,
+without ``checkpoint_loop``) a forward under autograd keeps each worker's graph
+in the worker, and every backward of the same autograd node runs on it (see
+``_SavedGraphHandle`` for its release and :func:`release_slice_pool_cache` to
+drop all of them at once). Otherwise (the **checkpoint pattern**) the forward
+in workers is no_grad; on backward, workers re-run their assigned combos with
+autograd enabled (each combo checkpointed with ``checkpoint_loop``), call
+backward per output_pos_key, and ship per-input gradient data tensors back via
+CUDA IPC.
 
 Supports both:
 - Single-key contractions (no output-unrolled labels). The result has a single
@@ -22,7 +27,8 @@ import os
 import atexit
 import logging
 import queue as _queue
-from collections import OrderedDict
+import weakref
+from collections import OrderedDict, deque
 import torch
 import torch.multiprocessing as _mp
 
@@ -42,6 +48,7 @@ _STRUCT_CACHE_MAXSIZE = 512
 # How often a result-drain waits before checking whether an assigned worker has
 # died without posting (turns an infinite res_q.get() hang into an error).
 _WORKER_POLL_SECONDS = 30.0
+
 
 
 def _apply_allocator_conf(conf):
@@ -184,11 +191,10 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
     input charge.
 
     Skeletons are in canonical form (identity pending-transpose). ``ncon`` may
-    return a value-identical result carrying a *lazy* transpose, so a worker
-    partial's native ``struct``/``trans`` can differ while ``get_legs`` and the
-    value agree — a representation choice, not a correctness difference; yastn
-    arithmetic aligns them when the worker zero-fills to this struct. (No
-    per-operand conjugation is assumed, which the dispatcher does not pass.)"""
+    return a value-identical partial carrying a *lazy* transpose; a single-key
+    partial that covers the whole struct is then shipped in its own layout
+    (:func:`_ship_partial`), any other partial is zero-filled to this struct.
+    (No per-operand conjugation is assumed, which the dispatcher does not pass.)"""
     from ..initialize import zeros as yastn_zeros
     from ._legs import Leg
     sym = config.sym
@@ -301,19 +307,144 @@ def _zero_fill_to_full(partial, full_struct_dict, cfg):
     return zero_tensor + partial
 
 
+def _same_layout(a, b):
+    """True if two serialized tensors (``to_dict(level=1)``-style metadata) have
+    the same data layout: struct, pending transpose, fusion history and size.
+    Config (and hence device) is ignored; masked structs never match."""
+    if a['struct']['mask'] is not None or b['struct']['mask'] is not None:
+        return False
+    return all(a[k] == b[k] for k in ('struct', 'trans', 'hfs', 'mfs', 'size'))
+
+
+def _covers_full(p, full_struct_dict):
+    """True if ``p`` holds every block of ``full_struct_dict`` and differs from it
+    at most by a pending transpose. Compares the layout ``consume_transpose``
+    would produce, computed from metadata only. Such a partial can be summed and
+    differentiated in its own layout; zero-filling it would only materialise
+    the transpose into a second full-size buffer."""
+    if p.struct.mask.array is not None:
+        return False
+    tr = p.trans
+    canonical = {'struct': p.struct.replace(legs=tuple(p.struct.legs[i] for i in tr)).to_dict(),
+                 'trans': tuple(range(len(tr))),
+                 'hfs': tuple(p.hfs[i].to_dict() for i in tr),
+                 'mfs': p.mfs,
+                 'size': p.size}
+    return _same_layout(canonical, full_struct_dict)
+
+
+def _ship_partial(key, p, per_key_struct, cfg):
+    """Serialize one per-key partial for the parent as ``(dict, native)``.
+
+    A single-key partial that already covers the full output struct is shipped
+    in its own layout (``native=True``); the parent sums such partials directly
+    when all workers report the same layout. Anything else is zero-filled to the
+    canonical per-key struct (``native=False``). Output-unrolled keys are always
+    zero-filled: the parent's ``block`` would materialise any transpose anyway."""
+    if key == () and _covers_full(p, per_key_struct[key]):
+        return _serialize_yastn(p), True
+    return _serialize_yastn(_zero_fill_to_full(p, per_key_struct[key], cfg)), False
+
+
+def _align_partials(per_worker_partials, device, cfg):
+    """Bring each key's worker partials ``{key: (dict, native)}`` to one common
+    layout, in place, and return ``{key: layout dict or None}`` (None = the
+    canonical per-key struct).
+
+    A key keeps the native layout when every worker shipped it natively with
+    identical metadata. Otherwise native partials are transposed here into the
+    canonical struct, which they cover in full, matching the zero-filled ones."""
+    from . import Tensor
+    key_meta = {}
+    for key in {k for w in per_worker_partials for k in w}:
+        entries = [w[key] for w in per_worker_partials if key in w]
+        d0 = entries[0][0]
+        if all(native for _, native in entries) and \
+           all(_same_layout(d, d0) for d, _ in entries[1:]):
+            key_meta[key] = _meta_only(d0)
+            continue
+        key_meta[key] = None
+        for d, native in entries:
+            if native:
+                t = Tensor.from_dict({**d, 'data': d['data'].to(device)}, config=cfg)
+                d['data'] = t.consume_transpose()._data
+    return key_meta
+
+
+class _SavedGraphHandle:
+    """Cleanup anchor that releases autograd graphs held by pool workers.
+
+    Workers keep (input leaves, outputs) under graph ids so that later
+    backward calls run ``torch.autograd.grad`` on the kept graph instead of
+    recomputing it. The worker copies are useless once the parent's matching
+    autograd node is gone (or its saved tensors were released by a backward
+    without ``retain_graph``). The owner arranges for :meth:`drop` to be called
+    at that point (``__del__`` covers the case where the handle dies with the
+    autograd ctx). :meth:`drop` runs from finalizers, which may interrupt the
+    same thread inside a ``Queue.put`` (a non-reentrant lock), so it only
+    appends ``(rank, graph_ids)`` to ``pool.pending_drops`` (a deque); the pool
+    sends them as fire-and-forget ``drop_graphs`` commands before its next
+    command (:func:`_flush_pending_drops`). ``pool`` is any object with a
+    ``pending_drops`` deque and ``drop_graphs(rank, graph_ids)``.
+    """
+
+    def __init__(self, pool, rank_to_graph_ids):
+        self._pool = pool
+        # Copy to dict-of-list-of-int so we don't keep references to
+        # any other transient data alive via this handle.
+        self._rank_to_gids = {r: list(gids)
+                              for r, gids in rank_to_graph_ids.items()
+                              if gids}
+        # Buffers the kept graphs' leaves share with the parent (set by the owner), released on drop.
+        self.inputs = None
+
+    def drop(self, final=True):
+        """Tell the workers to release the graphs. ``final=False`` keeps the
+        handle armed, for an error path after which the same autograd node may
+        still run another backward (which then recomputes and may keep a new
+        graph under the same ids)."""
+        try:  # robust against interpreter shutdown
+            pool = self._pool
+            if pool is None:
+                return
+            for rank, gids in self._rank_to_gids.items():
+                pool.pending_drops.append((rank, gids))
+            if final:
+                self._pool, self._rank_to_gids, self.inputs = None, {}, None
+        except Exception:
+            pass
+
+    def __del__(self):
+        self.drop()
+
+
+def _flush_pending_drops(pool):
+    """Send the drops queued by :meth:`_SavedGraphHandle.drop` (call from normal
+    code before sending a command, never from a finalizer)."""
+    q = pool.pending_drops
+    while q:
+        try:
+            rank, gids = q.popleft()
+        except IndexError:
+            break
+        pool.drop_graphs(rank, gids)
+
+
 def _install_parent_death_signal():
     """Linux: ask the kernel to SIGTERM this worker if the parent dies, so a
     parent killed by signal (no atexit -> _shutdown_all_pools never runs) does
     not leak non-daemon workers holding CUDA contexts. Best-effort / no-op
     elsewhere."""
     try:
-        import os, signal, ctypes
+        import os, signal, ctypes, multiprocessing
         PR_SET_PDEATHSIG = 1
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
         # Race: if the parent already died before prctl, we were reparented and
-        # will never get the signal — exit now.
-        if os.getppid() == 1:
+        # will never get the signal — exit now. Compared with the parent's pid
+        # (not with 1: the parent may itself run as PID 1, e.g. in a container).
+        parent = multiprocessing.parent_process()
+        if parent is not None and os.getppid() != parent.pid:
             os._exit(1)
     except Exception:
         pass
@@ -338,13 +469,15 @@ def _worker_main(rank, gpu_dev, config_desc, cmd_q, res_q,
         torch.cuda.set_device(gpu_idx)
         _apply_allocator_conf(alloc_conf)
     from ._initialize import make_config
-    from .oe_blocksparse import _contract_with_sliced_unroll
     from ._control_lru import get_cache_info
     # Override default_device to this worker's assigned GPU so yastn tensors
     # reconstructed from IPC are placed on the right device (Tensor.from_dict
     # honors config.default_device).
     cfg = make_config(**{**config_desc, 'default_device': str(gpu_dev)})
     log.info("worker ready")
+    # Autograd graphs kept by a forward for the backwards of the parent's node:
+    # forward txn id -> dict(leaves, partials, outputs, uses), see _run_transaction.
+    graphs = {}
 
     while True:
         try:
@@ -358,72 +491,171 @@ def _worker_main(rank, gpu_dev, config_desc, cmd_q, res_q,
                 msg+=f"\n".join([ " ".join(map(str,rec)) for rec in get_cache_info().items() ])
                 print(msg)
             break
+        if cmd == 'drop_graphs':  # fire-and-forget, no reply
+            for gid in msg[1]:
+                graphs.pop(gid, None)
+            continue
         try:
             if cmd in ('forward', 'backward'):
-                (txn_id, serialized_inputs, ig_list, out_ig, unroll, optimize,
-                 swap, ncon_kwargs, assigned_indices, grad_per_key,
-                 per_key_struct, checkpoint_loop) = msg[1:]
-                inputs = [_deserialize_yastn(d, cfg) for d in serialized_inputs]
-                if cmd == 'backward':
-                    for t in inputs:
-                        t._data = t._data.detach().clone().requires_grad_(True)
-
-                interleaved = []
-                for t, ig in zip(inputs, ig_list):
-                    interleaved.append(t)
-                    interleaved.append(ig)
-                interleaved.append(out_ig)
-
-                if cmd == 'forward':
-                    with torch.no_grad():
-                        partials = _contract_with_sliced_unroll(
-                            *interleaved, unroll=unroll, optimize=optimize, swap=swap,
-                            _combo_indices=assigned_indices,
-                            _return_partials=True,
-                            mp_workers_per_device=0,
-                            checkpoint_loop=checkpoint_loop,
-                            **ncon_kwargs,
-                        )
-
-                    # Zero-fill each partial to its per-key output struct so all
-                    # workers' per-key tensors share identical shape and the
-                    # parent sums raw data tensors directly (no yastn '+').
-                    out = {}
-                    for k, p in partials.items():
-                        full_p = _zero_fill_to_full(p, per_key_struct[k], cfg)
-                        out[k] = _serialize_yastn(full_p)
-                    res_q.put(('forward_done', rank, txn_id, out))
-                else:  # backward
-                    partials = _contract_with_sliced_unroll(
-                        *interleaved, unroll=unroll, optimize=optimize, swap=swap,
-                        _combo_indices=assigned_indices,
-                        _return_partials=True,
-                        mp_workers_per_device=0,
-                        checkpoint_loop=checkpoint_loop,
-                        **ncon_kwargs,
-                    )
-                    out_tensors = []
-                    grad_tensors = []
-                    worker_device = inputs[0]._data.device
-                    for key, partial in partials.items():
-                        if key not in grad_per_key:
-                            continue
-                        full_partial = _zero_fill_to_full(partial, per_key_struct[key], cfg)
-                        out_tensors.append(full_partial._data)
-                        g = grad_per_key[key]
-                        if g.device != worker_device:
-                            g = g.to(worker_device)
-                        grad_tensors.append(g)
-                    if out_tensors:
-                        torch.autograd.backward(out_tensors, grad_tensors)
-                    grads = [resolve_lazy(t._data.grad.detach()) if t._data.grad is not None
-                                else torch.zeros_like(t._data.detach())
-                                for t in inputs]
-                    res_q.put(('backward_done', rank, txn_id, grads))
+                res_q.put(_run_transaction(cmd, msg[1:], rank, cfg, graphs))
+            elif cmd == 'graphs':
+                res_q.put(('graphs_done', rank, None, {g: v['uses'] for g, v in graphs.items()}))
+            elif cmd == 'release':  # drop every kept graph, return the cache to the driver
+                graphs.clear()
+                if str(gpu_dev).startswith('cuda'):
+                    torch.cuda.empty_cache()
+                if len(msg) > 1 and msg[1]:
+                    _release_host_caches()
+                res_q.put(('release_done', rank, None, None))
+            else:
+                raise ValueError(f"unknown worker command {cmd!r}")
         except Exception:
             import traceback
             res_q.put((cmd + '_err', rank, msg[1] if len(msg) > 1 else None,
                        traceback.format_exc()))
+        # Drop the command (input handles, cotangents) before blocking on the
+        # next one; the transaction's own buffers died with its frame.
+        del msg
+
+
+def _release_host_caches():
+    """Drop this process's yastn lru caches and the cuTENSOR block-sparse plan and descriptor
+    caches (torch_cutensor backend; each plan holds host memory), and return the freed heap
+    to the OS. Later contractions rebuild what they need."""
+    import ctypes, gc, sys
+    from ._control_lru import clear_cache
+    clear_cache()
+    tapp = sys.modules.get('tapp_torch.ops')   # loaded only by the torch_cutensor backend
+    for n in ('plan_cache_clear', 'descriptor_cache_clear'):
+        if getattr(tapp, n, None):
+            getattr(tapp, n)()
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc
+        pass
+
+
+def _run_transaction(cmd, args, rank, cfg, graphs):
+    """Run one forward/backward transaction and return the result message.
+
+    Kept in its own frame so that partials, zero-filled copies, cotangents and
+    leaf grads are released on return instead of staying alive while the
+    worker waits for the next command. Shipped tensors stay alive through the
+    IPC reference count until the parent drops them.
+
+    A forward with ``keep`` runs with autograd on copies of the inputs and
+    keeps its graph (input leaves and partials) in ``graphs`` under its txn id,
+    for the backwards of the parent's autograd node; otherwise it runs without
+    autograd and every backward recomputes. A failing backward drops the graph
+    it was given."""
+    (txn_id, serialized_inputs, ig_list, out_ig, unroll, optimize,
+     swap, ncon_kwargs, assigned_indices, per_key_struct, *rest) = args
+    if cmd == 'backward':
+        _grad_per_key, _key_meta, graph_id, _checkpoint_loop = rest
+        try:
+            return _backward(rank, cfg, graphs, *args)
+        except Exception:
+            graphs.pop(graph_id, None)
+            raise
+
+    (keep,) = rest
+    inputs = [_deserialize_yastn(d, cfg) for d in serialized_inputs]
+    if keep:
+        # Leaves share the parent's per-device input buffer, which the parent keeps until the graph is
+        # dropped (``_SavedGraphHandle.inputs``); a leaf rejects in-place writes.
+        for t in inputs:
+            t._data = t._data.detach().requires_grad_(True)
+    with torch.set_grad_enabled(keep):
+        partials = _contract_partials(inputs, ig_list, out_ig, unroll, optimize, swap,
+                                      ncon_kwargs, assigned_indices)
+    with torch.no_grad():
+        out = {k: _ship_partial(k, p, per_key_struct, cfg) for k, p in partials.items()}
+    if keep:
+        graphs[txn_id] = dict(leaves=[t._data for t in inputs], partials=partials, outputs=None, uses=0)
+    return ('forward_done', rank, txn_id, out)
+
+
+def _contract_partials(inputs, ig_list, out_ig, unroll, optimize, swap,
+                       ncon_kwargs, assigned_indices, checkpoint_loop=False):
+    """This worker's partial results of the sliced contraction, one per output key,
+    over its assigned slice combinations, each combination checkpointed with
+    ``checkpoint_loop``."""
+    from .oe_blocksparse import _contract_with_sliced_unroll
+    interleaved = [x for t, ig in zip(inputs, ig_list) for x in (t, ig)] + [out_ig]
+    return _contract_with_sliced_unroll(
+        *interleaved, unroll=unroll, optimize=optimize, swap=swap,
+        _combo_indices=assigned_indices,
+        _return_partials=True,
+        mp_workers_per_device=0,
+        checkpoint_loop=checkpoint_loop,
+        **ncon_kwargs,
+    )
+
+
+def _outputs_per_key(partials, keys, key_meta, per_key_struct, cfg):
+    """Per key in ``keys``: the tensor to differentiate and, if the cotangent
+    arrives in a native forward layout ``key_meta[key]`` that the partial does
+    not have, that layout (the cotangent is then brought to the canonical
+    struct, which the partial is zero-filled to)."""
+    outputs = {}
+    for key, partial in partials.items():
+        if key not in keys:
+            continue
+        fmeta = key_meta.get(key)
+        if fmeta is not None and _same_layout(_meta_only(partial.to_dict(level=1)), fmeta):
+            # The cotangent is laid out like this partial: no zero-fill.
+            outputs[key] = (resolve_lazy(partial._data), None)
+        else:
+            outputs[key] = (_zero_fill_to_full(partial, per_key_struct[key], cfg)._data, fmeta)
+    return outputs
+
+
+def _backward(rank, cfg, graphs, txn_id, serialized_inputs, ig_list, out_ig, unroll, optimize,
+              swap, ncon_kwargs, assigned_indices, per_key_struct, grad_per_key, key_meta, graph_id,
+              checkpoint_loop):
+    """Worker backward: input grads for the cotangents ``grad_per_key``, on the
+    graph kept by the forward under ``graph_id`` (if any) or on a recomputed
+    one. The arguments after ``graphs`` are those of the parent's 'backward'
+    message; ``key_meta`` is the forward-time layout of each key's merged
+    output (None = canonical struct)."""
+    from . import Tensor
+    saved = graphs.get(graph_id) if graph_id is not None else None
+    if saved is None:
+        inputs = [_deserialize_yastn(d, cfg) for d in serialized_inputs]
+        for t in inputs:  # the parent holds the inputs until this backward replies
+            t._data = t._data.detach().requires_grad_(True)
+        partials = _contract_partials(inputs, ig_list, out_ig, unroll, optimize, swap,
+                                      ncon_kwargs, assigned_indices, checkpoint_loop)
+        leaves = [t._data for t in inputs]
+        outputs = _outputs_per_key(partials, grad_per_key, key_meta, per_key_struct, cfg)
+        del partials, inputs
+    else:
+        if saved['outputs'] is None:  # first backward: outputs for every key, kept for the later ones
+            partials = saved.pop('partials')
+            saved['outputs'] = _outputs_per_key(partials, partials, key_meta, per_key_struct, cfg)
+            del partials
+        leaves, outputs = saved['leaves'], saved['outputs']
+        saved['uses'] += 1
+
+    device = leaves[0].device
+    out_tensors, grad_tensors = [], []
+    for key, (o, fmeta) in outputs.items():
+        if key not in grad_per_key:
+            continue
+        g = grad_per_key[key]
+        if g.device != device:
+            g = g.to(device)
+        if fmeta is not None:
+            g = Tensor.from_dict({**fmeta, 'data': g}, config=cfg).consume_transpose()._data
+        out_tensors.append(o)
+        grad_tensors.append(g)
+    grads = (torch.autograd.grad(out_tensors, leaves, grad_tensors,
+                                 retain_graph=saved is not None, allow_unused=True)
+             if out_tensors else [None] * len(leaves))
+    grads = [resolve_lazy(g.detach()) if g is not None else torch.zeros_like(t.detach())
+             for g, t in zip(grads, leaves)]
+    return ('backward_done', rank, txn_id, grads)
 
 
 class _PersistentWorkerPool:
@@ -466,6 +698,8 @@ class _PersistentWorkerPool:
                 rank += 1
         self.n_workers = rank
         self._struct_cache = OrderedDict()
+        # (rank, graph ids) queued by _SavedGraphHandle.drop, see _flush_pending_drops.
+        self.pending_drops = deque()
 
     def cache_get(self, key):
         """LRU read of the assembly-recipe cache."""
@@ -499,8 +733,47 @@ class _PersistentWorkerPool:
                         f"(rank, exitcode): {dead} — likely CUDA OOM kill or segfault")
 
     def allocate_txn(self):
+        """Next transaction id. Called before each dispatch, so it first sends
+        the drops queued since the last command."""
+        _flush_pending_drops(self)
         self._next_txn += 1
         return self._next_txn
+
+    def drop_graphs(self, rank, graph_ids):
+        """Fire-and-forget: worker ``rank`` releases its kept graphs
+        ``graph_ids`` (no reply). Swallows errors from a closed queue."""
+        try:
+            self.cmd_qs[rank].put(('drop_graphs', list(graph_ids)))
+        except Exception:
+            pass
+
+    def _query_all(self, cmd, *args):
+        """Send ``(cmd, *args)`` to every worker after the queued drops, and return
+        ``{rank: payload}`` of their ``cmd + '_done'`` replies."""
+        _flush_pending_drops(self)
+        for q in self.cmd_qs:
+            q.put((cmd, *args))
+        out = {}
+        while len(out) < self.n_workers:
+            kind, rank, _txn, payload = self.get_result(range(self.n_workers))[:4]
+            if kind == cmd + '_done':
+                out[rank] = payload
+            elif kind == cmd + '_err':
+                raise RuntimeError(f"worker {rank} {cmd} failed: {payload}")
+        return out
+
+    def retained_graphs(self):
+        """{rank: {graph id: times reused}} of the graphs each worker keeps
+        (diagnostics, tests).
+        Earlier drops are applied first (FIFO per worker)."""
+        return self._query_all('graphs')
+
+    def release(self, host=False):
+        """Every worker drops all its kept graphs and returns its cached GPU
+        memory to the driver; with ``host``, it also drops its host-side caches
+        (yastn lru caches, cuTENSOR plans and descriptors). Blocks until all
+        have done so."""
+        self._query_all('release', host)
 
     def shutdown(self):
         for q in self.cmd_qs:
@@ -529,6 +802,23 @@ def _get_or_create_pool(devices, n_per_device, config, alloc_conf=None):
     return _pool_registry[key]
 
 
+def release_slice_pool_cache(host=False):
+    """Drop every autograd graph kept by the slice worker pools and return the
+    workers' cached GPU memory to the driver. Call when no backward through a
+    pooled contraction is pending, e.g. at the end of a fixed-point backward,
+    so that the release does not wait for the parent's autograd nodes to be
+    collected. A later backward through such a node recomputes. ``host=True``
+    also drops the workers' host-side caches (yastn lru caches, cuTENSOR plans
+    and descriptors), e.g. to free host memory for another process pool; the
+    distributed CTM workers use it for their own slice pools. Errors are logged,
+    not raised; no-op without pools."""
+    for pool in list(_pool_registry.values()):
+        try:
+            pool.release(host)
+        except Exception as e:
+            log.warning("slice pool release failed: %s", e)
+
+
 @atexit.register
 def _shutdown_all_pools():
     for pool in list(_pool_registry.values()):
@@ -541,13 +831,18 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
 
     Inputs: (*input_data_tensors, meta_bundle). The per-key output structs are
     derived from input legs upfront (see _derive_output_structs), so:
-    Forward: workers compute per-key partials (no_grad) and zero-fill each to its
-    per-key struct; parent sums raw data per key, optionally calls yastn_block,
-    returns assembled out_data.
+    Forward: workers compute per-key partials (keeping their graph with
+    keep_graphs, else no_grad) and zero-fill each to its
+    per-key struct, except a single-key partial that already covers it, which
+    is shipped in its own layout (see _ship_partial); parent brings each key to
+    one layout (_align_partials), sums raw data per key, optionally calls
+    yastn_block, returns assembled out_data.
     Backward: parent re-runs yastn_block on saved merged data with autograd
-    enabled, extracts per-key grads via local backward, ships per-key grads to
-    workers; workers re-run their combos with autograd, call per-key partial
-    backward, return per-input grads. Parent sums input grads across workers.
+    enabled, extracts per-key grads via local backward, ships per-key grads
+    (in the forward's per-key layout) to workers; workers use the graph their
+    forward kept, or re-run their combos with autograd, call per-key partial
+    backward, return per-input grads. Parent sums input grads across
+    workers.
     """
 
     @staticmethod
@@ -579,6 +874,11 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
         pf_trim_per_combo = meta.get('pf_trim_per_combo')
         dim_overrides_per_combo = meta.get('dim_overrides_per_combo')
 
+        # With keep_graphs, a forward under autograd keeps the workers' graphs
+        # for the backwards of this node; otherwise every backward recomputes.
+        # The graphs are dropped with the node's saved tensors (sentinel below).
+        keep = meta['grad'] and meta['keep_graphs'] and not meta['checkpoint_loop']
+        active_idxs = [i for i, a in enumerate(worker_assignments) if a]
         # Dispatch forward to workers
         for w_idx in range(pool.n_workers):
             assigned = worker_assignments[w_idx]
@@ -592,40 +892,51 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 ncon_kwargs, assigned, pf_trim_per_combo, dim_overrides_per_combo)
             pool.cmd_qs[w_idx].put((
                 'forward', txn_id, serialized_inputs, ig_list, out_ig,
-                unroll, optimize, swap, worker_kwargs, assigned, None,
-                per_key_struct, meta['checkpoint_loop'],
+                unroll, optimize, swap, worker_kwargs, assigned,
+                per_key_struct, keep,
             ))
 
-        n_active = sum(1 for a in worker_assignments if a)
-        active_idxs = [i for i, a in enumerate(worker_assignments) if a]
+        n_active = len(active_idxs)
         per_worker_partials = []  # list of {key: serialized yastn dict}
         while len(per_worker_partials) < n_active:
             msg = pool.get_result(active_idxs)
-            kind, _rank, _txn, payload = msg
+            kind, _rank, _txn, payload = msg[:4]
             if _txn != txn_id:
                 # leftover from an earlier transaction that raised mid-drain
                 log.warning("discarding stale %s message from txn %s", kind, _txn)
                 continue
             if kind != 'forward_done':
+                if keep:  # the other workers may keep graphs no handle will drop
+                    _SavedGraphHandle(pool, {i: [txn_id] for i in active_idxs}).drop()
                 raise RuntimeError(f"worker forward failed: {msg}")
             per_worker_partials.append(payload)
 
-        # Workers zero-filled each partial to its per-key output struct, so all
-        # per-key tensors share shape and we sum raw torch data tensors directly
-        # (gathering each worker's contribution back to the original device).
-        merged_data = {}
-        for w_partials in per_worker_partials:
-            for key, ydict in w_partials.items():
-                d = ydict['data']
-                if str(d.device) != str(original_device):
-                    d = d.to(original_device)
-                if key in merged_data:
+        # Per key, the partials are summed as raw data. That needs one common
+        # layout: either every worker shipped the key in the same native layout
+        # (kept, so the output carries it), or the key falls back to the
+        # canonical per-key struct and native partials are transposed into it
+        # here. Contributions are gathered back to the original device.
+        key_meta = _align_partials(per_worker_partials, original_device, parent_config)
+        # Partials are released as they are added, and repeated keys are summed in place, so the
+        # parent holds about one output plus one incoming partial rather than all of them.
+        merged_data, owned = {}, set()  # owned: summed into a buffer of the parent's own
+        while per_worker_partials:
+            w_partials = per_worker_partials.pop()
+            for key in list(w_partials):
+                d = w_partials.pop(key)[0]['data'].to(original_device)
+                if key in owned:
+                    merged_data[key].add_(d)
+                elif key in merged_data:  # the first partial may be shared with a worker
                     merged_data[key] = merged_data[key] + d
+                    owned.add(key)
                 else:
                     merged_data[key] = d
+                del d
         merged_keys = sorted(merged_data.keys())
         if common_legs_axes is None:
             out_data = merged_data[()]
+            # Layout of the returned tensor (read by the dispatcher).
+            meta['out_meta'] = key_meta[()] or meta['full_struct']
         else:
             from . import Tensor
             from ..initialize import block as yastn_block
@@ -637,10 +948,26 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
             assembled = assembled.drop_leg_history()
             out_data = assembled._data
 
-        ctx.save_for_backward(*input_data_tensors,
-                              *(merged_data[k] for k in merged_keys))
+        # The merged per-key data is only needed to replay ``block`` in the
+        # multi-key backward; the single-key backward uses grad_out_data as is.
+        to_save = list(input_data_tensors)
+        if common_legs_axes is not None:
+            to_save.extend(merged_data[k] for k in merged_keys)
+        # Graphs kept by the workers under this forward's txn id are dropped
+        # when the saved tensors are released: by the first backward without
+        # retain_graph, or with the node. An empty sentinel tensor saved with
+        # the inputs carries the finalizer.
+        ctx.graph_handle = None
+        if keep:
+            ctx.graph_handle = _SavedGraphHandle(pool, {i: [txn_id] for i in active_idxs})
+            ctx.graph_handle.inputs = data_per_dev
+            sentinel = torch.empty(0)
+            weakref.finalize(sentinel, ctx.graph_handle.drop)
+            to_save.append(sentinel)
+        ctx.save_for_backward(*to_save)
         ctx.n_inputs = n_inputs
         ctx.merged_keys = merged_keys
+        ctx.key_meta = key_meta
         ctx.meta = meta
 
         return out_data
@@ -665,7 +992,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
 
         saved = ctx.saved_tensors
         input_data_tensors = saved[:n_inputs]
-        merged_data_saved = saved[n_inputs:]
+        merged_data_saved = saved[n_inputs:n_inputs + len(merged_keys)]
 
         # Extract per-key gradient: rerun the block step with autograd-enabled
         # leaves to split grad_out_data back into per-key chunks.
@@ -689,14 +1016,15 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                             if leaves[k].grad is not None}
 
         # Dispatch backward to workers with per-key grads.
-        # Note: do NOT pre-replicate inputs per device here. Workers must
-        # ``.detach().clone()`` the data anyway (for autograd-enabled re-run),
-        # so each worker creates its own clone regardless. Holding a parent-
-        # side per-device pre-replica alive throughout backward (PyTorch IPC
-        # requires the producer to outlive consumers) only adds one extra
-        # input-sized buffer per remote device — which can OOM on tight
-        # remote GPUs while not buying the IPC dedup that helps in forward.
+        # Note: do NOT pre-replicate inputs per device here. A worker on another
+        # device copies the inputs to its device on arrival and drops the copy
+        # after this backward; a parent-side per-device replica would have to stay
+        # alive throughout the backward (PyTorch IPC requires the producer to
+        # outlive consumers), one extra input-sized buffer per remote device.
         txn_id = pool.allocate_txn()
+        # No graph id once the handle is disarmed: nobody would drop that graph.
+        armed = ctx.graph_handle is not None and ctx.graph_handle._pool is not None
+        graph_id = ctx.txn_id if armed else None
         pf_trim_per_combo = meta.get('pf_trim_per_combo')
         dim_overrides_per_combo = meta.get('dim_overrides_per_combo')
         for w_idx in range(pool.n_workers):
@@ -711,23 +1039,31 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 ncon_kwargs, assigned, pf_trim_per_combo, dim_overrides_per_combo)
             pool.cmd_qs[w_idx].put((
                 'backward', txn_id, serialized_inputs, ig_list, out_ig,
-                unroll, optimize, swap, worker_kwargs, assigned, grad_per_key,
-                per_key_struct, meta['checkpoint_loop'],
+                unroll, optimize, swap, worker_kwargs, assigned,
+                per_key_struct, grad_per_key, ctx.key_meta, graph_id, meta['checkpoint_loop'],
             ))
 
         n_active = sum(1 for a in worker_assignments if a)
         active_idxs = [i for i, a in enumerate(worker_assignments) if a]
         per_worker_input_grads = []
-        while len(per_worker_input_grads) < n_active:
-            msg = pool.get_result(active_idxs)
-            kind, _rank, _txn, payload = msg
-            if _txn != txn_id:
-                # leftover from an earlier transaction that raised mid-drain
-                log.warning("discarding stale %s message from txn %s", kind, _txn)
-                continue
-            if kind != 'backward_done':
-                raise RuntimeError(f"worker backward failed: {msg}")
-            per_worker_input_grads.append(payload)
+        try:
+            while len(per_worker_input_grads) < n_active:
+                msg = pool.get_result(active_idxs)
+                kind, _rank, _txn, payload = msg[:4]
+                if _txn != txn_id:
+                    # leftover from an earlier transaction that raised mid-drain
+                    log.warning("discarding stale %s message from txn %s", kind, _txn)
+                    continue
+                if kind != 'backward_done':
+                    raise RuntimeError(f"worker backward failed: {msg}")
+                per_worker_input_grads.append(payload)
+        except BaseException:
+            # Drop the graphs the workers kept for this node now rather than
+            # when it dies (a failed worker dropped its own). A later backward
+            # recomputes.
+            if ctx.graph_handle is not None:
+                ctx.graph_handle.drop(final=False)
+            raise
 
         # Sum per-input grads across workers. Workers may live on different
         # GPUs, so gather each contribution to the original (input) device
@@ -749,10 +1085,18 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
 
 
 def _contract_with_sliced_unroll_mp(*args, unroll, optimize, checkpoint_loop=False,
-                                    swap=None, devices=None, mp_workers_per_device,
-                                    **kwargs):
+                                    keep_graphs=True, swap=None, devices=None,
+                                    mp_workers_per_device, **kwargs):
     """Multiprocess dispatcher for _contract_with_sliced_unroll. Supports both
-    single-key (no output unroll) and multi-key (output-unrolled) cases."""
+    single-key (no output unroll) and multi-key (output-unrolled) cases.
+
+    By default (``keep_graphs``, without ``checkpoint_loop``), under autograd,
+    each worker keeps its forward graph in its memory until the autograd node is
+    released (or :func:`release_slice_pool_cache`), and every backward of the
+    node runs on it. With ``keep_graphs=False`` or ``checkpoint_loop`` the
+    workers' forward runs without autograd and every backward recomputes each
+    worker's share (each slice combination checkpointed with
+    ``checkpoint_loop``)."""
     log.info("mp_unroll dispatch: mp_workers_per_device=%s devices=%s "
              "n_unroll_labels=%d", mp_workers_per_device, devices, len(unroll))
     alloc_conf = kwargs.pop('alloc_conf', None)
@@ -788,7 +1132,7 @@ def _contract_with_sliced_unroll_mp(*args, unroll, optimize, checkpoint_loop=Fal
             tensors, ig_list, out_ig, unroll, optimize, swap,
             collect_dim_overrides=per_combo_path)
         # Derive the assembly structs from input legs (no data contraction);
-        # workers always zero-fill and the cache is a pure performance memo.
+        # the cache is a pure performance memo.
         per_key_struct, full_struct, common_legs_axes = _derive_output_structs(
             tensors, ig_list, out_ig, unroll, surviving, parent_config)
         pool.cache_put(cache_key, (per_key_struct, full_struct, common_legs_axes,
@@ -831,12 +1175,15 @@ def _contract_with_sliced_unroll_mp(*args, unroll, optimize, checkpoint_loop=Fal
         'parent_config': parent_config,
         'original_device': original_device,
         'checkpoint_loop': checkpoint_loop,
+        'keep_graphs': keep_graphs,
         'pf_trim_per_combo': pf_trim_per_combo,
         'dim_overrides_per_combo': dim_overrides_per_combo,
+        'grad': torch.is_grad_enabled() and any(d.requires_grad for d in input_data_tensors),
     }
 
     out_data = _MultiprocSlicedUnrollFunction.apply(*input_data_tensors, meta)
-    # full_struct is derived from input legs in the dispatcher (above).
-    full_struct = meta['full_struct']
+    # The forward records the layout of a single-key output (possibly a pending
+    # transpose of full_struct); otherwise full_struct, derived from input legs.
+    out_meta = meta.get('out_meta', meta['full_struct'])
     from . import Tensor
-    return Tensor.from_dict({**full_struct, 'data': out_data}, config=parent_config)
+    return Tensor.from_dict({**out_meta, 'data': out_data}, config=parent_config)

@@ -619,3 +619,174 @@ def test_predict_k_block_capped_pair_falls_back_to_fixed_k(monkeypatch):
     assert env.k_fallback > 0 and env.k_capped == 0
     for a, b in zip(_output_data(env), _output_data(ref)):
         torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13)
+
+
+# Slices inside the workers (CTMOpts.halves_slices / absorb_slices / slice_devices): each worker runs a slice
+# pool of its own; two names of the CPU device give two slice workers.
+NESTED = {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0')}
+NESTED_SVD = {"policy": "fullrank", "D_total": 6, "tol": 1e-12, "fix_signs": True}
+
+
+def _dl_env():
+    """1x2 fermionic environment with physical legs: DoublePepsTensor sites, which the sliced einsum path covers."""
+    config = yastn.make_config(backend="torch", sym='U1', fermionic=True, default_device="cpu")
+    config.backend.random_seed(seed=1)
+    leg, phys = yastn.Leg(config, s=1, t=(0, 1), D=(2, 2)), yastn.Leg(config, s=1, t=(0, 1), D=(1, 1))
+    g = fpeps.SquareLattice(dims=(1, 2), boundary="infinite")
+    kets = {s: yastn.rand(config, legs=(leg, leg, leg.conj(), leg.conj(), phys)) for s in g.sites()}
+    env_leg = yastn.Leg(config, s=1, t=(-1, 0, 1), D=(2, 3, 2))
+    return fpeps.EnvCTM(fpeps.Peps(g, tensors=kets), init="rand", leg=env_leg)
+
+
+def _n_children(pid):
+    """Number of direct child processes of ``pid`` (Linux /proc)."""
+    import os
+    n = 0
+    for d in os.listdir('/proc'):
+        if d.isdigit():
+            try:
+                with open(f'/proc/{d}/stat') as f:
+                    n += int(f.read().rsplit(')', 1)[1].split()[1]) == pid
+            except OSError:
+                pass
+    return n
+
+
+def _two_sweeps(base, devices=None, record=None, opts_svd=NESTED_SVD, **kwargs):
+    """Two 'hv' sweeps (serial without devices); outputs, gradients, and the gradients of a second backward.
+    ``record``: a list that collects ``(stage, extra)`` of every stage forward submitted to the workers."""
+    torch = pytest.importorskip("torch")
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import update_AD_, get_or_create_pool
+    env = base.clone()
+    if record is not None:
+        pool = get_or_create_pool(list(devices), env.config)
+        submit = pool.submit
+        def recording_submit(rank, payload):
+            if payload[0].endswith("_fwd"):
+                record.append((payload[0].removesuffix("_fwd"), payload[2]))
+            return submit(rank, payload)
+        pool.submit = recording_submit
+    ts = [env.psi.ket[s] for s in env.sites()] + [getattr(env[s], n) for s in env.sites() for n in ENV_FIELDS]
+    leaves = [t._data.requires_grad_(True) for t in ts]
+    for _ in range(2):
+        if devices:
+            update_AD_(env, opts_svd=opts_svd, moves='hv', method='2x2', devices=list(devices), use_qr=False,
+                       parallelism='sites', **kwargs)
+        else:
+            env.update_(opts_svd=NESTED_SVD, moves='hv', method='2x2', use_qr=False, halves='einsum', **kwargs)
+    outputs = _output_data(env)
+    loss = _weighted_loss(outputs)
+    grads = torch.autograd.grad(loss, leaves, retain_graph=True)
+    repeated = torch.autograd.grad(loss, leaves)  # the fixed-point backward applies the same VJP many times
+    if record is not None:
+        pool.submit = submit
+    return [x.detach().clone() for x in outputs], list(grads), list(repeated)
+
+
+@pytest.mark.parametrize('checkpoint', [False, True])
+@pytest.mark.parametrize('svd_devices', [None, ('cpu', 'cpu')])
+def test_nested_slice_pool_matches_serial(checkpoint, svd_devices):
+    """Workers slicing their halves and new edges over their own slice pools (recompute or keep), with and
+    without the block SVDs spread over ``svd_devices``: outputs and gradients equal the unsliced serial sweeps;
+    the main process starts no slice pool; the stage-12 jobs carry ``svd_devices`` to the workers."""
+    torch = pytest.importorskip("torch")
+    from yastn.tensor._oe_blocksparse_mp import _pool_registry
+    base = _dl_env()
+    ref, gref, _ = _two_sweeps(base)
+    pools = set(_pool_registry)
+    kw = {**NESTED, 'halves_checkpoint': checkpoint, 'absorb_checkpoint': checkpoint}
+    osvd = {**NESTED_SVD, 'svd_devices': svd_devices} if svd_devices else NESTED_SVD
+    record = []
+    out, grads, repeated = _two_sweeps(base, ('cpu', 'cpu'), record=record, opts_svd=osvd, **kw)
+    assert set(_pool_registry) == pools
+    # the workers were asked to slice (and to spread their SVDs), not only gave the serial numbers
+    s12 = [e for s, e in record if s == 'stage12']
+    s3 = [e for s, e in record if s == 'stage3']
+    assert s12 and s3
+    assert all(e['halves'].get('slices') == 2 and tuple(e['halves'].get('devices')) == NESTED['slice_devices']
+               for e in s12)
+    assert all(e['absorb'] == 'einsum' and e['absorb_slices'] == 2 for e in s3)
+    if svd_devices:
+        assert all(tuple(e['opts_svd'].get('svd_devices')) == svd_devices for e in s12)
+    assert len(out) == len(ref)
+    for a, b in zip(out + grads + repeated, ref + gref + gref):  # summation order differs: rounding
+        torch.testing.assert_close(a, b, rtol=1e-10, atol=1e-10 * (b.abs().max().item() or 1.0))
+
+
+def test_nested_slice_pool_worker_exits_after_shutdown():
+    """A worker that started a slice pool of its own exits by itself, with code 0, after 'shutdown'
+    (a spawned process joins its non-daemon children before atexit, so the worker shuts its pools down)."""
+    import time
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    _two_sweeps(_dl_env(), ('cpu', 'cpu'), **NESTED)
+    procs = [link.proc for link in dist._pool.links]
+    assert all(_n_children(p.pid) >= 2 for p in procs)  # each worker runs its own slice pool
+    t0 = time.monotonic()
+    dist._shutdown_pool_on_exit()
+    assert time.monotonic() - t0 < 9  # a worker still alive is joined for 10 s, then terminated
+    assert [p.exitcode for p in procs] == [0, 0]
+
+
+def test_remote_worker_with_nested_slice_pool(monkeypatch):
+    """A worker reached through serve_workers (localhost) slices over a slice pool on its own node:
+    outputs and gradients equal the unsliced serial sweeps."""
+    import multiprocessing
+    import socket
+    torch = pytest.importorskip("torch")
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    monkeypatch.setenv("YASTN_DIST_CTM_AUTHKEY", "test")
+    with socket.socket() as s:
+        s.bind(("", 0))
+        port = s.getsockname()[1]
+    server = multiprocessing.get_context("spawn").Process(target=dist.serve_workers, args=(port,))
+    server.start()
+    try:
+        base = _dl_env()
+        ref, gref, _ = _two_sweeps(base)
+        record = []
+        out, grads, _ = _two_sweeps(base, ('cpu', f'localhost:{port}/cpu'), record=record, **NESTED,
+                                    halves_checkpoint=True, absorb_checkpoint=True)
+        assert any(e['halves'].get('slices') == 2 for s, e in record if s == 'stage12')
+        for a, b in zip(out + grads, ref + gref):
+            torch.testing.assert_close(a, b, rtol=1e-10, atol=1e-11 * (b.abs().max().item() or 1.0))
+        link = dist._pool.links[1]
+        dist._shutdown_pool_on_exit()
+        assert not link.reader.is_alive()  # the remote worker exited by itself, not by server.terminate()
+    finally:
+        dist._shutdown_pool_on_exit()
+        server.terminate()
+        server.join()
+
+
+def test_host_release_between_sweeps_keeps_the_pool(monkeypatch):
+    """release_pool_cache(host=True) (workers and their slice pools drop their host caches) between sweeps:
+    every worker is asked for the host release, whose body empties every yastn cache; the same workers stay
+    alive and the next sweeps give the same outputs and gradients."""
+    torch = pytest.importorskip("torch")
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    from yastn.tensor._oe_blocksparse_mp import _release_host_caches
+    sent, submit = [], dist._DistCTMPool.submit
+
+    def recording(self, rank, payload):
+        sent.append(payload)
+        return submit(self, rank, payload)
+    monkeypatch.setattr(dist._DistCTMPool, 'submit', recording)
+    base = _dl_env()
+    try:
+        out1, g1, _ = _two_sweeps(base, ('cpu', 'cpu'), **NESTED)
+        pool = dist._pool
+        sent.clear()
+        dist.release_pool_cache(host=True)
+        assert [p for p in sent if p[0] == 'empty_cache'] == [('empty_cache', True)] * len(pool.links)
+        assert all(link.alive() for link in pool.links)
+        a = base.psi.ket[base.sites()[0]]
+        a.fuse_legs(axes=((0, 1), 2, 3, 4), mode='hard')   # fills a yastn cache in this process
+        assert any(getattr(c, 'currsize', 0) for c in yastn.get_cache_info().values())
+        _release_host_caches()
+        assert all(getattr(c, 'currsize', 0) == 0 for c in yastn.get_cache_info().values())
+        out2, g2, _ = _two_sweeps(base, ('cpu', 'cpu'), **NESTED)
+        assert dist._pool is pool and all(link.alive() for link in pool.links)
+        for a, b in zip(out2 + g2, out1 + g1):
+            torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13 * (b.abs().max().item() or 1.0))
+    finally:
+        dist._shutdown_pool_on_exit()

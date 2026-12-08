@@ -319,7 +319,8 @@ def _update_core_D_(ctmrg_mp_context, env, move: str, opts: CTMOpts):
                 env[br].r, env[br].br, env[br].b, env.psi[br]))
             task_queue.put( ("projectors_stage1",
                              (i, site, ts_d, move),
-                             {'profiling_mode': opts.profiling_mode}) )
+                             {'profiling_mode': opts.profiling_mode,
+                              'halves': {'einsum': opts.halves == 'einsum'}}) )
 
         # blocking wait for all stage-1 to complete
         for _ in range(len(sites_proj)):
@@ -554,11 +555,12 @@ def projectors_stage1(out_queue, device,
     if profiling_mode in ["NVTX",]: _config.backend.cuda.nvtx.range_push(f"projectors_stage1")
     cor_tt, cor_bb, cor_ll, cor_rr= None, None, None, None
     res= ()
+    hkw = kwargs.get('halves', {})
     if any(x in move for x in 'lrh'):
-        cor_tt, cor_bb= halves_4x4_lhr(ts)
+        cor_tt, cor_bb= halves_4x4_lhr(ts, **hkw)
         res+= (cor_tt, cor_bb)
     if any(x in move for x in 'tvb'):
-        cor_ll, cor_rr= halves_4x4_tvb(ts)
+        cor_ll, cor_rr= halves_4x4_tvb(ts, **hkw)
         res+= (cor_ll, cor_rr)
     del ts
     res= tuple(_to_ipc_dict(r) for r in res)

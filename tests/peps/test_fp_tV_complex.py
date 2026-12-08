@@ -74,7 +74,8 @@ def cost_function_f(additional_imports, yastn_cfg, g, A, elems, slices : dict[tu
 
 def cost_function_fp(additional_imports, yastn_cfg, g, A, elems, slices : dict[tuple[int],tuple[slice,slice]], max_sweeps,\
                     ctm_init='dl', fix_signs=False,
-                    truncate_multiplets_mode='truncate', projector_svd_method='fullrank', checkpoint_move=False):
+                    truncate_multiplets_mode='truncate', projector_svd_method='fullrank', checkpoint_move=False,
+                    fp_extra=None, devices=None):
     # For each on-site tensor, corresponding element in slices is a pair,
     # where first entry specified slice in elems 1D-array while second entry specifies slice in target on-site tensor
     #
@@ -107,8 +108,8 @@ def cost_function_fp(additional_imports, yastn_cfg, g, A, elems, slices : dict[t
                                  'max_sweeps': max_sweeps,
                                  'method': "2x2",
                                  'use_qr': False, },
-                   ctm_opts_fp={'opts_svd': {'policy': 'fullrank'}}
-                   )
+                   ctm_opts_fp={'opts_svd': {'policy': 'fullrank'}, **(fp_extra or {})},
+                   devices=devices)
     #
     # sum of traces of even sectors across 1x1 RDMs
     loss = sum(rdm1x1(c, psi, env)[0][(0, 0)].trace() for c in psi.sites())
@@ -211,6 +212,68 @@ def test_1x1_D1_Z2_spinlessf_fp(ctm_init, truncate_multiplets_mode, projector_sv
     l0.backward()
 
     assert np.allclose(np.asarray(REF_1x1_D1_Z2_spinlessf_complex_grad), test_elems.grad.numpy(force=True), rtol=1e-03, atol=1e-05)
+
+
+@pytest.mark.parametrize("extra", [
+    {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0')},
+    {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0'),
+     'checkpoint_move': 'nonreentrant'},
+    {'halves_checkpoint': True, 'absorb_checkpoint': True},
+    {'checkpoint_move': 'nonreentrant'},
+    {'checkpoint_move': 'reentrant'}])
+def test_1x1_D1_Z2_spinlessf_fp_devices_unset(extra, additional_imports):
+    """Gauge-fixing step on the slice pool or under torch checkpoints, with FixedPointOpts.devices unset:
+    the backward must not use torch.func.vjp (torch.func rejects the pool's autograd Function and
+    checkpoints); the gradient equals that of the plain serial step.
+    Two names of the CPU device give a two-worker slice pool on CPU."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    neumann = {'max_sweeps': 3}  # a fixed number of Neumann VJPs
+    grads = []
+    try:
+        for extra in ({}, extra):
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**neumann, **extra}).backward()
+            grads.append(elems.grad)
+    finally:
+        _shutdown_all_pools()
+    assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
+
+
+def test_1x1_D1_Z2_spinlessf_fp_dist_nested_slices(additional_imports, monkeypatch):
+    """Distributed CTM (two CPU workers) whose worker slices its halves and new edges over a slice pool of
+    its own (recompute): the workers are asked to slice, and the fixed-point gradient equals that of the
+    serial path."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import _shutdown_pool_on_exit
+    sliced, submit = [], dist._DistCTMPool.submit
+
+    def recording(self, rank, payload):
+        if payload[0] == 'stage12_fwd' and payload[1]:  # autograd jobs: the fixed-point step
+            sliced.append(payload[2]['halves'].get('slices'))
+        return submit(self, rank, payload)
+    monkeypatch.setattr(dist._DistCTMPool, 'submit', recording)
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    neumann = {'max_sweeps': 3}  # a fixed number of Neumann VJPs
+    nested = {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0'),
+              'halves_checkpoint': True, 'absorb_checkpoint': True, 'parallelism': 'sites'}
+    grads = []
+    try:
+        for extra, devices in (({}, None), (nested, ['cpu', 'cpu'])):
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**neumann, **extra},
+                   devices=devices).backward()
+            grads.append(elems.grad)
+    finally:
+        _shutdown_pool_on_exit()
+        _shutdown_all_pools()
+    assert sliced and all(s == 2 for s in sliced)
+    assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
 
 ##### Z_2 3x3 Spinless fermions honeycomb #####
 REF_3x3_D1_Z2_spinlessf_complex_grad=[
