@@ -318,6 +318,29 @@ def test_fixed_point_devices_use_the_same_normalization():
         make_fixed_point_opts(devices=[])
 
 
+def test_backward_defaults_and_plumbed():
+    assert FixedPointOpts().backward_solver == 'gmres'
+    assert FixedPointOpts.from_legacy_dicts(None, {'backward_solver': 'neumann'}).backward_solver == 'neumann'
+    assert FixedPointOpts().gmres_stagnation == 0.05
+    o = FixedPointOpts.from_legacy_dicts(None, {'backward_solver': 'gmres', 'gmres_stagnation': 0.0})
+    assert o.gmres_stagnation == 0.0
+    assert FixedPointOpts().project_env_gauge is True
+    assert FixedPointOpts.from_legacy_dicts(None, {'project_env_gauge': False}).project_env_gauge is False
+    for bad in (-0.1, 1.0):
+        with pytest.raises(YastnError, match='gmres_stagnation'):
+            FixedPointOpts(gmres_stagnation=bad)
+
+
+def test_gmres_options_validated_and_accepted_from_either_dict():
+    for bad in ({'gmres_restart': 0}, {'gmres_max_iter': 0}, {'gmres_tol': 0.0}):
+        with pytest.raises(YastnError, match=next(iter(bad))):
+            FixedPointOpts(**bad)
+    o = FixedPointOpts.from_legacy_dicts({'backward_solver': 'gmres', 'gmres_tol': 1e-6}, {'gmres_tol': 1e-9})
+    assert o.backward_solver == 'gmres' and o.gmres_tol == 1e-9
+    assert 'gauge' not in to_dict(o)
+    assert all(name != 'gauge' for name, *_ in argspec(FixedPointOpts))
+
+
 @pytest.mark.parametrize('value', ['auto', 'sites', 'intra_site'])
 def test_accepted_parallelism(value):
     assert make_ctm_opts(parallelism=value).parallelism == value

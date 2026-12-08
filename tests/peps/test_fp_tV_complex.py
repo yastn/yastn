@@ -25,7 +25,7 @@ from yastn.tn.fpeps.envs.rdm import rdm1x1
 import numpy as np
 import warnings
 try:
-    from yastn.tn.fpeps.envs.fixed_pt import fp_ctmrg
+    from yastn.tn.fpeps.envs.fixed_pt import fp_ctmrg, NoFixedPointError
 except ImportError:
     warnings.warn("This test requires torch")
 
@@ -213,6 +213,95 @@ def test_1x1_D1_Z2_spinlessf_fp(ctm_init, truncate_multiplets_mode, projector_sv
 
     assert np.allclose(np.asarray(REF_1x1_D1_Z2_spinlessf_complex_grad), test_elems.grad.numpy(force=True), rtol=1e-03, atol=1e-05)
 
+@pytest.mark.parametrize("stagnation, max_iter", [(0.0, 200), (0.99, 200), (0.0, 3)])
+def test_1x1_D1_Z2_spinlessf_fp_gmres_stagnation(stagnation, max_iter, additional_imports, caplog, monkeypatch):
+    """GMRES backward: gmres_stagnation=0 (off) solves to tol and reproduces the reference
+    gradient; a stagnation threshold no restart cycle can meet stops after the first cycle.
+    For every exit (tol, stagnation, VJP budget) the logged VJP count is the number of VJPs
+    evaluated: the env-only ones of the cycles and one site VJP after the last cycle."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    test_elems = A[(0, 0)]._data.clone()
+    slices = {(0, 0): (slice(0, len(test_elems)), slice(0, len(test_elems)))}
+    test_elems.requires_grad_()
+    fp_extra = {'backward_solver': 'gmres', 'gmres_tol': 1e-12, 'gmres_restart': 2, 'gmres_max_iter': max_iter,
+                'gmres_stagnation': stagnation}
+
+    n_vjp = [0]
+    vjp = torch.func.vjp
+    def counting_vjp(fn, *args, **kwargs):
+        out, f = vjp(fn, *args, **kwargs)
+        if '_step_gauge' in getattr(fn, '__qualname__', ''):  # the constant gauge map chained to each VJP of the step
+            return out, f
+        def counted_f(*a):
+            n_vjp[0] += 1
+            return f(*a)
+        return out, counted_f
+    monkeypatch.setattr(torch.func, 'vjp', counting_vjp)
+
+    with caplog.at_level(logging.INFO, logger="FixedPoint"):
+        cost_f(test_elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+    stopped = [r.getMessage() for r in caplog.records if 'GMRES stagnated' in r.getMessage()]
+    cycles = [r for r in caplog.records if 'GMRES cycle' in r.getMessage()]
+    n_logged = [int(r.getMessage().split('GMRES backward ')[1].split()[0])
+                for r in caplog.records if 'GMRES backward ' in r.getMessage()]
+    assert n_logged == [n_vjp[0]]
+    assert int(cycles[-1].getMessage().split('GMRES cycle ')[1].split()[0]) + 1 == n_vjp[0]
+    if max_iter == 3:  # one cycle: two Krylov steps and the residual, then the site VJP
+        assert n_vjp[0] == 4 and len(cycles) == 1
+    elif stagnation:
+        assert len(stopped) == 1 and len(cycles) == 1
+        assert not any('did not reach tol' in r.getMessage() for r in caplog.records)
+    else:
+        assert not stopped and len(cycles) > 1
+        assert np.allclose(np.asarray(REF_1x1_D1_Z2_spinlessf_complex_grad), test_elems.grad.numpy(force=True),
+                           rtol=1e-03, atol=1e-05)
+
+
+@pytest.mark.parametrize("devices", [None, ['cpu']])
+def test_1x1_D1_Z2_spinlessf_fp_gmres_env_only(devices, additional_imports, caplog):
+    """GMRES backward with env-only Krylov and residual VJPs (torch.func path, and torch.autograd.grad with an
+    explicit device): one re-evaluation of the step in the gauge of the first evaluation reproduces the fixed
+    point as well as the first, and the gradient from the site VJP at the solution
+    equals the Neumann one and the reference."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    grads = {}
+    for solver, extra in (('gmres', {'gmres_tol': 1e-12}), ('neumann', {'max_sweeps': 300, 'corner_tol': 1e-15})):
+        elems = A[(0, 0)]._data.clone().requires_grad_()
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="FixedPoint"):
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, devices=devices,
+                   fp_extra={'backward_solver': solver, **extra}).backward()
+        grads[solver] = elems.grad
+    msgs = [r.getMessage() for r in caplog.records]
+    assert not any('re-evaluated' in m for m in msgs)  # Neumann: one full linearisation
+    assert np.allclose(np.asarray(REF_1x1_D1_Z2_spinlessf_complex_grad), grads['gmres'].numpy(force=True),
+                       rtol=1e-03, atol=1e-05)
+    assert torch.allclose(grads['gmres'], grads['neumann'], rtol=1e-8, atol=1e-9)
+
+
+def test_1x1_D1_Z2_spinlessf_fp_gmres_env_only_log(additional_imports, caplog):
+    """The env-only GMRES logs its step re-evaluation in the reused gauge and one site VJP at the solution."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    elems = A[(0, 0)]._data.clone().requires_grad_()
+    with caplog.at_level(logging.INFO, logger="FixedPoint"):
+        cost_f(elems, slices, max_sweeps=50, fix_signs=True,
+               fp_extra={'backward_solver': 'gmres', 'gmres_tol': 1e-12}).backward()
+    msgs = [r.getMessage() for r in caplog.records]
+    reeval = [m for m in msgs if 're-evaluated' in m]
+    assert len(reeval) == 1 and not any('does not match' in m for m in msgs)
+    again = float(reeval[0].split('fixed point to ')[1].split()[0])
+    first = float(reeval[0].split('first evaluation ')[1].split(')')[0])
+    assert again <= 2 * first + 1e-12
+    assert len([m for m in msgs if 'site VJP at the solution' in m]) == 1
+
 
 @pytest.mark.parametrize("extra", [
     {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0')},
@@ -230,16 +319,176 @@ def test_1x1_D1_Z2_spinlessf_fp_devices_unset(extra, additional_imports):
     from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
     A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
     slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
-    neumann = {'max_sweeps': 3}  # a fixed number of Neumann VJPs
+    gmres = {'backward_solver': 'gmres', 'gmres_tol': 1e-14, 'gmres_restart': 2, 'gmres_max_iter': 3}
     grads = []
     try:
         for extra in ({}, extra):
             elems = A[(0, 0)]._data.clone().requires_grad_()
-            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**neumann, **extra}).backward()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra}).backward()
             grads.append(elems.grad)
     finally:
         _shutdown_all_pools()
     assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
+
+
+def test_1x1_D1_Z2_spinlessf_fp_gmres_site_vjp_checkpointed(additional_imports, monkeypatch):
+    """GMRES backward on the slice pool without halves/absorb checkpoints: the env-only step evaluation keeps
+    the workers' graphs (sliced contractions without checkpoint_loop), the step re-evaluation for the site VJP
+    runs them checkpointed, and the gradient equals that of the plain serial step."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor import oe_blocksparse
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
+    calls, contract = [], oe_blocksparse.contract_with_unroll
+
+    def recording(*args, **kwargs):
+        if torch.is_grad_enabled() and kwargs.get('unroll'):
+            calls.append(bool(kwargs.get('checkpoint_loop')))
+        return contract(*args, **kwargs)
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    gmres = {'backward_solver': 'gmres', 'gmres_tol': 1e-12}
+    pool = {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0')}
+    grads = []
+    try:
+        for extra in ({}, pool):
+            if extra:
+                monkeypatch.setattr(oe_blocksparse, 'contract_with_unroll', recording)
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra}).backward()
+            grads.append(elems.grad)
+    finally:
+        _shutdown_all_pools()
+    assert False in calls and True in calls
+    first = calls.index(True)
+    assert not any(calls[:first]) and all(calls[first:])
+    assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
+
+
+@pytest.mark.parametrize("perturbed", [(3,), (3, 6)])
+def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, additional_imports, caplog, monkeypatch):
+    """GMRES backward with VJPs that do not act as one linear operator: the residual VJP of a cycle (the
+    third VJP: two Krylov steps, then the residual) returns a large perturbation. Once: the cycle is discarded,
+    repeated, and the solve converges to the unperturbed gradient. In the repeated cycle too: the backward
+    raises NoFixedPointError. The true residual and the Arnoldi estimate are logged after each cycle."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    fp_extra = {'backward_solver': 'gmres', 'gmres_tol': 1e-12, 'gmres_restart': 2, 'gmres_max_iter': 200}
+
+    ref = A[(0, 0)]._data.clone().requires_grad_()
+    cost_f(ref, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+
+    n_vjp = [0]
+    vjp = torch.func.vjp
+    def perturbing_vjp(fn, *args, **kwargs):
+        out, f = vjp(fn, *args, **kwargs)
+        if '_step_gauge' in getattr(fn, '__qualname__', ''):  # the constant gauge map chained to each VJP of the step
+            return out, f
+        def perturbed_f(*a):
+            n_vjp[0] += 1
+            res = f(*a)
+            if n_vjp[0] in perturbed:
+                g = torch.Generator().manual_seed(n_vjp[0])
+                noise = torch.randn(res[0].shape, dtype=res[0].dtype, generator=g)
+                res = (res[0] + 1e3 * (res[0].norm() + 1) * noise / noise.norm(),) + tuple(res[1:])
+            return res
+        return out, perturbed_f
+    monkeypatch.setattr(torch.func, 'vjp', perturbing_vjp)
+
+    elems = A[(0, 0)]._data.clone().requires_grad_()
+    with caplog.at_level(logging.INFO, logger="FixedPoint"):
+        if len(perturbed) == 1:
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+        else:
+            with pytest.raises(NoFixedPointError, match="second cycle"):
+                cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+    msgs = [r.getMessage() for r in caplog.records]
+    discarded = [m for m in msgs if 'GMRES discarded a cycle' in m]
+    assert len(discarded) == 1
+    assert any('Arnoldi estimate' in m for m in msgs)
+    if len(perturbed) == 1:
+        assert torch.allclose(elems.grad, ref.grad, rtol=1e-7, atol=1e-9)
+
+
+def test_gmres_cycle_verdict():
+    """A restart cycle is kept when its true residual does not rise; a rise up to 10 x its start (a rounding
+    floor) restores the previous iterate; a larger or non-finite one discards the cycle."""
+    from yastn.tn.fpeps.envs.fixed_pt import _gmres_cycle_verdict
+    assert _gmres_cycle_verdict(0.5, 1.0) == 'keep'
+    assert _gmres_cycle_verdict(1e-9, 1e-9) == 'keep'
+    assert _gmres_cycle_verdict(3e-8, 1e-8) == 'restore'
+    assert _gmres_cycle_verdict(2e-7, 1e-8) == 'discard'
+    assert _gmres_cycle_verdict(float('nan'), 1.0) == 'discard'
+    assert _gmres_cycle_verdict(float('inf'), 1.0) == 'discard'
+
+
+@pytest.mark.parametrize("solver", ['neumann', 'gmres'])
+def test_1x1_D1_Z2_spinlessf_fp_no_gauge_raises(solver, additional_imports, monkeypatch):
+    """No gauge found for the fixed-point step: loss.backward() raises NoFixedPointError."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tn.fpeps.envs import fixed_pt
+    monkeypatch.setattr(fixed_pt, 'find_gauge_multi_sites', lambda *args, **kwargs: None)
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    elems = A[(0, 0)]._data.clone().requires_grad_()
+    loss = cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={'backward_solver': solver})
+    with pytest.raises(NoFixedPointError, match="gauge"):
+        loss.backward()
+
+
+def test_1x1_D1_Z2_spinlessf_fp_sector_change_raises(additional_imports):
+    """A fixed-point step that changes the block structure of the environment (here: it truncates to a
+    smaller bond than the forward) has no gauge to the fixed point: loss.backward() raises NoFixedPointError."""
+    config_kwargs, torch, gradcheck = additional_imports
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    elems = A[(0, 0)]._data.clone().requires_grad_()
+    loss = cost_f(elems, slices, max_sweeps=50, fix_signs=True,
+                  fp_extra={'opts_svd': {'policy': 'fullrank', 'D_total': 2}})
+    with pytest.raises(NoFixedPointError, match="symmetry sectors"):
+        loss.backward()
+
+
+def test_1x1_D1_Z2_spinlessf_fp_gmres_reevaluation_new_gauge(additional_imports, caplog, monkeypatch):
+    """The GMRES re-evaluation of the step (for the site gradient) returns a corner with the opposite sign,
+    which the gauge of the first evaluation does not undo: the gauge is solved again from the re-evaluation
+    and the gradient equals the unperturbed one."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tn.fpeps.envs.fixed_pt import FixedPoint
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    fp_extra = {'backward_solver': 'gmres', 'gmres_tol': 1e-12}
+    ref = A[(0, 0)]._data.clone().requires_grad_()
+    cost_f(ref, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+
+    def corner_index(meta):  # data index of a corner tensor in the env meta
+        for k, v in meta.items():
+            if isinstance(v, dict):
+                if k == 'tl' and isinstance(v.get('data'), int):
+                    return v['data']
+                found = corner_index(v)
+                if found is not None:
+                    return found
+        return None
+
+    step, calls = FixedPoint.fixed_point_iter, [0]
+    def flipping_step(env_gauge, phase_dict, opts, env_dict, env_meta, env_slices, psi_meta, env_data, psi_data):
+        out, = step(env_gauge, phase_dict, opts, env_dict, env_meta, env_slices, psi_meta, env_data, psi_data)
+        calls[0] += 1
+        if calls[0] == 2:  # the re-evaluation with differentiable site tensors
+            start, size = env_slices[corner_index(env_meta)]
+            out = torch.cat([out[:start], -out[start:start + size], out[start + size:]])
+        return (out,)
+    monkeypatch.setattr(FixedPoint, 'fixed_point_iter', staticmethod(flipping_step))
+
+    elems = A[(0, 0)]._data.clone().requires_grad_()
+    with caplog.at_level(logging.INFO, logger="FixedPoint"):
+        cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+    assert calls[0] == 2
+    assert any('solving its gauge again' in r.getMessage() for r in caplog.records)
+    assert torch.allclose(elems.grad, ref.grad, rtol=1e-7, atol=1e-9)
 
 
 def test_1x1_D1_Z2_spinlessf_fp_dist_nested_slices(additional_imports, monkeypatch):
@@ -259,14 +508,14 @@ def test_1x1_D1_Z2_spinlessf_fp_dist_nested_slices(additional_imports, monkeypat
     monkeypatch.setattr(dist._DistCTMPool, 'submit', recording)
     A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
     slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
-    neumann = {'max_sweeps': 3}  # a fixed number of Neumann VJPs
+    gmres = {'backward_solver': 'gmres', 'gmres_tol': 1e-14, 'gmres_restart': 2, 'gmres_max_iter': 3}
     nested = {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0'),
               'halves_checkpoint': True, 'absorb_checkpoint': True, 'parallelism': 'sites'}
     grads = []
     try:
         for extra, devices in (({}, None), (nested, ['cpu', 'cpu'])):
             elems = A[(0, 0)]._data.clone().requires_grad_()
-            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**neumann, **extra},
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra},
                    devices=devices).backward()
             grads.append(elems.grad)
     finally:
@@ -274,6 +523,136 @@ def test_1x1_D1_Z2_spinlessf_fp_dist_nested_slices(additional_imports, monkeypat
         _shutdown_all_pools()
     assert sliced and all(s == 2 for s in sliced)
     assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
+
+
+@pytest.mark.parametrize("extra", [{},
+                                   {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2,
+                                    'slice_devices': ('cpu', 'cpu:0'), 'parallelism': 'sites'},
+                                   {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2,
+                                    'slice_devices': ('cpu', 'cpu:0'), 'parallelism': 'sites',
+                                    'halves_checkpoint': True, 'absorb_checkpoint': True}])
+def test_1x1_D1_Z2_spinlessf_fp_dist_gmres_env_only(extra, additional_imports, caplog, monkeypatch):
+    """GMRES backward on the distributed CTM path (two CPU workers; workers slicing
+    over a slice pool of their own, kept or recomputed graphs): the Krylov and residual VJPs run on a graph whose site tensors the workers
+    record as constants, the step is re-evaluated once with differentiable site tensors and a constant env, and
+    the gradient equals
+    the serial converged-Neumann one."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    masks, submit = [], dist._DistCTMPool.submit
+
+    def recording(self, rank, payload):
+        if payload[0] == 'stage12_fwd' and payload[1]:  # autograd jobs: the fixed-point step
+            masks.append(payload[5])
+        return submit(self, rank, payload)
+    monkeypatch.setattr(dist._DistCTMPool, 'submit', recording)
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    grads = {}
+    try:
+        for solver, fp, devices in (('neumann', {'max_sweeps': 300, 'corner_tol': 1e-15}, None),
+                                    ('gmres', {'gmres_tol': 1e-12, **extra}, ['cpu', 'cpu'])):
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="FixedPoint"):
+                cost_f(elems, slices, max_sweeps=50, fix_signs=True, devices=devices,
+                       fp_extra={'backward_solver': solver, **fp}).backward()
+            grads[solver] = elems.grad
+    finally:
+        dist._shutdown_pool_on_exit()
+        _shutdown_all_pools()
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any('(env-only graph)' in m for m in msgs)
+    assert len([m for m in msgs if 're-evaluated' in m]) == 1 and not any('does not match' in m for m in msgs)
+    # env-only evaluation: site tensors (the bra/ket data) held constant in every job. Re-evaluation: the env
+    # constant, so its first move's jobs get the complementary mask (later moves take env tensors that
+    # depend on the site tensors); no job of either evaluation has all inputs differentiable.
+    n = len(masks) // 2
+    env_masks, site_masks = masks[:n], masks[n:]
+    assert n > 0 and len(site_masks) == n and all(m == env_masks[0] for m in env_masks)
+    assert any(all(x != y for x, y in zip(env_masks[0], m)) for m in site_masks)
+    assert not any(all(m) for m in masks)
+    assert torch.allclose(grads['gmres'], grads['neumann'], rtol=1e-8, atol=1e-9)
+
+
+@pytest.mark.parametrize("solver", ['gmres', 'neumann'])
+def test_1x1_D1_Z2_spinlessf_fp_project_env_gauge(solver, additional_imports, caplog):
+    """project_env_gauge (default) on a gauge-invariant loss: nothing is removed, no gauge share is left,
+    and the gradient still matches the reference."""
+    import logging
+    config_kwargs, torch, gradcheck = additional_imports
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    test_elems = A[(0, 0)]._data.clone()
+    slices = {(0, 0): (slice(0, len(test_elems)), slice(0, len(test_elems)))}
+    test_elems.requires_grad_()
+    fp_extra = {'backward_solver': solver, 'gmres_tol': 1e-10}
+    with caplog.at_level(logging.INFO, logger="FixedPoint"):
+        cost_f(test_elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+    msg = [r.getMessage() for r in caplog.records if 'project_env_gauge removed' in r.getMessage()]
+    assert len(msg) == 1
+    removed = float(msg[0].split('removed fraction ')[1].split()[0])
+    optimality = float(msg[0].split('optimality |L^T w|/(|L||w|) ')[1].split(',')[0])
+    assert removed < 1e-6 and optimality < 1e-8
+    assert np.allclose(np.asarray(REF_1x1_D1_Z2_spinlessf_complex_grad), test_elems.grad.numpy(force=True),
+                       rtol=1e-03, atol=1e-05)
+
+
+@pytest.mark.parametrize("dtype", ["complex128", "complex64"])
+def test_env_gauge_tangent_projection(dtype, additional_imports):
+    """EnvGaugeTangent.project leaves a random env vector orthogonal to every gauge direction,
+    also for an env whose dtype differs from the config default; a zero vector stays zero."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tn.fpeps.envs.fixed_pt import EnvGaugeTangent
+    yastn_cfg = yastn.make_config(sym='Z2', fermionic=True, default_dtype="complex128", **config_kwargs)
+    g = fpeps.RectangularUnitcell(pattern=[[0, 1], [1, 0]])
+    leg = yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(1, 1))
+    psi = fpeps.Peps(g, tensors={s: yastn.rand(yastn_cfg, legs=[leg, leg, leg.conj(), leg.conj(),
+                                                                yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(1, 1))],
+                                               dtype=dtype)
+                                 for s in [(0, 0), (0, 1)]})
+    env = fpeps.EnvCTM(psi, init='eye', leg=yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(4, 4)))
+    env.ctmrg_(opts_svd={"D_total": 8}, max_sweeps=10)
+    gt = EnvGaugeTangent(env)
+    rdt, dev = gt.to_r(gt.x).dtype, gt.x.device
+    eps = 1e-8 if dtype == "complex128" else 1e-3
+    torch.manual_seed(0)
+    v = torch.randn(2 * gt.x.numel(), dtype=rdt, device=dev)
+    w, info = gt.project(v, tol=eps * 1e-4)
+    assert info['removed'] > 1e-2 and info['optimality'] <= eps * 1e-4
+    for _ in range(3):
+        Lz = gt.L(torch.randn(2 * (gt.nX + gt.nt), dtype=rdt, device=dev))
+        assert Lz.dtype == rdt
+        assert abs(float(w @ Lz)) < eps * float(w.norm() * Lz.norm())
+    w0, info0 = gt.project(torch.zeros_like(v))
+    assert float(w0.norm()) == 0.0 and info0['removed'] == 0.0
+
+
+def test_env_gauge_tangent_removes_small_component(additional_imports):
+    """EnvGaugeTangent.project leaves a gauge-free vector unchanged and removes a gauge component of
+    relative size 1e-6 added to it, to below 1e-10."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tn.fpeps.envs.fixed_pt import EnvGaugeTangent
+    yastn_cfg = yastn.make_config(sym='Z2', fermionic=True, default_dtype="complex128", **config_kwargs)
+    g = fpeps.RectangularUnitcell(pattern=[[0, 1], [1, 0]])
+    leg = yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(1, 1))
+    psi = fpeps.Peps(g, tensors={s: yastn.rand(yastn_cfg, legs=[leg, leg, leg.conj(), leg.conj(),
+                                                                yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(1, 1))])
+                                 for s in [(0, 0), (0, 1)]})
+    env = fpeps.EnvCTM(psi, init='eye', leg=yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(4, 4)))
+    env.ctmrg_(opts_svd={"D_total": 8}, max_sweeps=10)
+    gt = EnvGaugeTangent(env)
+    torch.manual_seed(1)
+    w, _ = gt.project(torch.randn(2 * gt.x.numel(), dtype=torch.float64))
+    w1, info = gt.project(w)
+    assert info['removed'] < 1e-10 and float((w1 - w).norm()) < 1e-10 * float(w.norm()), info
+    Lz = gt.L(torch.randn(2 * (gt.nX + gt.nt), dtype=torch.float64))
+    u = w + 1e-6 * float(w.norm()) * Lz / float(Lz.norm())
+    w2, info = gt.project(u)
+    assert 1e-7 < info['removed'] < 1e-5, info
+    assert float((w2 - w).norm()) < 1e-10 * float(w.norm())
+
 
 ##### Z_2 3x3 Spinless fermions honeycomb #####
 REF_3x3_D1_Z2_spinlessf_complex_grad=[

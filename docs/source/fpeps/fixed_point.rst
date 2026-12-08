@@ -20,8 +20,9 @@ The implicit-function theorem then gives the derivative of any observable
       \Big(1 - \frac{\partial f}{\partial C}\Big)^{-1}
       \frac{\partial f}{\partial A},
 
-where the inverse is expanded as a Neumann series
-:math:`\sum_{n \ge 0} (\partial f / \partial C)^n`.  This works only if the
+where the inverse is applied either as a Neumann series
+:math:`\sum_{n \ge 0} (\partial f / \partial C)^n` or by solving the linear system with
+GMRES (see `Backward pass`_).  This works only if the
 environment converges *element-wise*, which CTMRG alone does not guarantee:
 each sweep is free to change the gauge of the environment bonds (a unitary on
 each bond and a phase on each tensor).  The gauge is therefore fixed
@@ -38,45 +39,96 @@ does the following.
    :meth:`yastn.tn.fpeps.EnvCTM.ctmrg_` until the corner spectra stop changing
    (``corner_tol``) or ``max_sweeps`` is reached.  An optional stall detector
    (``stuck_block``) declares a solve non-convergent when the running minimum
-   of the corner change stops improving across blocks of sweeps.
+   of the corner change stops improving across blocks of sweeps; with
+   ``stuck_max_dC`` > 0 stagnation counts only while that minimum is above
+   ``stuck_max_dC``, so a solve slowly approaching ``corner_tol`` is not stopped.
    Importantly, ``max_de`` -- the largest change in environment element moduli
    between consecutive sweeps -- can stay finite while ``max_dsv``, which
    compares corner spectra, has already reached ``corner_tol``.  Both are
    fields of the ``CTMRG_out`` returned by
    :meth:`yastn.tn.fpeps.EnvCTM.iterate_`.
-   This is due to residual gauge freedom, which is why the next step is needed.
-2. **One more sweep.**  A single CTM step with the options in ``ctm_opts_fp``
-   (full-rank SVD, so that the step has a well-defined derivative) produces
-   ``env_new`` from the converged ``env_old``.
-3. **Gauge fixing.**  :func:`find_gauge_multi_sites` finds, for every site and
-   every edge direction, the bond gauge ``sigma`` relating the old and new
-   edge tensors ``T`` along a full row or column of the unit cell
-   (:func:`fast_env_T_gauge_multi_sites`, the leading-eigenvector method of
-   `arXiv:2311.11894 <https://arxiv.org/abs/2311.11894>`_).  The gauges are
-   collected in an :class:`EnvGauge`, applied to edges and corners by
-   :func:`apply_sigma`, and the residual per-tensor U(1) phase is extracted by
-   :func:`U1_phase` and applied with :func:`apply_U1_`.  The transformed
-   ``env_new`` then equals ``env_old`` element-wise.
-4. **Save.**  The converged environment and the gauge are stored for the
-   backward pass; the environment tensors are returned as one flat
-   ``torch`` tensor so that autograd tracks them.
+   This is due to residual gauge freedom, which the backward pass fixes (see below).
+2. **Save.**  The converged environment is stored for the backward pass; the
+   environment tensors are returned as one flat ``torch`` tensor so that autograd
+   tracks them.
 
-If any step fails, a :class:`NoFixedPointError` is raised (CTM does not
-converge, the symmetry sectors of the edge tensors change between sweeps, or
-no gauge is found).
+A :class:`NoFixedPointError` is raised if CTM does not converge.
 
 Backward pass
 -------------
 
-:meth:`FixedPoint.backward` builds the gauge-fixed sweep
-:meth:`FixedPoint.fixed_point_iter`, i.e. one CTM step followed by the saved
-``sigma`` and phase transformations, as a function of the environment data
-and the PEPS data, and takes its vector-Jacobian products.  The gauge transformation part
-is detached from the computation graph.
-The `Neumann series <https://en.wikipedia.org/wiki/Neumann_series>`_ is summed until
-the increment falls below ``corner_tol``, or it has not decreased for ``neumann_patience`` consecutive steps
-(the best estimate so far is then kept), or until ``max_sweeps`` steps.
-The series converges only when the spectral radius of :math:`\partial f/\partial C` is below one, which is not guaranteed by the forward convergence.
+:meth:`FixedPoint.backward` first evaluates one CTM step with the options in ``ctm_opts_fp``
+(full-rank SVD, so that the step has a well-defined derivative) on the converged environment
+and fixes the gauge of its output:
+
+* :func:`find_gauge_multi_sites` finds, for every site and every edge direction, the bond gauge
+  ``sigma`` relating the old and new edge tensors ``T`` along a full row or column of the unit
+  cell (:func:`fast_env_T_gauge_multi_sites`, the leading-eigenvector method of
+  `arXiv:2311.11894 <https://arxiv.org/abs/2311.11894>`_).  The gauges are collected in an
+  :class:`EnvGauge` and applied to edges and corners by :func:`apply_sigma`; the residual
+  per-tensor U(1) phase is extracted by :func:`U1_phase` and applied with :func:`apply_U1_`.
+  The transformed output then equals the converged environment element-wise.
+* A precomputed :class:`EnvGauge` can be passed instead (``fp_ctmrg(..., gauge=...)`` or
+  ``FixedPointOpts.gauge``); only the U(1) phases are then recomputed.  If the supplied gauge
+  leaves any environment tensor further than ``1e-6`` (relative) from the converged one, it is
+  discarded with a warning and the gauge is solved for.  For an environment replicated from a smaller unit
+  cell, the gauge of the small cell copied site by site is the gauge of the large one, which skips
+  the eigen-solves on the large cell.
+
+The gauge is solved from the same evaluation that is linearised, so the gauge-fixed step
+reproduces the fixed point whatever gauge choices the step itself makes (for example
+singular-vector phases that rounding can flip).  If the block structure (symmetry sectors) of
+the environment changes in this step, or no gauge is found, :class:`NoFixedPointError` is raised
+from ``loss.backward()``.  The forward does not run this step, so a forward without gradient (e.g.
+a line search under ``torch.no_grad()``) can accept an environment whose step then fails in the
+next backward.
+
+The CTM step, :meth:`FixedPoint.fixed_point_iter`, is a function of the environment data and the
+PEPS data; called by the backward it returns the raw step output, and the gauge transformation is
+applied to that output as a constant linear map.  The backward takes the vector-Jacobian products
+of this gauge-fixed step.
+With :math:`J = \partial f/\partial C`, the backward solves
+:math:`(1 - J^T)\,\lambda = g`, where :math:`g` is the cotangent of the
+environment, and returns :math:`(\partial f/\partial A)^T \lambda`.
+``backward_solver`` selects the method:
+
+``'neumann'``
+    The `Neumann series <https://en.wikipedia.org/wiki/Neumann_series>`_ is summed until
+    the increment falls below ``corner_tol``, or it has not decreased for ``neumann_patience``
+    consecutive steps (the best estimate so far is then kept), or until ``max_sweeps`` steps.
+    The series converges only when the spectral radius of :math:`J` is below one, which is not
+    guaranteed by the forward convergence.
+
+``'gmres'`` (default)
+    Restarted GMRES on the real view of the vector-Jacobian product (the CTM step is not
+    holomorphic, so :math:`x \mapsto J^T x` is only R-linear).  It does not need the spectral
+    radius of :math:`J` below one, so it can converge where the Neumann series crawls or diverges;
+    as any restarted GMRES it is not guaranteed to converge, and a component of :math:`g` outside
+    the range of :math:`1 - J^T` (e.g. along the env-gauge directions, see ``project_env_gauge``)
+    sets a floor for the residual.  ``gmres_tol`` is the target relative residual,
+    ``gmres_restart`` the Krylov dimension of a cycle and ``gmres_max_iter`` the budget of
+    vector-Jacobian products (the true residual closing a cycle and the final gradient can add
+    up to two more).  With ``gmres_stagnation`` > 0 (default 0.05) the solve stops, and
+    returns its current iterate, once a cycle improves the relative residual by less than that
+    fraction.  The Krylov iterations apply only the environment part of the vector-Jacobian
+    product, with the site tensors detached; after the solve the step is evaluated once more the
+    other way round, with differentiable site tensors and a constant environment, in the same gauge
+    (solved again if that gauge misses the re-evaluated step), and one site-only product at the
+    solution gives the site gradient.  On the ``torch.autograd.grad`` path that re-evaluation is
+    checkpointed (``halves_checkpoint`` and ``absorb_checkpoint`` forced on), as it is used once.  After every
+    cycle the true residual is computed and logged next to the Arnoldi estimate.  A cycle whose
+    true residual ends non-finite or above 10 x the residual it started from is discarded and
+    repeated once from the previous iterate; a second such cycle raises
+    :class:`NoFixedPointError`.  A cycle that ends above its start by less (the residual floor of
+    the working precision) is discarded too, and the solve stops there as stagnated, with a warning.
+
+With ``project_env_gauge=True`` (default) the cotangent :math:`g` is first projected onto the complement
+of the unitary env-bond gauge directions (one anti-Hermitian generator per bond and charge
+sector, and a complex scale per env tensor).  The cotangent of a gauge-invariant observable has
+no such component, so the projection removes only numerical noise.  It is one least-squares (CGLS)
+solve; the removed fraction and the optimality :math:`|L^T w|/(|L|\,|w|)` of the result :math:`w`
+(:math:`L`: the map from gauge generators to env tangents) are logged as a check.
+
 The result is the gradient with respect to the raw PEPS tensors in the order of ``site2index``.
 
 
@@ -107,12 +159,23 @@ gradient tolerance from its ``corner_tol``. Raising the forward sweep budget the
 the backward series more terms, which is usually what you want; setting them apart is done by naming
 them in ``ctm_opts_fp``.
 
-One backward control has no forward counterpart and so is its own option:
+The backward controls have no forward counterpart and so are their own options:
 
 ``neumann_patience``
     How many Neumann iterations may pass without the gradient estimate improving before the series
     is judged non-contracting and stopped, returning the best estimate rather than the diverged
     tail. The default is 10.
+
+``backward_solver``, ``gmres_tol``, ``gmres_restart``, ``gmres_max_iter``, ``gmres_stagnation``
+    The linear solver of the backward and its controls (see `Backward pass`_).
+
+``project_env_gauge``
+    Project the env-gauge directions out of the backward's right-hand side (default ``True``).
+
+``gmres_basis_device``
+    Device holding the GMRES vectors (Krylov basis, right-hand side, residual, solution), e.g.
+    ``'cpu'``; only the vector entering a vector-Jacobian product and its result visit the GPU.
+    ``None`` (default) keeps them on the device of the right-hand side.
 
 The resolved form of this is :class:`yastn.tn.fpeps.envs.FixedPointOpts`, which can be passed
 directly as ``opts=`` instead of the two dicts. See :doc:`ctm_options`.
@@ -122,7 +185,7 @@ Running on several devices
 --------------------------
 
 Passing ``devices=[...]`` with more than one entry routes the forward
-convergence, the extra CTM step and the backward's vector-Jacobian products through the
+convergence, the backward's CTM step and its vector-Jacobian products through the
 distributed CTM workers of :mod:`yastn.tn.fpeps.envs._env_ctm_dist_mp_AD`.
 The ``parallelism`` option controls their scheduling: ``'sites'`` keeps each
 site's work together, ``'intra_site'`` schedules projector branches and
@@ -208,7 +271,9 @@ with the same inheritance.
 
 It is a **separate implementation**, not a thin wrapper: the gauge-fixing works on the single
 C and T tensor rather than a full unit cell, and its Neumann loop uses a different stopping
-heuristic. Do not assume a change to one applies to the other.
+heuristic.  As in the general variant, the forward only converges the environment and the backward
+solves the gauge (one ``sigma`` and the phases of T and C) from the same CTM step it differentiates. Do not assume a change to one applies to the
+other.
 
 
 Example
@@ -270,10 +335,10 @@ needs the usual ``if __name__ == '__main__'`` guard::
                 # reuse the previous environment as the starting point
                 env = fp_ctmrg(env, ctm_opts_fwd=ctm_opts_fwd,
                                ctm_opts_fp=ctm_opts_fp, devices=devices)
-            except NoFixedPointError as e:
+                loss = energy_per_site(psi, env)          # any observable of env
+                loss.backward()                           # IFT gradient into `params`
+            except NoFixedPointError as e:                # from the forward or the backward
                 raise                                     # or perturb psi and retry
-            loss = energy_per_site(psi, env)              # any observable of env
-            loss.backward()                               # IFT gradient into `params`
             return loss
 
         for step in range(100):

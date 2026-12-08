@@ -204,3 +204,30 @@ def test_finalizer_queues_drops(config_kwargs):
     finally:
         for q in pool.cmd_qs:
             del q.put
+
+
+@torch_only
+@pytest.mark.parametrize("checkpoint", [True, False])
+@pytest.mark.parametrize("case", ["covering", "output_unroll"])
+def test_pool_partial_requires_grad(config_kwargs, case, checkpoint):
+    """Only A requires grad: the workers make a leaf of A alone (B is plain data there) and the gradient of
+    A equals the serial one."""
+    from yastn.tensor._oe_blocksparse_mp import _contract_with_sliced_unroll_mp
+    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_device': 'cpu'})
+    leg_i, leg_j, leg_k = _legs(cfg)
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
+    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
+    unroll = {'j': _halves(leg_j)} if case == "covering" else {'i': yastn.make_sliced_legs(leg_i)}
+    out_ig = ('k', 'i')
+    path, _ = yastn.get_contraction_path(A, ('i', 'j'), B, ('j', 'k'), out_ig)
+    a, b, ra, rb = A.clone(), B.clone(), A.clone(), B.clone()
+    a.requires_grad_(True)
+    ra.requires_grad_(True)
+    res = _contract_with_sliced_unroll_mp(a, ('i', 'j'), b, ('j', 'k'), out_ig, unroll=unroll, optimize=path,
+                                          checkpoint_loop=checkpoint, keep_graphs=not checkpoint,
+                                          devices=['cpu'], mp_workers_per_device=2)
+    ref = yastn.contract_with_unroll(ra, ('i', 'j'), rb, ('j', 'k'), out_ig, unroll=unroll, optimize=path)
+    assert float(yastn.norm(res - ref)) < tol
+    for _ in range(2):  # without checkpoint, the second backward runs on the kept graphs
+        R = yastn.rand(config=cfg, legs=ref.get_legs(), n=ref.n)
+        _assert_close(_vjp(res, R, (a._data,)), _vjp(ref, R, (ra._data,)))

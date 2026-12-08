@@ -90,6 +90,27 @@ def _concat_data(env_data):
         numel += len(t)
     return torch.cat(env_data), slice_list
 
+def _layout(meta):
+    '''
+    ``meta`` of :func:`split_data_and_meta` without the configs: the block structure that fixes the layout
+    of the data.
+    '''
+    return {k: _layout(v) if isinstance(v, dict) else v for k, v in meta.items() if k != 'config'}
+
+
+def _gmres_cycle_verdict(relres, start):
+    '''
+    Fate of a GMRES restart cycle from its true relative residual at the end (``relres``) and at the start
+    (``start``): 'discard' a non-finite residual or one above 10 x the start (the cycle's VJPs did not act
+    as one linear operator; it is repeated once from the previous iterate), 'restore' the previous iterate
+    after a smaller increase (the residual floor of the working precision, where the Arnoldi estimate keeps
+    falling while the true residual is rounding noise), 'keep' otherwise.
+    '''
+    if not math.isfinite(relres) or relres > 10 * start:
+        return 'discard'
+    return 'restore' if relres > start else 'keep'
+
+
 def _split_data(data1d, slice_list):
     '''
     Recover a tuple of tensors from a 1d tensor and a given slice_list.
@@ -439,8 +460,17 @@ def fast_env_T_gauge_multi_sites(config, T_olds, T_news):
             rho_data, _ = split_data_and_meta(d_rho)
             return rho_data[0]
 
-        A = LinearOperator((v0.size, v0.size), matvec=mv, rmatvec=vm)
-        w, vs = eigs(A, k=1, which='LM', ncv=ncv, maxiter=eigs_maxiter)
+        if v0.size <= 2:
+            # ARPACK needs k < N - 1; a product state (D=1) can have a 1-dim env bond.
+            # Dense eig of the explicitly built operator instead.
+            eye_np = np.eye(v0.size, dtype=complex if Ts[0].is_complex() else float)
+            M = np.column_stack([np.asarray(mv(eye_np[:, i])) for i in range(v0.size)])
+            ev, V = np.linalg.eig(M)
+            i = int(np.argmax(np.abs(ev)))
+            w, vs = ev[i:i + 1], V[:, i:i + 1]
+        else:
+            A = LinearOperator((v0.size, v0.size), matvec=mv, rmatvec=vm)
+            w, vs = eigs(A, k=1, which='LM', ncv=ncv, maxiter=eigs_maxiter)
         return w, Tensor.from_dict(combine_data_and_meta((to_tensor(vs[:, 0]),), meta_R))
 
     def normalize_QR(Q, R):
@@ -563,6 +593,106 @@ def apply_sigma(env, env_gauge):
 
     return fixed_env
 
+class EnvGaugeTangent:
+    r"""
+    Gauge directions of a CTM environment, as a linear map L from generators to env-space tangents.
+
+    Generators: an anti-Hermitian (unitary-gauge tangent) X on every env bond, block-diagonal in the
+    charge sectors, entering as ``apply_sigma(env, I + X)`` to first order; plus one complex scale
+    (phase and modulus) per env tensor. An exactly gauge-invariant loss has a cotangent orthogonal to
+    the range of L (real inner product Re <a, b>), so :meth:`project` removes that component.
+    Built from env contractions only, no CTM step.
+    """
+
+    def __init__(self, env):
+        self.env = env
+        self.keys = [(s, d) for s in env.sites() for d in "tlbr"]
+        legs = {}
+        for k in self.keys:
+            l = getattr(env[k[0]], k[1]).get_legs(axes=0)   # sigma (site, d) acts on leg 0 of T_d(site)
+            legs[k] = (l, l.conj())
+        self.I = {k: eye(env.config, legs=legs[k], isdiag=False) for k in self.keys}
+        self.R = {k: zeros(env.config, legs=legs[k]) for k in self.keys}   # block structure of X
+        self.x, self.slices = self._flat(env)
+        self.cplx = self.x.is_complex()
+        self.nX = sum(t._data.numel() for t in self.R.values())
+        self.nt = len(self.slices)
+
+    @staticmethod
+    def _flat(env):
+        data, _ = split_data_and_meta(env.to_dict(level=0)["env"])
+        return _concat_data(data)
+
+    def to_r(self, v):
+        return (torch.view_as_real(v) if self.cplx else v).reshape(-1)
+
+    def _from_r(self, v):
+        return torch.view_as_complex(v.reshape(-1, 2)) if self.cplx else v
+
+    def L(self, z):
+        """real generator vector z (X data, then one scale per env tensor) -> real env tangent."""
+        zc = self._from_r(z)
+        gp, gm = EnvGauge(self.env.geometry), EnvGauge(self.env.geometry)
+        X, off = {}, 0
+        for k in self.keys:
+            t = self.R[k].copy()
+            nb = t._data.numel()
+            t._data = zc[off:off + nb]
+            off += nb
+            X[k] = t - t.H
+        for site in self.env.sites():
+            gp[site] = Gauge(*[self.I[(site, d)] + X[(site, d)] for d in "tlbr"])
+            gm[site] = Gauge(*[self.I[(site, d)] - X[(site, d)] for d in "tlbr"])
+        # apply_sigma is bilinear in the gauges: the central difference is exactly the linear part
+        out = 0.5 * (self._flat(apply_sigma(self.env, gp))[0] - self._flat(apply_sigma(self.env, gm))[0])
+        theta = zc[off:]
+        scale = torch.cat([theta[i].expand(n) for i, (_, n) in enumerate(self.slices)])
+        return self.to_r(out + scale * self.x)
+
+    def LT(self, v):
+        n = (2 if self.cplx else 1) * (self.nX + self.nt)
+        with torch.enable_grad():
+            z = torch.zeros(n, dtype=v.dtype, device=v.device, requires_grad=True)
+            return torch.autograd.grad(torch.dot(self.L(z), v), z)[0]
+
+    def _lsq(self, v, tol, max_iter):
+        """
+        min_z |v - L z| by CGLS; returns (L z, iterations, |L^T s| / (|L| |s|) at the stop). CGLS, not CG on the normal equations: the
+        generator parametrization is redundant (L^T L is singular), and on an already gauge-free v
+        (L^T v at round-off) normal-equation CG is unstable. Stops when
+        |L^T s| <= tol |L| |s| (LSQR rule, |L| estimated on the fly), s = v - L z.
+        """
+        s = v.clone()
+        r = self.LT(s)
+        p, gam, normL, it = r.clone(), float(r @ r), 0.0, 0
+        while it < max_iter and gam > 0.0:
+            q = self.L(p)
+            qq = float(q @ q)
+            normL = max(normL, math.sqrt(qq / float(p @ p)))
+            if math.sqrt(gam) <= tol * normL * float(s.norm()) or qq == 0.0:
+                break
+            alpha = gam / qq
+            s = s - alpha * q
+            r = self.LT(s)
+            gn = float(r @ r)
+            p, gam = r + (gn / gam) * p, gn
+            it += 1
+        scale = normL * float(s.norm())
+        return v - s, it, (math.sqrt(gam) / scale if scale > 0.0 else 0.0)
+
+    def project(self, v, tol=1e-12, max_iter=1000):
+        """
+        v (real view of an env cotangent) -> (v minus its gauge component, info). info: removed fraction
+        |P v|/|v|, iterations, and the optimality |L^T w| / (|L| |w|) of the result w (0 when w has no
+        gauge component left).
+        """
+        vn = float(v.norm())
+        if vn == 0.0:
+            return v, {'removed': 0.0, 'optimality': 0.0, 'iters': 0}
+        gv, it, opt = self._lsq(v, tol, max_iter)
+        return v - gv, {'removed': float(gv.norm()) / vn, 'optimality': opt, 'iters': it}
+
+
 def extract_phase(v1, v2):
     # Given v1 = v2 e^{1j * phi}, find phi.
     v1, v2 = torch.as_tensor(v1, dtype=torch.complex128), torch.as_tensor(v2, dtype=torch.complex128)
@@ -587,28 +717,38 @@ def apply_U1_(env, phases_dict):
             t._data = t._data * torch.exp(1j*phase).to(t._data.dtype)
             setattr(env[site], dirn, t)
 
-def find_gauge_multi_sites(env_old, env, verbose=False):
-    zero_modes_dict = {}
-    env_gauge = {}
-    for site in env.sites():
-        site_ind = env.site2index(site)
-        for k, (N, d) in zip(["t", "l", "b", "r"], [(env.Ny, "r"), (env.Nx, "t"), (env.Ny, "l"), (env.Nx, "b")]):
-            tmp_site = site
-            T_olds, T_news = [], []
-            for _ in range(N):
-                T_olds.append(getattr(env_old[tmp_site], k))
-                T_news.append(getattr(env[tmp_site], k))
-                tmp_site = env.nn_site(tmp_site, d)
+def find_gauge_multi_sites(env_old, env, verbose=False, gauge=None):
+    # gauge: a precomputed EnvGauge of env (e.g. copied from a smaller unit cell) used in place of the
+    # eigen-solves; only the U(1) phases are recomputed. If it leaves any T or C tensor further than
+    # 1e-6 (relative) from env_old, it is discarded and the gauge is solved for. None (default) solves for it.
+    if gauge is None:
+        zero_modes_dict = {}
+        for site in env.sites():
+            site_ind = env.site2index(site)
+            for k, (N, d) in zip(["t", "l", "b", "r"], [(env.Ny, "r"), (env.Nx, "t"), (env.Ny, "l"), (env.Nx, "b")]):
+                tmp_site = site
+                T_olds, T_news = [], []
+                for _ in range(N):
+                    T_olds.append(getattr(env_old[tmp_site], k))
+                    T_news.append(getattr(env[tmp_site], k))
+                    tmp_site = env.nn_site(tmp_site, d)
 
-            zero_modes = fast_env_T_gauge_multi_sites(env.psi.config, T_olds, T_news)
-            if len(zero_modes) == 0:
-                return None
-            zero_modes_dict[(site_ind, k)] = zero_modes
-
-    env_gauge = generate_gauge_sigma(env, zero_modes_dict)
+                zero_modes = fast_env_T_gauge_multi_sites(env.psi.config, T_olds, T_news)
+                if len(zero_modes) == 0:
+                    return None
+                zero_modes_dict[(site_ind, k)] = zero_modes
+        env_gauge = generate_gauge_sigma(env, zero_modes_dict)
+    else:
+        env_gauge = gauge
     fixed_env = apply_sigma(env, env_gauge)
     phase_dict = U1_phase(env_old, fixed_env)
     apply_U1_(fixed_env, phase_dict)
+    if gauge is not None:
+        miss = max(((getattr(fixed_env[s], d) - getattr(env_old[s], d)).norm() / getattr(env_old[s], d).norm()).item()
+                   for s in fixed_env.sites() for d in ("t", "l", "b", "r", "tl", "bl", "br", "tr"))
+        if not miss <= 1e-6:   # also catches NaN
+            log.warning(f"supplied gauge misses the fixed point by {miss:.2e} (> 1e-6); solving for the gauge")
+            return find_gauge_multi_sites(env_old, env, verbose=verbose, gauge=None)
 
     if verbose:
         cardinal = ("t", "l", "b", "r")          # 4 legs  (order fixed)
@@ -626,14 +766,13 @@ def fp_ctmrg(env: EnvCTM,
             ctm_opts_fwd: dict | None = None,
             ctm_opts_fp: dict | None = None,
             devices=None, *,
-            opts: FixedPointOpts | None = None) -> EnvCTM:
+            opts: FixedPointOpts | None = None, gauge=None) -> EnvCTM:
     r"""
     Compute the fixed-point environment for the given state using CTMRG.
-    First, run CTMRG until convergence then find the gauge transformation guaranteeing element-wise
-    convergence of the environment tensors.
-    Enables backward differentiation through the fixed-point iteration to compute the gradients of the environment tensors 
-    with respect to the state parameters, via `Neumann series expansion
-    <https://en.wikipedia.org/wiki/Neumann_series>`_ of the fixed-point iteration.
+    The forward runs CTMRG until convergence. The backward performs one more CTM step at the fixed point,
+    finds the gauge transformation under which that step reproduces the environment element-wise, and
+    differentiates through the gauge-fixed step, solving the linear system of the implicit-function theorem
+    with a `Neumann series <https://en.wikipedia.org/wiki/Neumann_series>`_ or GMRES (``backward_solver``).
 
     Parameters
     ----------
@@ -662,6 +801,12 @@ def fp_ctmrg(env: EnvCTM,
     opts: FixedPointOpts | None
         The two option dicts above, pre-resolved. Takes precedence when given.
 
+    gauge: EnvGauge | None
+        Precomputed gauge of the fixed point, used in place of the gauge eigen-solves; only the U(1)
+        phases are recomputed. If it does not map the CTM step onto the fixed point (relative miss
+        above 1e-6 on any tensor), it is discarded with a warning and the gauge is solved for.
+        Overrides ``opts.gauge``.
+
     Returns
     -------
     EnvCTM
@@ -671,6 +816,8 @@ def fp_ctmrg(env: EnvCTM,
         opts = FixedPointOpts.from_legacy_dicts(ctm_opts_fwd, ctm_opts_fp, devices)
     elif devices is not None:
         opts = replace(opts, devices=tuple(devices))
+    if gauge is not None:
+        opts = replace(opts, gauge=gauge)
     # NOTE order MUST match the backward's gradient order. FixedPoint.backward
     # returns dA in the order of _psi_data = split_data_and_meta(env.to_dict()['psi']),
     # which walks _site_data with sorted() keys, i.e. sorted by site2index (the unique
@@ -688,8 +835,40 @@ def fp_ctmrg(env: EnvCTM,
     return env
 
 
+def _step_gauge(out, env_ts, env_dict, env_meta, env_slices, gauge=None):
+    r"""
+    Gauge of one CTM step at the fixed point: solve the gauge (sigma per bond, U(1) phase per tensor) that maps
+    the step's output ``out`` onto the fixed point ``env_ts`` (both flat env data) and return it as a constant
+    linear map on flat env data. Solved from the same evaluation of the step that is linearised, so the map
+    absorbs any gauge choice of that evaluation (e.g. phases of singular vectors fixed by an argmax pivot, which
+    rounding-level differences between two evaluations can flip). ``gauge``: see find_gauge_multi_sites.
+    Returns the map and the relative distance of the gauge-fixed ``out`` from ``env_ts``.
+    """
+    def env_of(data1d):
+        return EnvCTM.from_dict({**env_dict, 'env': _assemble_dict_from_1d(env_meta, data1d, env_slices)})
+
+    t0 = time.perf_counter()
+    _gauge = find_gauge_multi_sites(env_of(env_ts.detach()), env_of(out.detach()), gauge=gauge)
+    if _gauge is None:
+        raise NoFixedPointError(code=1, message="No fixed point found: fail to find the gauge matrix!")
+    env_gauge, phase_dict = _gauge
+
+    def apply(x):
+        fixed = apply_sigma(env_of(x), env_gauge)
+        apply_U1_(fixed, phase_dict)
+        return _concat_data(split_data_and_meta(fixed.to_dict(level=0)['env'])[0])[0]
+
+    with torch.no_grad():
+        res = float((apply(out.detach()) - env_ts).norm() / env_ts.norm())
+    log.info(f"Fixed_pt: gauge of the fixed-point step solved in {time.perf_counter() - t0:.2f} [s]; "
+             f"gauge-fixed step reproduces the fixed point to {res:.3e} (relative)")
+    return apply, res
+
+
 class FixedPoint(torch.autograd.Function):
     ctm_log, t_ctm, t_check = None, None, None
+    step_si_age = None
+    step_env_meta = None
 
     @staticmethod
     def compute_rdms(env):
@@ -722,63 +901,19 @@ class FixedPoint(torch.autograd.Function):
             fp_update_(env_in, opts.fp, devices=list(opts.devices))
         else:
             env_in.update_(opts=opts.fp)
-
-        for site in env_in.sites():
-            site_t, site_l, site_b, site_r = env_in.nn_site(site, "t"), env_in.nn_site(site, "l"), env_in.nn_site(site, "b"), env_in.nn_site(site, "r")
-            for dirn in ["t", "l", "b", "r"]:
-                sigma1 = getattr(env_gauge[site], dirn)
-                if dirn == "t":
-                    sigma2 = getattr(env_gauge[site_r], dirn)
-                elif dirn == "r":
-                    sigma2 = getattr(env_gauge[site_b], dirn)
-                elif dirn == "b":
-                    sigma2 = getattr(env_gauge[site_l], dirn)
-                elif dirn == "l":
-                    sigma2 = getattr(env_gauge[site_t], dirn)
-                fixed_t = tensordot(
-                    tensordot(sigma1, getattr(env_in[site], dirn), axes=(0, 0), conj=(1, 0)),
-                    sigma2,
-                    axes=(2, 0),
-                )
-                setattr(env_in[site], dirn, fixed_t)
-
-            sigma1_t, sigma1_l, sigma1_b, sigma1_r = env_gauge[site].t, env_gauge[site].l, env_gauge[site].b, env_gauge[site].r
-            sigma2_l, sigma2_b, sigma2_r, sigma2_t = env_gauge[site_t].l, env_gauge[site_l].b, env_gauge[site_b].r, env_gauge[site_r].t
-            for dirn in ["tl", "bl", "br", "tr"]:
-                C_new = getattr(env_in[site], dirn)
-                if dirn == "tl":
-                    fixed_C = tensordot(
-                        tensordot(sigma2_l, C_new, axes=(0, 0), conj=(1, 0)),
-                        sigma1_t,
-                        axes=(1, 0),
-                    )
-                if dirn == "bl":
-                    fixed_C = tensordot(
-                        tensordot(sigma2_b, C_new, axes=(0, 0), conj=(1, 0)),
-                        sigma1_l,
-                        axes=(1, 0),
-                    )
-                if dirn == "br":
-                    fixed_C = tensordot(
-                        tensordot(sigma2_r, C_new, axes=(0, 0), conj=(1, 0)),
-                        sigma1_b,
-                        axes=(1, 0),
-                    )
-                if dirn == "tr":
-                    fixed_C = tensordot(
-                        tensordot(sigma2_t, C_new, axes=(0, 0), conj=(1, 0)),
-                        sigma1_r,
-                        axes=(1, 0),
-                    )
-                setattr(env_in[site], dirn, fixed_C)
-        apply_U1_(env_in, phase_dict)
-        env_out_dict = env_in.to_dict(level=0)
-        env_t_data, _ = split_data_and_meta(env_out_dict['env'])
+        # SI ages after this step: the backward compares them with the input's to find the pairs it used.
+        FixedPoint.step_si_age = {key: state.age for key, state in env_in._si_age.items()}
+        if env_gauge is not None:  # FixedPoint.backward passes None and solves the step's gauge itself
+            env_in = apply_sigma(env_in, env_gauge)
+            apply_U1_(env_in, phase_dict)
+        # The step's own block structure: the backward checks it against the fixed point's.
+        env_t_data, FixedPoint.step_env_meta = split_data_and_meta(env_in.to_dict(level=0)['env'])
         return (_concat_data(env_t_data)[0], )
 
 
     def get_converged_env(env, opts: CTMOpts, devices=None,
-                          stuck_block=0, stuck_window=3, stuck_factor=2.0, stuck_min_sweeps=60):
+                          stuck_block=0, stuck_window=3, stuck_factor=2.0, stuck_min_sweeps=60,
+                          stuck_max_dC=0.0):
         r"""
         Run the forward CTMRG loop until the corner spectra stop changing
         (``corner_tol``) or ``max_sweeps`` is reached.
@@ -824,6 +959,13 @@ class FixedPoint(torch.autograd.Function):
 
         stuck_min_sweeps: int
             Minimum number of sweeps before the stuck-block check is applied.
+
+        stuck_max_dC: float
+            If > 0, stagnation only counts while the block minimum is ABOVE this value: a solve already
+            below it is nearly converged and runs on to ``corner_tol`` or ``max_sweeps``. This keeps
+            slowly but steadily converging solves near ``corner_tol`` from being stopped, while
+            solves that stall far from convergence are still caught. 0 (default) keeps the ungated
+            rule.
 
         Returns
         -------
@@ -898,7 +1040,7 @@ class FixedPoint(torch.autograd.Function):
                 if (blk_count % stuck_block == 0 and len(blk_mins) > stuck_window
                         and len(conv_history) >= stuck_min_sweeps):
                     ref = blk_mins[-1 - stuck_window]
-                    if blk_mins[-1] > ref / stuck_factor:
+                    if blk_mins[-1] > ref / stuck_factor and blk_mins[-1] > stuck_max_dC:
                         log.log(logging.INFO,
                                 f"CTM STUCK: block-min |delta_C| {blk_mins[-1]:.3e} vs "
                                 f"{ref:.3e} {stuck_window * stuck_block} sweeps earlier "
@@ -915,9 +1057,8 @@ class FixedPoint(torch.autograd.Function):
     @staticmethod
     def forward(ctx, env: EnvCTM, opts: FixedPointOpts, *state_params):
         r"""
-        Compute the fixed-point environment for the given state using CTMRG.
-        First, run CTMRG until convergence then find the gauge transformation guaranteeing element-wise
-        convergence of the environment tensors.
+        Converge the environment for the given state using CTMRG. The gauge transformation guaranteeing
+        element-wise convergence is found in the backward (see ``_step_gauge``).
 
         Parameters
         ----------
@@ -936,7 +1077,7 @@ class FixedPoint(torch.autograd.Function):
         Returns
         -------
         env_converged: yastn.tn.fpeps.EnvCTM
-            The gauge-fixed converged environment.
+            The converged environment.
 
         env_t_meta: Sequence
             Metadata needed to rebuild the environment tensors.
@@ -960,7 +1101,9 @@ class FixedPoint(torch.autograd.Function):
         _env_dev = getattr(env.config, "default_device", None)
         if isinstance(_env_dev, str) and _env_dev.startswith("cuda"):
             import torch
-            torch.cuda.set_device(_env_dev)
+            _env_dev = torch.device(_env_dev)
+            if _env_dev.index is not None:  # a bare 'cuda' already means the current device
+                torch.cuda.set_device(_env_dev)
 
         # 1. Converge the environment using CTMRG
         devices = list(opts.devices) if opts.devices else None
@@ -970,60 +1113,21 @@ class FixedPoint(torch.autograd.Function):
         if not converged:
             raise NoFixedPointError(code=1, message="No fixed point found: CTM forward does not converge!")
 
-        # 2. Perform 1 extra CTM step to find the gauge transformation under which we have element-wise convergence
-        #
-        # TODO Use partial SVDs with appropriate backward
-        # opts.fp already inherits from opts.fwd, with the fp overrides merged in.
+        # The gauge under which the environment converges element-wise is solved in the backward, from the
+        # same evaluation of the CTM step that the backward linearises (see _step_gauge).
         ctx.verbosity = opts.verbosity
-
         env_converged = ctm_env_out.copy()
-        t0 = time.perf_counter()
-        # Keep this extra fixed-point CTM step serial for zero or one explicit
-        # device. Two or more devices use the distributed AD path; no backward
-        # fires through this particular call, but dispatch still provides the
-        # multi-device forward speedup.
-        if devices is not None and len(devices) >= 2:
-            from ._env_ctm_dist_mp_AD import fp_update_
-            fp_update_(ctm_env_out, opts.fp, devices=devices)
-        else:
-            ctm_env_out.update_(opts=opts.fp)
-        t1 = time.perf_counter()
-        log.info(f"{type(ctx).__name__}.forward FP CTM step t {t1-t0} [s]")
 
-        # Keep errors with the saved, pre-gauge X/Y bases: ordinary environment
-        # serialization deliberately resets these per-update diagnostics. Age
-        # increases identify the pairs used by this step without duplicating
-        # the projector routing for different methods, moves, or geometries.
+        # Keep the X/Y basis errors of the converged environment: serialization resets these
+        # per-update diagnostics. The backward reports those of the pairs its CTM step uses.
+        ctx.si_errors_all = {key: state.error for key, state in ctm_env_out._si_age.items()}
         ctx.si_errors = {}
-        if opts.fp.si_enabled and opts.fp.opts_si.skip_SI_update:
-            for key, state in ctm_env_out._si_age.items():
-                previous = env_converged._si_age.get(key)
-                if state.age > (previous.age if previous is not None else 0):
-                    ctx.si_errors[key] = (previous.error if previous is not None
-                                          else float('inf'))
-
-        # 3. Find the gauge transformation
-        t0 = time.perf_counter()
-        # find_gauge_multi_sites returns a bare None (not a 2-tuple) when no gauge is
-        # found, so the None check has to happen BEFORE the unpack -- otherwise it is
-        # the unpack that fails, with a TypeError that hides the real diagnostic.
-        _gauge = find_gauge_multi_sites(env_converged, ctm_env_out, verbose=True)
-        if _gauge is None:
-            raise NoFixedPointError(code=1, message="No fixed point found: fail to find the gauge matrix!")
-        env_gauge, phase_dict = _gauge
-        t1 = time.perf_counter()
-        log.info(f"{type(ctx).__name__}.forward FP gauge-fixing t {t1-t0} [s]")
 
         env_dict = env_converged.to_dict(level=0)
         env_data, env_meta = split_data_and_meta(env_dict)
-
-        g_dict = env_gauge.to_dict(level=0)
-        g_data, g_meta = split_data_and_meta(g_dict)
-        ctx.save_for_backward(*env_data, *g_data)
-        ctx.env_data_num = len(env_data)
-        ctx.env_meta, ctx.g_meta = env_meta, g_meta
+        ctx.save_for_backward(*env_data)
+        ctx.env_meta = env_meta
         ctx.opts = opts
-        ctx.phase_dict = phase_dict
 
         # Distributed workers retain their own allocator caches. Release them
         # after the forward to prepare space for the energy evaluation. Serial
@@ -1045,12 +1149,11 @@ class FixedPoint(torch.autograd.Function):
         verbosity= ctx.verbosity
         grads = grad_env
 
-        env_data = ctx.saved_tensors[:ctx.env_data_num]
-        g_data = ctx.saved_tensors[ctx.env_data_num:]
-
+        env_data = ctx.saved_tensors
         env_dict = combine_data_and_meta(env_data, ctx.env_meta)
-        g_dict = combine_data_and_meta(g_data, ctx.g_meta)
-        env_gauge = EnvGauge.from_dict(g_dict)
+        gauge_dict = dict(env_dict)  # fixed_point_iter overwrites env_dict's 'env' and 'psi' entries
+        si_age_in = {(tuple(x['index']) if isinstance(x['index'], list) else x['index'], x['pair']): x['age']
+                     for x in env_dict.get('si_age', ())}
 
         _env_data, _env_meta = split_data_and_meta(env_dict['env'])
         _env_ts, _env_slices = _concat_data(_env_data)
@@ -1058,20 +1161,23 @@ class FixedPoint(torch.autograd.Function):
 
         prev_grad_tmp = None
 
+        if ctx.opts.project_env_gauge and grads[0] is not None:
+            # A loss evaluated in finite precision is env-gauge invariant only up to that precision, and
+            # the gauge component of g can set a floor for the GMRES residual. Remove it; exactly
+            # invariant losses lose nothing.
+            _t = time.perf_counter()
+            _gt = EnvGaugeTangent(EnvCTM.from_dict(combine_data_and_meta(
+                tuple(t.detach() for t in env_data), ctx.env_meta)))
+            _w, _info = _gt.project(_gt.to_r(grads[0].detach()))
+            grads = (_gt._from_r(_w).reshape(grads[0].shape),) + tuple(grads[1:])
+            log.info(f"Fixed_pt: project_env_gauge removed fraction {_info['removed']:.3e} of |g| "
+                     f"(CGLS {_info['iters']} iterations, optimality |L^T w|/(|L||w|) {_info['optimality']:.3e}, "
+                     f"{time.perf_counter() - _t:.2f} [s])")
+            del _gt
+
         backward_opts = ctx.opts
         if ctx.opts.fp.si_enabled and ctx.opts.fp.opts_si.skip_SI_update:
             si_opts = ctx.opts.fp.opts_si
-            unconverged = [(key, error) for key, error in ctx.si_errors.items()
-                           if not (math.isfinite(error) and error < si_opts.tol)]
-            if unconverged:
-                errors = ", ".join(f"{key!r}: error={error!r}"
-                                   for key, error in unconverged)
-                warnings.warn(
-                    "fixed-point gradient step attempted with unconverged X,Y "
-                    f"projectors (requested tolerance={si_opts.tol!r}; {errors}). "
-                    "Cached X/Y subspaces remain frozen (niter=0, "
-                    "redistribute_sectors=False).",
-                    RuntimeWarning, stacklevel=2)
             # X/Y are constants in this VJP, so neither power iterations nor
             # sector redistribution may adjust their subspaces. Derive local
             # options even when saved errors are unavailable or unconverged.
@@ -1101,163 +1207,329 @@ class FixedPoint(torch.autograd.Function):
         _use_distributed = bool(
             ctx.opts.devices and len(ctx.opts.devices) >= 2)
 
-        with torch.enable_grad():
-            time0 = time.perf_counter()
-            if _use_autograd_grad:
-                _env_ts_g = _env_ts.detach().requires_grad_(True)
-                _psi_data_g = tuple(
-                    p.detach().requires_grad_(True) for p in _psi_data)
-                _out_tuple = FixedPoint.fixed_point_iter(
-                    env_gauge, ctx.phase_dict, backward_opts, env_dict,
-                    _env_meta, _env_slices, _psi_meta,
-                    _env_ts_g, _psi_data_g)
-                _out_t = _out_tuple[0]
+        # GMRES needs only the env part J^T x of its Krylov and residual products; the site part
+        # (df/dA)^T x is needed once, at the solution. It therefore linearises the step with the site
+        # tensors held constant: autograd (custom operators and the slice pool included) then skips every
+        # site-tensor branch, whose need for a gradient is fixed when the graph is recorded. After the
+        # solve the step is evaluated once more, the other way round (site tensors differentiable, env
+        # constant), for the site VJP (df/dA)^T x at the solution: J^T x is not needed there, and the
+        # env-constant graph skips every env branch, so it is about as large as the env-only one. On the
+        # distributed path the CTM workers (and their slice pools) receive which inputs require grad and
+        # record the others as constants. Neumann needs both parts every step.
+        env_only = ctx.opts.backward_solver == 'gmres'
 
-                def dfdCA_vjp(x):
-                    # BOTH VJPs from ONE traversal of the shared graph: the
-                    # env-space (df/dC)^T g that advances the Neumann series,
-                    # and the A-space (df/dA)^T g that accumulates the answer.
-                    # autograd.grad takes a tuple of inputs and backprops once,
-                    # scattering into every requested leaf; asking for the two
-                    # leaf sets separately walks the same CTM-step graph twice.
-                    g, = x
-                    res = torch.autograd.grad(
-                        _out_t, (_env_ts_g,) + tuple(_psi_data_g),
-                        grad_outputs=g, retain_graph=True, allow_unused=True)
-                    dC = res[0]
-                    if dC is None:
-                        dC = torch.zeros_like(_env_ts_g)
-                    dA = tuple(r if r is not None else torch.zeros_like(t)
-                               for r, t in zip(res[1:], _psi_data_g))
-                    return (dC,), dA
-            else:
-                _, df_vjp = torch.func.vjp(lambda x,y: FixedPoint.fixed_point_iter(env_gauge, ctx.phase_dict, backward_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, y), _env_ts, _psi_data)
+        def _gauge_of(out_raw, reuse):
+            """Gauge map of the step output ``out_raw`` and its distance from the fixed point. ``reuse``:
+            (map, distance) of an earlier evaluation, kept unless it misses this evaluation by more than
+            twice that distance; the gauge is then solved from this evaluation (the gauge-fixed step is the
+            same map, so a solution of the linear system stays valid)."""
+            if reuse is not None:
+                gauge_fix, res0 = reuse
+                with torch.no_grad():
+                    fix_res = float((gauge_fix(out_raw.detach()) - _env_ts).norm() / _env_ts.norm())
+                if fix_res <= 2 * res0 + 1e-12:
+                    return gauge_fix, fix_res
+                log.warning(f"Fixed_pt: the re-evaluated step misses the fixed point by {fix_res:.3e} in the gauge "
+                            f"of the first evaluation ({res0:.3e}); solving its gauge again.")
+            return _step_gauge(out_raw, _env_ts, gauge_dict, _env_meta, _env_slices, gauge=ctx.opts.gauge)
 
-                def dfdCA_vjp(x):
-                    dC, dA = df_vjp(x)
-                    return (dC,), dA
-            time1 = time.perf_counter()
-            log.info(f"{type(ctx).__name__}.backward t_vjp {time1-time0} [s]")
+        def _linearise(env_grad, psi_grad, reuse=None, step_opts=None):
+            """One gauge-fixed CTM step at the fixed point under autograd. Returns its VJP
+            x -> ((J^T x,), (df/dA)^T x), whose env part is None without ``env_grad`` (env constant) and
+            site part None without ``psi_grad`` (site tensors constant), the gauge map (see ``_gauge_of``)
+            and the relative distance of the gauge-fixed output from the fixed point. ``step_opts`` replaces
+            ``backward_opts`` for this evaluation."""
+            step_opts = step_opts or backward_opts
+            with torch.enable_grad():
+                if _use_autograd_grad:
+                    env_g = _env_ts.detach().requires_grad_(env_grad)
+                    psi_g = tuple(p.detach().requires_grad_(psi_grad) for p in _psi_data)
+                    out_raw = FixedPoint.fixed_point_iter(
+                        None, None, step_opts, env_dict,
+                        _env_meta, _env_slices, _psi_meta, env_g, psi_g)[0]
+                elif env_grad and psi_grad:
+                    (out_raw,), f_vjp = torch.func.vjp(lambda x, y: FixedPoint.fixed_point_iter(None, None, step_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, y), _env_ts, _psi_data)
+                elif psi_grad:
+                    env_c = _env_ts.detach()
+                    (out_raw,), f_vjp = torch.func.vjp(lambda y: FixedPoint.fixed_point_iter(None, None, step_opts, env_dict, _env_meta, _env_slices, _psi_meta, env_c, y), _psi_data)
+                else:
+                    psi_c = tuple(p.detach() for p in _psi_data)
+                    (out_raw,), f_vjp = torch.func.vjp(lambda x: FixedPoint.fixed_point_iter(None, None, step_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, psi_c), _env_ts)
+                if _layout(FixedPoint.step_env_meta) != _layout(_env_meta):
+                    raise NoFixedPointError(code=1, message="No fixed point found: the symmetry sectors (block "
+                                                            "structure) of the environment change in the fixed-point CTM step!")
+                gauge_fix, fix_res = _gauge_of(out_raw, reuse)
+                if _use_autograd_grad:
+                    out_t = gauge_fix(out_raw)
+                    leaves = ((env_g,) if env_grad else ()) + (psi_g if psi_grad else ())
+
+                    def vjp(x):
+                        # BOTH VJPs from ONE traversal of the shared graph: the
+                        # env-space (df/dC)^T g that advances the Neumann series,
+                        # and the A-space (df/dA)^T g that accumulates the answer.
+                        # autograd.grad takes a tuple of inputs and backprops once,
+                        # scattering into every requested leaf; asking for the two
+                        # leaf sets separately walks the same CTM-step graph twice.
+                        g, = x
+                        res = torch.autograd.grad(
+                            out_t, leaves, grad_outputs=g, retain_graph=True, allow_unused=True)
+                        dC = (res[0] if res[0] is not None else torch.zeros_like(env_g)) if env_grad else None
+                        dA = tuple(r if r is not None else torch.zeros_like(t)
+                                   for r, t in zip(res[int(env_grad):], psi_g)) if psi_grad else None
+                        return (dC,), dA
+                else:
+                    _, gauge_fix_vjp = torch.func.vjp(gauge_fix, out_raw.detach())  # linear: sigma and phases are constants
+
+                    def vjp(x):
+                        outs = f_vjp(gauge_fix_vjp(x[0]))
+                        return (outs[0] if env_grad else None,), (outs[-1] if psi_grad else None)
             # The step evaluation leaves main's allocator cache on the pool GPUs (projector pairs, SVD blocks);
             # return it so the slice workers' VJPs can use that memory.
             if ctx.opts.fp.slice_devices and torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            return vjp, gauge_fix, fix_res
 
-        # Neumann series for the implicit-function-theorem gradient. It
-        # converges only when the spectral radius of df/dC is < 1; we monitor
-        # the increment grad_diff = ||grad_tmp_k - grad_tmp_{k-1}|| of the
-        # running A-space gradient estimate S.
-        #
-        # Track the smallest grad_diff seen and the estimate
-        # that produced it; once grad_diff fails to improve for `patience`
-        # consecutive steps the series is no longer contracting -> stop and
-        # return that best estimate, not the diverged tail.
-        # Budget and tolerance are the FP step's, carried over from the forward
-        # by design: this loop reverses that CTM step.
-        #
-        # The answer is (df/dA)^T sum_k (df/dC)^(T k) v. Because (df/dA)^T is
-        # LINEAR it commutes with the sum, so instead of accumulating the
-        # series in env space and re-applying (df/dA)^T to the whole partial
-        # sum every step (which was then thrown away -- it only fed grad_diff
-        # -- and recomputed once more after the loop), accumulate S, the sum of
-        # (df/dA)^T applied to each individual term. Both VJPs then act on the
-        # SAME cotangent and come out of one dfdCA_vjp pass: N traversals
-        # instead of 2N+1, and S is the answer, no final apply.
-        #
-        # Consequence to remember when comparing runs: S after step s equals
-        # the old grad_tmp at step s-1, so the convergence test reads the same
-        # sequence one index earlier and the recorded step count shifts by one.
-        neumann_max_iter, neumann_tol = ctx.opts.fp.max_sweeps, ctx.opts.fp.corner_tol
-        patience = ctx.opts.neumann_patience
-        best_grad_diff = float('inf')
-        best_S = None
-        S = None
-        stall = 0
-        time0 = time.perf_counter()
-        for step in range(neumann_max_iter):
-            _t = time.perf_counter()
-            nxt, dA_term = dfdCA_vjp(grads)
-            log.debug(f"Fixed_pt: Neumann VJP {step + 1} {time.perf_counter() - _t:.2f} [s]")
-            S = dA_term if S is None else tuple(a + b for a, b in zip(S, dA_term))
-            if best_S is None:
-                best_S = S
-            grads = nxt
-
-            grad_tmp = torch.cat(S)
-            if prev_grad_tmp is not None:
-                grad_diff = torch.norm(grad_tmp - prev_grad_tmp).item()
-                print("full grad diff", grad_diff)
-                if grad_diff < neumann_tol:
-                    best_S = S
-                    log.log(logging.INFO, f"Fixed_pt: The norm of the full grad diff is below {neumann_tol}.")
-                    break
-
-                if grad_diff < best_grad_diff:
-                    best_grad_diff, best_S, stall = grad_diff, S, 0
-                else:
-                    stall += 1
-                    if stall >= patience:
-                        log.log(logging.INFO, f"Fixed_pt: Full grad diff stopped decreasing for {patience} steps "
-                                              f"(best {best_grad_diff:.3e} at the kept estimate); stopping Neumann.")
-                        break
-
-            prev_grad_tmp = grad_tmp
-
-        dA = best_S
-        time1 = time.perf_counter()
-        log.info(f"{type(ctx).__name__}.backward t_gradsum {time1-time0} [s], steps {step+1}")
-
-        # Distributed path only: the Neumann stage-backwards ran in the CTM
-        # worker pool, which is now idle (all stages done, drop_graphs issued)
-        # but still holds this backward's peak (fullrank-SVD activations) in
-        # each worker's per-process caching allocator. Return it to the driver
-        # so the next optimization step's forward -- CTM convergence + energy
-        # eval, in other processes sharing these GPUs -- does not OOM against
-        # it. The serial zero/one-device backward ran in main, whose cache the
-        # optimizer's own empty_cache between steps reclaims.
-        if _use_distributed:
+        def _release_caches():
+            # The CTM worker pool (distributed path) and the slice workers hold this backward's peak in
+            # their allocator caches, and slice workers may keep forward graphs for its repeated VJPs;
+            # none is reused after it. Return that memory, so that the next forward (CTM convergence and
+            # the loss, in other processes sharing these GPUs) does not run out of it.
             try:
-                from ._env_ctm_dist_mp_AD import release_pool_cache
-                release_pool_cache()
-            except Exception:
-                pass
-        # Slice workers may keep forward graphs (no checkpoint) for this
-        # backward's repeated VJPs; none is reused after it, so free them now.
-        if ctx.opts.fp.slice_devices:
-            from ....tensor._oe_blocksparse_mp import release_slice_pool_cache
-            release_slice_pool_cache()
+                if _use_distributed:
+                    from ._env_ctm_dist_mp_AD import release_pool_cache
+                    release_pool_cache()
+                if ctx.opts.fp.slice_devices:
+                    from ....tensor._oe_blocksparse_mp import release_slice_pool_cache
+                    release_slice_pool_cache()
+            except Exception as e:  # do not mask an error of the backward
+                log.warning(f"Fixed_pt: releasing the worker caches failed: {e!r}")
 
-        # with torch.enable_grad():
-        #     dA = torch.autograd.grad(FixedPoint.fixed_point_iter(ctx.env, ctx.sigma_dict, ctx.opts_svd, ctx.slices, env_data, psi_data), psi_data, grad_outputs=dA)
+        def _gmres_solve(g0):
+            """x with (1 - J^T) x = g0, by restarted GMRES on the REAL view of g0 (the CTM step is not
+            holomorphic, so x -> J^T x is only R-linear), with the env-only VJPs of ``dfdCA_vjp``.
+            Returns x (shaped as g0), the number of VJPs, the relative residual, the VJP time and whether
+            the solve stopped on stagnation.
 
-        # --------option 2----------
-        # Solve equations of the form Ax = b. Takes extremely long time if df/dC has eigenvalues close to 1
+            After each cycle the true residual |b - A x| (one extra VJP) is logged next to the Arnoldi
+            estimate of the cycle; see ``_gmres_cycle_verdict`` for a cycle that ends above the residual
+            it started from."""
+            cplx, shape = g0.is_complex(), g0.shape
 
-        # env_data = torch.utils.checkpoint.detach_variable(ctx.saved_tensors)[0] # only one element in the tuple
-        # grads = grad_env[0]
-        # def mat_vec_A(u):
-        #   u = torch.from_numpy(u)
-        #   with torch.enable_grad():
-        #       res = torch.autograd.grad(FixedPoint.fixed_point_iter(ctx.env, ctx.env_gauge, ctx.opts_svd, ctx.slices, env_data), env_data, grad_outputs=u)
-        #   return (u - res[0]).numpy()
+            def to_r(v):
+                return (torch.view_as_real(v) if cplx else v).reshape(-1)
 
-        # def rmat_vec_A(u):
-        #   u = torch.from_numpy(u)
-        #   u = u.conj()
-        #   f = lambda x: FixedPoint.fixed_point_iter(ctx.env, ctx.env_gauge, ctx.opts_svd, ctx.slices, x)
-        #   with torch.enable_grad():
-        #       output, res = torch.autograd.functional.jvp(f, env_data, u)
-        #   return (u - res).conj().numpy()
+            def from_r(v):
+                v = v.reshape(tuple(shape) + ((2,) if cplx else ()))
+                return torch.view_as_complex(v.contiguous()) if cplx else v
 
-        # A = LinearOperator(matvec=mat_vec_A, rmatvec=rmat_vec_A, shape=(env_data.size(dim=0) , grads.size(dim=0)), dtype=np.complex128 if env_data.dtype==torch.complex128 else np.float64)
+            t_vjp = [0.0]
 
-        # u, info = lgmres(A, grads, M=None, rtol=1e-7, atol=0.0)
-        # # res = lsqr(A, grads, atol=1e-7, btol=1e-7, show=True, x0=np.random.rand(*u.shape))
-        # # u = res[0]
+            def apply_A(xr):
+                _t = time.perf_counter()
+                (jt,), _ = dfdCA_vjp((from_r(xr),))
+                t_vjp[0] += time.perf_counter() - _t
+                return xr - to_r(jt)
 
-        # u = torch.from_numpy(u)
-        # with torch.enable_grad():
-        #   dA = torch.autograd.grad(FixedPoint.fixed_point_iter(ctx.env, ctx.env_gauge, ctx.opts_svd, ctx.slices, env_data), ctx.env.psi.ket.get_parameters(), grad_outputs=u)
+            tol, m, maxit = ctx.opts.gmres_tol, ctx.opts.gmres_restart, ctx.opts.gmres_max_iter
+            b = to_r(g0).detach().clone()
+            # GMRES vectors (Krylov basis, b, r, x) on gmres_basis_device (e.g. host memory): only the
+            # vector entering a VJP and the VJP result live on the device of g0
+            bdev, gdev = ctx.opts.gmres_basis_device, b.device
+            store = (lambda v: v.to(bdev)) if bdev else (lambda v: v)
+            load = (lambda v: v.to(gdev)) if bdev else (lambda v: v)
+            b = store(b)
+            bnorm = float(b.norm())
+            x = torch.zeros_like(b)
+            r, n, relres, stagnated = b.clone(), 0, 1.0, False
+            n_discarded = 0
+            while n < maxit:
+                beta = float(r.norm())
+                relres = beta / bnorm
+                if relres <= tol:
+                    break
+                V = [store(r / beta)]
+                H = torch.zeros(m + 1, m, dtype=torch.float64)          # small: kept on CPU
+                y = None
+                for j in range(m):
+                    w = apply_A(load(V[j])); n += 1
+                    wnorm0 = float(w.norm())                             # column scale for the breakdown test
+                    for i in range(j + 1):
+                        vi = load(V[i])
+                        H[i, j] = float(torch.dot(w, vi))
+                        w = w - H[i, j].item() * vi
+                    del vi
+                    H[j + 1, j] = float(w.norm())
+                    e1 = torch.zeros(j + 2, 1, dtype=torch.float64); e1[0, 0] = beta
+                    y = torch.linalg.lstsq(H[:j + 2, :j + 1], e1).solution[:, 0]
+                    relres = float((H[:j + 2, :j + 1] @ y - e1[:, 0]).norm()) / bnorm
+                    if relres <= tol or n >= maxit or H[j + 1, j].item() <= 1e-14 * wnorm0:
+                        break
+                    V.append(store(w / H[j + 1, j].item()))
+                est = relres                                             # Arnoldi estimate at the end of the cycle
+                x_prev, r_prev = x, r
+                x = x + sum(float(y[i]) * V[i] for i in range(len(y)))   # x and V on the same device
+                r = b - store(apply_A(load(x))); n += 1                  # true residual after a cycle
+                del V, w
+                relres = float(r.norm()) / bnorm
+                log.info(f"Fixed_pt: GMRES cycle {n} VJPs, relative residual {relres:.3e} (Arnoldi estimate "
+                         f"{est:.3e}, |x|/|b| {float(x.norm()) / bnorm:.3e}, max|H| {float(H.abs().max()):.3e}, "
+                         f"tol {tol:g})")
+                verdict = _gmres_cycle_verdict(relres, beta / bnorm)
+                if verdict == 'discard':
+                    worse, x, r, relres = relres, x_prev, r_prev, beta / bnorm
+                    n_discarded += 1
+                    if n_discarded > 1:
+                        raise NoFixedPointError(code=1, message=(
+                            f"GMRES backward: a second cycle ended with a true residual {worse:.3e}, non-finite or "
+                            f"above 10 x its start {relres:.3e} (Arnoldi estimate {est:.3e}); the VJPs do not act "
+                            f"as one linear operator."))
+                    log.warning(f"Fixed_pt: GMRES discarded a cycle: true residual {worse:.3e}, non-finite or above "
+                                f"10 x its start {relres:.3e} (Arnoldi estimate {est:.3e}); repeating it once from "
+                                f"the previous iterate.")
+                    continue
+                if verdict == 'restore':
+                    log.warning(f"Fixed_pt: GMRES: true residual {relres:.3e} after the last cycle, above its "
+                                f"start {beta / bnorm:.3e} (Arnoldi estimate {est:.3e}): the residual floor of "
+                                f"this precision; returning the previous iterate as stagnated.")
+                    x, r, relres, stagnated = x_prev, r_prev, beta / bnorm, True
+                    break
+                if relres <= tol:
+                    break
+                # Stagnation stop: a restart cycle that no longer buys a factor (1 - gmres_stagnation)
+                # in the residual will not buy it later either (restarted GMRES on a floor).
+                if ctx.opts.gmres_stagnation > 0 and relres > (1.0 - ctx.opts.gmres_stagnation) * beta / bnorm:
+                    stagnated = True
+                    log.warning(f"Fixed_pt: GMRES stagnated at relative residual {relres:.3e} after {n} VJPs "
+                             f"(cycle improvement {1.0 - relres * bnorm / beta:.2%} < "
+                             f"{ctx.opts.gmres_stagnation:.2%}); returning the current iterate.")
+                    break
+            return from_r(load(x)), n, relres, t_vjp[0], stagnated
+
+        time0 = time.perf_counter()
+        try:
+            dfdCA_vjp, _gauge_fix, _fix_res0 = _linearise(True, not env_only)
+            time1 = time.perf_counter()
+            log.info(f"{type(ctx).__name__}.backward t_vjp {time1-time0} [s]" + (" (env-only graph)" if env_only else ""))
+
+            if ctx.opts.fp.si_enabled and ctx.opts.fp.opts_si.skip_SI_update:
+                # Pairs whose SI age the step advanced are the ones it used; report their errors from the forward.
+                ctx.si_errors = {key: ctx.si_errors_all.get(key, float('inf'))
+                                 for key, age in (FixedPoint.step_si_age or {}).items() if age > si_age_in.get(key, 0)}
+                unconverged = [(key, error) for key, error in ctx.si_errors.items()
+                               if not (math.isfinite(error) and error < si_opts.tol)]
+                if unconverged:
+                    errors = ", ".join(f"{key!r}: error={error!r}"
+                                       for key, error in unconverged)
+                    warnings.warn(
+                        "fixed-point gradient step attempted with unconverged X,Y "
+                        f"projectors (requested tolerance={si_opts.tol!r}; {errors}). "
+                        "Cached X/Y subspaces remain frozen (niter=0, "
+                        "redistribute_sectors=False).",
+                        RuntimeWarning, stacklevel=2)
+
+            solver = ctx.opts.backward_solver
+            time0 = time.perf_counter()
+            if solver == 'gmres':
+                g0, = grads
+                if float(g0.norm()) == 0.0:
+                    dA, n_gmres = tuple(torch.zeros_like(p) for p in _psi_data), 0
+                else:
+                    x, n_gmres, res_gmres, t_vjp_gmres, stagnated = _gmres_solve(g0)
+                    # Site gradient: one site VJP at the solution, from the step evaluated once more with
+                    # differentiable site tensors and a constant env, in the gauge of the first evaluation.
+                    _t = time.perf_counter()
+                    dfdCA_vjp = None  # drops the env-only graph (and with it the CTM workers' saved graphs)
+                    _release_caches()
+                    # The site VJP runs once per backward: its step re-evaluation is checkpointed (halves and
+                    # absorption recomputed in the backward, one slice at a time on the slice pool), which keeps
+                    # it below the memory of the env-only products whose graphs are kept for reuse. torch.func
+                    # (serial path) cannot run torch checkpoints.
+                    site_opts = replace(backward_opts, fp=replace(
+                        backward_opts.fp, halves_checkpoint=True, absorb_checkpoint=True)) if _use_autograd_grad else None
+                    dfdCA_vjp, _, fix_res = _linearise(False, True, reuse=(_gauge_fix, _fix_res0), step_opts=site_opts)
+                    t_reeval = time.perf_counter() - _t
+                    log.info(f"Fixed_pt: GMRES: step re-evaluated with differentiable site tensors in {t_reeval:.2f} [s]; "
+                             f"it reproduces the fixed point to {fix_res:.3e} (first evaluation {_fix_res0:.3e})")
+                    _t = time.perf_counter()
+                    _, dA = dfdCA_vjp((x,))
+                    dt = time.perf_counter() - _t
+                    t_vjp_gmres += dt
+                    n_gmres += 1
+                    log.info(f"Fixed_pt: GMRES: site VJP at the solution {dt:.2f} [s]")
+                    t_gmres = time.perf_counter() - time0
+                    log.info(f"Fixed_pt: GMRES backward {n_gmres} VJPs, relative residual {res_gmres:.3e} "
+                             f"(tol {ctx.opts.gmres_tol:g}) in {t_gmres:.2f} [s]: VJPs {t_vjp_gmres:.2f} [s] "
+                             f"({t_vjp_gmres / n_gmres:.3f} [s] each, the last one the site VJP), step re-evaluation "
+                             f"{t_reeval:.2f} [s], GMRES overhead {t_gmres - t_vjp_gmres - t_reeval:.2f} [s]")
+                    if res_gmres > ctx.opts.gmres_tol and not stagnated:
+                        log.warning(f"Fixed_pt: GMRES did not reach tol {ctx.opts.gmres_tol:g} in "
+                                    f"{ctx.opts.gmres_max_iter} VJPs (relative residual {res_gmres:.3e}).")
+            else:
+            # Neumann series for the implicit-function-theorem gradient. It
+            # converges only when the spectral radius of df/dC is < 1; we monitor
+            # the increment grad_diff = ||grad_tmp_k - grad_tmp_{k-1}|| of the
+            # running A-space gradient estimate S.
+            #
+            # Track the smallest grad_diff seen and the estimate
+            # that produced it; once grad_diff fails to improve for `patience`
+            # consecutive steps the series is no longer contracting -> stop and
+            # return that best estimate, not the diverged tail.
+            # Budget and tolerance are the FP step's, carried over from the forward
+            # by design: this loop reverses that CTM step.
+            #
+            # The answer is (df/dA)^T sum_k (df/dC)^(T k) v. Because (df/dA)^T is
+            # LINEAR it commutes with the sum, so instead of accumulating the
+            # series in env space and re-applying (df/dA)^T to the whole partial
+            # sum every step (which was then thrown away -- it only fed grad_diff
+            # -- and recomputed once more after the loop), accumulate S, the sum of
+            # (df/dA)^T applied to each individual term. Both VJPs then act on the
+            # SAME cotangent and come out of one dfdCA_vjp pass: N traversals
+            # instead of 2N+1, and S is the answer, no final apply.
+            #
+            # Consequence to remember when comparing runs: S after step s equals
+            # the old grad_tmp at step s-1, so the convergence test reads the same
+            # sequence one index earlier and the recorded step count shifts by one.
+                neumann_max_iter, neumann_tol = ctx.opts.fp.max_sweeps, ctx.opts.fp.corner_tol
+                patience = ctx.opts.neumann_patience
+                best_grad_diff = float('inf')
+                best_S = None
+                S = None
+                stall = 0
+                for step in range(neumann_max_iter):
+                    _t = time.perf_counter()
+                    nxt, dA_term = dfdCA_vjp(grads)
+                    log.debug(f"Fixed_pt: Neumann VJP {step + 1} {time.perf_counter() - _t:.2f} [s]")
+                    S = dA_term if S is None else tuple(a + b for a, b in zip(S, dA_term))
+                    if best_S is None:
+                        best_S = S
+                    grads = nxt
+
+                    grad_tmp = torch.cat(S)
+                    if prev_grad_tmp is not None:
+                        grad_diff = torch.norm(grad_tmp - prev_grad_tmp).item()
+                        log.debug(f"Fixed_pt: Neumann: full grad diff {grad_diff:.3e}")
+                        if grad_diff < neumann_tol:
+                            best_S = S
+                            log.log(logging.INFO, f"Fixed_pt: The norm of the full grad diff is below {neumann_tol}.")
+                            break
+
+                        if grad_diff < best_grad_diff:
+                            best_grad_diff, best_S, stall = grad_diff, S, 0
+                        else:
+                            stall += 1
+                            if stall >= patience:
+                                log.log(logging.INFO, f"Fixed_pt: Full grad diff stopped decreasing for {patience} steps "
+                                                      f"(best {best_grad_diff:.3e} at the kept estimate); stopping Neumann.")
+                                break
+
+                    prev_grad_tmp = grad_tmp
+
+                dA = best_S
+            time1 = time.perf_counter()
+            log.info(f"{type(ctx).__name__}.backward t_gradsum {time1-time0} [s], " + (f"GMRES {n_gmres} VJPs" if solver == "gmres" else f"steps {step+1}"))
+        finally:
+            dfdCA_vjp = None
+            _release_caches()
 
         # one grad per forward input: (env, opts, *state_params)
         return None, None, *dA
