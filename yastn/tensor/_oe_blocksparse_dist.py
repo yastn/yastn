@@ -54,6 +54,7 @@ import logging
 import torch
 import torch.distributed as dist
 from .._profile import nsys_profile
+from ..backend.backend_torch import resolve_lazy
 
 log = logging.getLogger(__name__)
 
@@ -303,7 +304,8 @@ class _DistSlicedUnrollFunction(torch.autograd.Function):
             if out_tensors:
                 torch.autograd.backward(out_tensors, grad_tensors)
 
-        grads = [leaf.grad.detach() if leaf.grad is not None
+        # Guard: the collective reads raw storage, which would drop a lazy conjugate/negative view.
+        grads = [resolve_lazy(leaf.grad.detach()) if leaf.grad is not None
                  else torch.zeros_like(leaf) for leaf in leaves]
         for g in grads:
             dist.all_reduce(g, op=dist.ReduceOp.SUM, group=meta["group"])

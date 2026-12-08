@@ -27,6 +27,7 @@ import torch
 import torch.multiprocessing as _mp
 
 from ._auxiliary import get_trimmed_struct
+from ..backend.backend_torch import resolve_lazy
 
 log = logging.getLogger(__name__)
 
@@ -85,9 +86,9 @@ def _config_descriptor(config):
 
 
 def _serialize_yastn(t):
-    """yastn.Tensor -> dict for IPC. Data is detached; metadata is picklable."""
+    """yastn.Tensor -> dict for IPC. Data is detached with lazy views resolved; metadata is picklable."""
     d = t.to_dict(level=1)
-    d['data'] = d['data'].detach()
+    d['data'] = resolve_lazy(d['data'].detach())
     return d
 
 
@@ -256,11 +257,11 @@ def _per_device_input_replicas(input_data_tensors, worker_devs, original_device)
     creating N independent copies inside ``Tensor.from_dict``.
     """
     original_device = str(original_device)
-    data_per_dev = {original_device: [d.detach() for d in input_data_tensors]}
+    data_per_dev = {original_device: [resolve_lazy(d.detach()) for d in input_data_tensors]}
     for dev in {str(d) for d in worker_devs}:
         if dev == original_device:
             continue
-        data_per_dev[dev] = [d.detach().to(dev) for d in input_data_tensors]
+        data_per_dev[dev] = [d.to(dev) for d in data_per_dev[original_device]]
     return data_per_dev
 
 
@@ -415,7 +416,7 @@ def _worker_main(rank, gpu_dev, config_desc, cmd_q, res_q,
                         grad_tensors.append(g)
                     if out_tensors:
                         torch.autograd.backward(out_tensors, grad_tensors)
-                    grads = [t._data.grad.detach() if t._data.grad is not None
+                    grads = [resolve_lazy(t._data.grad.detach()) if t._data.grad is not None
                                 else torch.zeros_like(t._data.detach())
                                 for t in inputs]
                     res_q.put(('backward_done', rank, txn_id, grads))
@@ -670,7 +671,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
         # leaves to split grad_out_data back into per-key chunks.
         if common_legs_axes is None:
             # Single-key: per-key grad is grad_out_data unchanged
-            grad_per_key = {(): grad_out_data.detach()}
+            grad_per_key = {(): resolve_lazy(grad_out_data.detach())}
         else:
             from . import Tensor
             from ..initialize import block as yastn_block
@@ -684,7 +685,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes)
                 assembled = assembled.drop_leg_history()
                 assembled._data.backward(grad_out_data.detach())
-            grad_per_key = {k: leaves[k].grad.detach() for k in merged_keys
+            grad_per_key = {k: resolve_lazy(leaves[k].grad.detach()) for k in merged_keys
                             if leaves[k].grad is not None}
 
         # Dispatch backward to workers with per-key grads.
@@ -704,7 +705,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 continue
             serialized_inputs = []
             for data, m in zip(input_data_tensors, input_meta_list):
-                d = {**m, 'data': data.detach()}
+                d = {**m, 'data': resolve_lazy(data.detach())}
                 serialized_inputs.append(d)
             worker_kwargs = _patch_worker_kwargs(
                 ncon_kwargs, assigned, pf_trim_per_combo, dim_overrides_per_combo)

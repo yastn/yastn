@@ -81,6 +81,37 @@ def test_dist_mp_matches_serial(config_kwargs, sym):
     assert _max_env_diff(serial, dist) < 1e-12
 
 
+def test_dist_mp_conj_view_tensors(config_kwargs):
+    """ PEPS tensors held as lazy conjugate views (torch's conj bit) reach the workers conjugated.
+
+    Sharing a torch tensor between processes rebuilds it from storage, size, stride and offset only,
+    so an unresolved conjugate view would arrive unconjugated and the sweep would silently differ.
+    """
+    _needs_torch_mp(config_kwargs)
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
+
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    cfg.backend.random_seed(seed=11)
+    geometry = fpeps.CheckerboardLattice()
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
+    pleg = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
+    # conj() of a tensor with conjugated legs: same legs as usual, data a lazy conjugate view
+    tensors = {site: yastn.rand(cfg, legs=[leg.conj(), leg.conj(), leg, leg, pleg.conj()],
+                                dtype='complex128').conj()
+               for site in geometry.sites()}
+    assert all(t._data.is_conj() for t in tensors.values())
+    psi = fpeps.Peps(geometry, tensors=tensors)
+    opts_svd = {'D_total': 4, 'tol': 1e-10}  # a cut clear of degenerate singular values, so both paths truncate alike
+
+    serial = fpeps.EnvCTM(psi, init='eye')
+    serial.ctmrg_(opts_svd=dict(opts_svd), max_sweeps=3)
+
+    dist = fpeps.EnvCTM(psi, init='eye')
+    iterate_D_(dist, opts_svd=dict(opts_svd), max_sweeps=3, devices=['cpu', 'cpu'])
+
+    assert _max_env_diff(serial, dist) < 1e-10
+
+
 def test_dist_mp_partial_svd_policy(config_kwargs):
     """ Partial-SVD policies read k_block, which the h-moves never supplied.
 

@@ -722,17 +722,20 @@ def _send_payload(t):
           can recycle the sender's tensor mid-flight and corrupt the
           receiver's view).
 
-    ``resolve_conj()`` clears the complex-conjugate flag (some reducer
-    paths refuse it).  Producer-stream ordering is handled by
-    torch.multiprocessing's CUDA reducer: when the tensor is pickled
+    ``resolve_lazy`` materialises lazy conjugate and negative views:
+    sharing rebuilds a tensor from its storage, size, stride and offset
+    only, so those flags would be dropped.
+
+    Producer-stream ordering is handled by torch.multiprocessing's
+    CUDA reducer: when the tensor is pickled
     for the queue, the reducer records an event on the producer's
     current stream and ships the IPC event handle alongside the
     storage handle.  The receiver's first access stream-waits on that
     event before reading.  No host-side ``cuda.synchronize`` is
     required.
     """
-    import torch
-    t = t.detach().resolve_conj()
+    from ....backend.backend_torch import resolve_lazy
+    t = resolve_lazy(t.detach())
     if t.is_cuda:
         return t.contiguous()
     return t.cpu().numpy()
@@ -1020,9 +1023,9 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
     ``enable_grad()`` and stashes the live graph keyed by ``graph_id``
     so the matching backward (``_stage_bwd_via_saved``) can call
     ``torch.autograd.grad`` against the saved leaves and outputs --
-    no re-forward needed.  The output ``_data.resolve_conj()`` view is
-    also saved because main-side cotangents arrive conj-resolved
-    (forced by ``_send_payload``); yastn ops sometimes leave the bit
+    no re-forward needed.  The output ``resolve_lazy(_data)`` view is
+    also saved because main-side cotangents arrive conj/neg-resolved
+    (forced by ``_send_payload``); yastn ops sometimes leave the bits
     set, which would cause a sign mismatch in ``autograd.grad``.
 
     When ``autograd`` is False, runs ``compute_fn`` under
@@ -1032,6 +1035,7 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
     will fire.
     """
     import torch
+    from ....backend.backend_torch import resolve_lazy
 
     autograd, extra, skeleton, flat_data_payload = args
 
@@ -1041,7 +1045,7 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
         yargs = _deserialize_args(skeleton, flat_data, cfg)
         with torch.enable_grad():
             outs = compute_fn(yargs, extra)
-            out_data_resolved = [None if o is None else o._data.resolve_conj()
+            out_data_resolved = [None if o is None else resolve_lazy(o._data)
                                  for o in outs]
         saved_graphs[graph_id] = (flat_data, outs, out_data_resolved)
     else:

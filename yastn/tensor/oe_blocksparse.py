@@ -568,7 +568,6 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 group=distributed_group, per_combo_path=per_combo_path,
                 combo_path_kwargs=combo_path_kwargs, oom_retry=oom_retry, **kwargs)
 
-    _restore_device = None
     if devices is not None and _combo_indices is None and not _return_partials:
         if not isinstance(devices, (list, tuple)):
             devices = [devices]
@@ -591,9 +590,11 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 new_args = list(args)
                 for i in range(0, 2 * (len(args) // 2), 2):
                     new_args[i] = new_args[i].to(devices[0])
-                args = tuple(new_args)
-                _restore_device = _orig_device
-                devices = None
+                result = _contract_with_sliced_unroll(
+                    *new_args, unroll=unroll, optimize=optimize, checkpoint_loop=checkpoint_loop,
+                    swap=swap, per_combo_path=per_combo_path, combo_path_kwargs=combo_path_kwargs,
+                    oom_retry=oom_retry, **kwargs)
+                return result if result is None else result.to(_orig_device)
             else:
                 from ._oe_blocksparse_mp import _contract_with_sliced_unroll_mp
                 # NOTE: the MP path runs each worker's forward under
@@ -822,13 +823,10 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         # evaluation, which is empty.
         result = _contract_single_combo(
             tensors, dict(zip(unroll_labels, all_combos[0])))
-        return result if _restore_device is None else result.to(_restore_device)
+        return result
 
     if not output_unroll_info:
-        result = output_pos_partials.get((), None)
-        if result is not None and _restore_device is not None:
-            result = result.to(_restore_device)
-        return result
+        return output_pos_partials.get((), None)
 
     # Assemble: output-unrolled axes are blocked; all others are common_legs.
     blocked_axes = sorted(output_unroll_info.keys())
@@ -837,10 +835,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
     result = yastn_block(output_pos_partials, common_legs=common_legs_axes)
     # block() records fusion history in hfs; drop it so callers get a tensor
     # shape-compatible with plain ncon output.
-    result = result.drop_leg_history()
-    if _restore_device is not None:
-        result = result.to(_restore_device)
-    return result
+    return result.drop_leg_history()
 
 
 def _validate_and_resolve_unroll(*args,
