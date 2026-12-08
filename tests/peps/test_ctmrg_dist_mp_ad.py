@@ -184,9 +184,8 @@ def test_two_site_directional_parallel_cpu_forward_and_backward(
     pairs = ("rh", "lh") if move == "h" else ("tv", "bv")
     submoves = ("l", "r") if move == "h" else ("t", "b")
     assert jobs_ref["stage12"] == [(0, pairs), (1, pairs)]
-    if parallelism == "auto":
-        assert jobs_parallel["stage12"] == [
-            (0, (pairs[0],)), (1, (pairs[1],)), (2, pairs)]
+    if parallelism == "auto":  # 2 leftover sites need 4 pair jobs > 3 ranks: no split
+        assert jobs_parallel["stage12"] == [(0, pairs), (1, pairs)]
     else:
         assert jobs_parallel["stage12"] == [
             (0, (pairs[0],)), (1, (pairs[1],)),
@@ -196,16 +195,10 @@ def test_two_site_directional_parallel_cpu_forward_and_backward(
         (0, submoves[0]), (0, submoves[1]),
         (1, submoves[0]), (1, submoves[1]),
     ]
-    if move == "h":
-        expected_stage3 = [
-            (1, "l"), (0, "r"), (2, "l"), (2, "r")]
-    elif parallelism == "auto":
-        expected_stage3 = [
-            (0, "t"), (1, "b"), (2, "t"), (2, "b")]
-    else:
-        expected_stage3 = [
-            (0, "t"), (1, "b"), (2, "t"), (0, "b")]
-    assert jobs_parallel["stage3"] == expected_stage3
+    assert jobs_parallel["stage3"] == [
+        (0, submoves[0]), (1, submoves[1]),
+        (2, submoves[0]), (0, submoves[1]),
+    ]
 
     assert len(outputs_parallel) == len(outputs_ref)
     for actual, expected in zip(outputs_parallel, outputs_ref):
@@ -214,6 +207,154 @@ def test_two_site_directional_parallel_cpu_forward_and_backward(
     assert len(gradients_parallel) == len(gradients_ref)
     for actual, expected in zip(gradients_parallel, gradients_ref):
         torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-10)
+
+
+@pytest.mark.parametrize(("n_sites", "n_ranks", "n_split"),
+                         [(38, 16, 6), (38, 8, 0), (42, 4, 2), (1, 2, 1), (3, 4, 0)])
+def test_assign_jobs_balances_load(n_sites, n_ranks, n_split):
+    """'auto' splits the leftover sites only when their pair jobs fit one per
+    rank; every rank then holds the same whole-site jobs plus at most one pair
+    job, and Stage-3 jobs are dealt evenly."""
+    from collections import Counter
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import _assign_jobs
+
+    stage12, stage3 = _assign_jobs(n_sites, n_ranks, "auto")
+    assert sorted((i, p) for i, p, _ in stage12 if p is not None) == [
+        (i, p) for i in range(n_sites - n_split, n_sites) for p in (0, 1)]
+    assert sorted(i for i, p, _ in stage12 if p is None) == list(range(n_sites - n_split))
+    whole = Counter(r for _, p, r in stage12 if p is None)
+    split = Counter(r for _, p, r in stage12 if p is not None)
+    assert max(whole.values(), default=0) - min(whole.get(r, 0) for r in range(n_ranks)) <= (n_split == 0)
+    assert max(split.values(), default=0) <= 1
+    load3 = Counter(stage3)
+    assert len(stage3) == 2 * n_sites and max(load3.values()) - min(load3.get(r, 0) for r in range(n_ranks)) <= 1
+    # 'sites' keeps all jobs of a site on one rank.
+    stage12, stage3 = _assign_jobs(n_sites, n_ranks, "sites")
+    assert [r for _, _, r in stage12] == [stage3[2 * i] for i in range(n_sites)] == [stage3[2 * i + 1] for i in range(n_sites)]
+
+
+def test_device_multiplier_keeps_repeated_workers():
+    """'dev*k' asks for k workers on one device; a CUDA device, local or remote, gets the largest count
+    any of its entries asks for (plain repeats add nothing); CPU entries are separate ranks."""
+    from yastn.tn.fpeps.envs._ctm_opts import _normalize_devices
+    assert _normalize_devices(["cuda*2", "cuda:1", "cuda:1", "h:1/cuda:0*2", "h:1/cuda"]) == (
+        "cuda:0", "cuda:0", "cuda:1", "h:1/cuda:0", "h:1/cuda:0")
+    assert _normalize_devices(["cuda:0", "cuda:0*2", "cuda:00"]) == ("cuda:0", "cuda:0")
+    assert _normalize_devices(["cpu", "cpu*2", "h:1/cuda", "h:1/cuda:0"]) == ("cpu", "cpu", "cpu", "h:1/cuda:0")
+
+
+def test_non_ad_dist_rejects_remote_and_shared_gpu_devices():
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp import _validate_devices_list
+    for devices in (["cuda:0", "cuda:0"], ["cpu", "h:1/cpu"]):
+        with pytest.raises(yastn.YastnError, match="AD pool"):
+            _validate_devices_list(devices)
+    _validate_devices_list(["cpu", "cpu"])
+
+
+def test_pool_construction_failure_leaves_no_worker(monkeypatch):
+    """A link failing to start (here: no authkey) shuts down the workers already started."""
+    import multiprocessing
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    monkeypatch.delenv("YASTN_DIST_CTM_AUTHKEY", raising=False)
+    before = set(multiprocessing.active_children())
+    with pytest.raises(yastn.YastnError, match="YASTN_DIST_CTM_AUTHKEY"):
+        dist._DistCTMPool(("cpu", "localhost:1/cpu"), dist._config_descriptor(_make_env().config))
+    assert set(multiprocessing.active_children()) <= before
+
+
+def test_pool_shutdown_ends_reader_threads():
+    """Shutting a pool down ends the reader thread of each of its workers."""
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    pool = dist._DistCTMPool(("cpu", "cpu"), dist._config_descriptor(_make_env().config))
+    readers = [link.reader for link in pool.links]
+    pool.shutdown()
+    assert not any(t.is_alive() for t in readers)
+
+
+def test_channel_failures_are_loud(monkeypatch):
+    """A failed reply read raises in wait(); a failed send closes the connection (peer sees EOF)."""
+    from multiprocessing import Pipe
+    from yastn._mp_logging import stop_parent_log_listener
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    monkeypatch.setattr(dist, "_LocalLink", lambda *args: None)
+    pool = dist._DistCTMPool(("cpu",), {})
+    stop_parent_log_listener(pool.log_listener)
+    dist._start_reader(lambda: 1 / 0, pool.inbox, None)
+    for _ in range(2):  # sticky
+        with pytest.raises(RuntimeError, match="ZeroDivisionError"):
+            pool.wait(1)
+    a, b = Pipe()
+    dist._ConnQueue(a).put(lambda: 0)  # not picklable
+    assert b.poll(30)
+    with pytest.raises(EOFError):
+        b.recv()
+
+
+def test_workers_sharing_a_gpu_get_an_mps_thread_limit(monkeypatch):
+    """W workers on one GPU ('cuda:k*W') each get CUDA_MPS_ACTIVE_THREAD_PERCENTAGE
+    = 100/W; a lone worker, a CPU worker or a user-set value is left alone."""
+    from yastn._mp_logging import stop_parent_log_listener
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    shares = []
+    monkeypatch.setattr(dist, "_LocalLink", lambda mctx, rank, dev, args, inbox: shares.append((dev, args[-1])))
+    monkeypatch.setattr(dist, "_RemoteLink", lambda addr, rank, dev, args, inbox: shares.append((dev, args[-1])))
+    pool = dist._DistCTMPool(("cuda:0", "cuda:0", "cuda:1", "h:1/cuda:0", "h:1/cuda:0", "cpu"), {})
+    stop_parent_log_listener(pool.log_listener)
+    assert shares == [("cuda:0", 2), ("cuda:0", 2), ("cuda:1", 1), ("cuda:0", 2), ("cuda:0", 2), ("cpu", 1)]
+    assert dist._mps_thread_limit("cuda:0", 4, {}) == "25"
+    assert dist._mps_thread_limit("cuda:0", 3, {}) == "33"
+    assert dist._mps_thread_limit("cuda:0", 1, {}) is None
+    assert dist._mps_thread_limit("cpu", 2, {}) is None
+    assert dist._mps_thread_limit("cuda:0", 2, {"CUDA_MPS_ACTIVE_THREAD_PERCENTAGE": "60"}) is None
+
+
+def test_remote_workers_match_local_forward_and_backward(monkeypatch):
+    """A worker reached through serve_workers (here on localhost) gives the
+    same outputs and gradients as a local worker; clients that close early,
+    use a wrong key or stay silent do not stop the server."""
+    import multiprocessing
+    import socket
+    import time
+    from multiprocessing.connection import AuthenticationError, Client
+    torch = pytest.importorskip("torch")
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    monkeypatch.setenv("YASTN_DIST_CTM_AUTHKEY", "test")
+    with socket.socket() as s:
+        s.bind(("", 0))
+        port = s.getsockname()[1]
+    server = multiprocessing.get_context("spawn").Process(
+        target=dist.serve_workers, args=(port,))
+    server.start()
+    silent = None
+    try:
+        for _ in range(60):  # wait for the server
+            try:
+                silent = socket.create_connection(("localhost", port))
+                break
+            except ConnectionRefusedError:
+                time.sleep(1)
+        socket.create_connection(("localhost", port)).close()
+        with pytest.raises((AuthenticationError, EOFError, ConnectionError)):
+            Client(("localhost", port), authkey=b"wrong")
+        base_env = _make_env(n_sites=2)
+        outputs_ref, gradients_ref, _ = _run_update(
+            base_env, move="h", parallelism="sites")
+        gc.collect()
+        outputs, gradients, jobs = _run_update(
+            base_env, move="h", parallelism="sites",
+            devices=("cpu", f"localhost:{port}/cpu"))
+        assert {rank for rank, _ in jobs["stage12"]} == {0, 1}
+        for actual, expected in zip(outputs + gradients,
+                                    outputs_ref + gradients_ref):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    finally:
+        dist._shutdown_pool_on_exit()
+        if silent is not None:
+            silent.close()
+        server.terminate()
+        server.join()
 
 
 @pytest.mark.parametrize(
@@ -383,3 +524,98 @@ def test_fp_si_convergence_uses_distributed_workers(monkeypatch):
         env, opts, devices=['cpu', 'cpu'])
     assert result is env
     assert all(state.age == 2 for state in env._si_age.values())
+
+
+def test_predict_k_block_reaches_workers_as_serial_prediction(monkeypatch):
+    """predict_k_block on: each pair's worker job gets the serial path's
+    prediction; off (default): opts_svd reaches the workers unchanged."""
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import (
+        get_or_create_pool, update_AD_, _projector_pair_sites)
+
+    opts_svd = {"policy": "randomized", "D_total": 4, "tol": 1e-12, "k_block": 7}
+    kw = dict(opts_svd=opts_svd, moves="hv", method="2x2", use_qr=False)
+    base = _make_env(n_sites=2, sym='U1')
+    base.update_(**kw)  # projector history
+    assert all(getattr(base.proj[s], n) is not None for s in base.sites() for n in PROJ_FIELDS)
+
+    serial = {}
+    orig_set = fpeps.EnvCTM._set_projector_pair_
+
+    def recording_set(env, site0, name0, site1, name1, r0, r1, opts, k_block=None):
+        serial[(site0, name0)] = k_block
+        return orig_set(env, site0, name0, site1, name1, r0, r1, opts, k_block=k_block)
+
+    monkeypatch.setattr(fpeps.EnvCTM, "_set_projector_pair_", recording_set)
+    base.clone().update_(**kw)
+    monkeypatch.undo()
+    assert len(serial) == 8 and all(isinstance(k, dict) for k in serial.values())
+
+    devices = ["cpu", "cpu"]
+    pool = get_or_create_pool(devices, base.config)
+    orig_submit = pool.submit
+    for predict in (False, True):
+        env, jobs = base.clone(), []
+
+        def recording_submit(rank, payload, jobs=jobs):
+            if payload[0] == "stage12_fwd":
+                jobs.append(payload[2])
+            return orig_submit(rank, payload)
+
+        pool.submit = recording_submit
+        try:  # 'sites': one job per site, env.sites() order, per move
+            update_AD_(env, devices=devices, parallelism="sites", predict_k_block=predict, **kw)
+        finally:
+            pool.submit = orig_submit
+        assert len(jobs) == 2 * len(env.sites())
+        assert all(e['opts_svd']['k_block'] == 7 for e in jobs)
+        if not predict:
+            assert all('k_blocks' not in e for e in jobs)
+            continue
+        got = {}
+        for site, e in zip(env.sites() * 2, jobs):
+            for pair, kb in zip(e['pairs'], e['k_blocks']):
+                got[_projector_pair_sites(env, site, pair)[:2]] = kb
+        assert got == serial
+
+
+def test_k_capped_sector_count():
+    """A sector counts as k-capped when all k computed values are kept and k < block rank."""
+    config = yastn.make_config(backend="torch", sym='U1', default_device="cpu",
+                               default_dtype="float64")
+    config.backend.random_seed(seed=1)
+    leg = yastn.Leg(config, s=1, t=(0, 1, 2), D=(5, 5, 1))
+    a = yastn.rand(config, legs=(leg, leg.conj()))
+    for k_block, expected in ((2, 2), (10, 0)):  # the D=1 sector is never capped
+        kcap = []
+        a.svd_with_truncation(axes=(0, 1), policy='randomized', k_block=k_block, kcap_out=kcap)
+        assert kcap == [expected]
+
+
+def test_predict_k_block_capped_pair_falls_back_to_fixed_k(monkeypatch):
+    """A predicted k_block that caps a sector is redone at the fixed k_block:
+    env and projectors equal the predict-off run, and no capped sector survives."""
+    torch = pytest.importorskip("torch")
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import update_AD_
+
+    opts_svd = {"policy": "randomized", "D_total": 4, "tol": 1e-12, "k_block": 7}
+    kw = dict(opts_svd=opts_svd, moves="hv", method="2x2", use_qr=False)
+    base = _make_env(n_sites=2, sym='U1')
+    base.update_(**kw)  # projector history
+    devices = ["cpu", "cpu"]
+
+    ref = base.clone()
+    update_AD_(ref, devices=devices, **kw)  # predict off: unchanged, nothing redone
+    assert ref.k_fallback == 0 and ref.k_capped == 0
+
+    fresh = _make_env(n_sites=2, sym='U1')  # no projector history: already at the fixed k, nothing redone
+    update_AD_(fresh, devices=devices, predict_k_block=True, **kw)
+    assert fresh.k_fallback == 0
+
+    predict = fpeps.EnvCTM._predict_pair_k_block
+    monkeypatch.setattr(fpeps.EnvCTM, "_predict_pair_k_block",  # forces capping
+                        lambda *a, **k: {t: 1 for t in predict(*a, **k)})
+    env = base.clone()
+    update_AD_(env, devices=devices, predict_k_block=True, **kw)
+    assert env.k_fallback > 0 and env.k_capped == 0
+    for a, b in zip(_output_data(env), _output_data(ref)):
+        torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13)

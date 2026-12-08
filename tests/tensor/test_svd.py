@@ -265,6 +265,21 @@ def test_svd_truncate_lowrank(config_kwargs):
     assert yastn.norm(a1 - a2) < tol
 
 
+def test_svd_partial_largest_gap_warns(config_kwargs):
+    """ largest_gap needs the full spectrum: with a partial SVD policy it warns; eps_multiplet does not. """
+    import warnings
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(4, 5, 4))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    opts = {'D_total': 5, 'k_block': 3, 'policy': 'lowrank'}
+    with pytest.warns(RuntimeWarning, match='eps_multiplet'):
+        yastn.linalg.svd_with_truncation(a, largest_gap=True, **opts)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        yastn.linalg.svd_with_truncation(a, eps_multiplet=1e-8, **opts)
+        yastn.linalg.svd_with_truncation(a, largest_gap=True, D_total=5)
+
+
 @pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False)
 def test_svd_ill_conditioned(config_kwargs):
     """ test svd on ill-conditioned matrix """
