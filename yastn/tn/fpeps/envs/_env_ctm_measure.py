@@ -90,7 +90,7 @@ def measure_1site(self, O, site=None) -> dict:
     return out[site + nz] if return_one else out
 
 
-def measure_nn(self, O, P, bond=None) -> dict:
+def measure_nn(self, O, P, bond=None, *, chunk_size=None) -> dict:
     r"""
     Calculate nearest-neighbor expectation values within CTM environment.
 
@@ -105,7 +105,15 @@ def measure_nn(self, O, P, bond=None) -> dict:
 
     bond: yastn.tn.fpeps.Bond | tuple[tuple[int, int], tuple[int, int]]
         Bond of the form (s0, s1). Sites s0 and s1 should be nearest-neighbors on the lattice.
+
+    chunk_size: int | None
+        Maximum boundary multiplicities per slice of each two-site half.
+        None uses the original contraction. Each slice closes its boundary
+        before the halves are joined; complete symmetry multiplets are retained.
     """
+    if chunk_size is not None and (isinstance(chunk_size, bool)
+                                  or not isinstance(chunk_size, Integral) or chunk_size <= 0):
+        raise YastnError("chunk_size must be a positive integer or None.")
     return_one = False
     if bond is None:
         bonds = self.bonds()
@@ -148,7 +156,22 @@ def measure_nn(self, O, P, bond=None) -> dict:
                 env0, env1 = self[s0], self[s1]
                 ten0, ten1 = self.psi[s0], self.psi[s1]
 
-                if dirn in ('lr', 'rl'):
+                if chunk_size is not None:
+                    horizontal = dirn in ('lr', 'rl')
+                    side0, side1 = ('l', 'r') if horizontal else ('t', 'b')
+                    def contract_pair(a, b):
+                        left = _nn_half_chunked(env0, a, side0, chunk_size)
+                        right = _nn_half_chunked(env1, b, side1, chunk_size)
+                        return vdot(left, right, conj=(0, 0))
+
+                    val_no = contract_pair(ten0, ten1)
+                    if isinstance(ten0, DoublePepsTensor):
+                        ten0 = ten0.apply_gate_on_ket(G0, dirn=side0)
+                        ten1 = ten1.apply_gate_on_ket(G1, dirn=side1)
+                    else:
+                        ten0, ten1 = G0, G1
+                    val_op = contract_pair(ten0, ten1)
+                elif dirn in ('lr', 'rl'):
                     vecl = (env0.bl @ env0.l) @ (env0.tl @ env0.t)
                     vecr = (env1.tr @ env1.r) @ (env1.br @ env1.b)
 
@@ -194,6 +217,56 @@ def measure_nn(self, O, P, bond=None) -> dict:
                 out[bond[0] + nz0, bond[1] + nz1] = val_op / val_no
 
     return out[bond[0] + nz0, bond[1] + nz1] if return_one else out
+
+
+def _nn_half_chunked(env, ten, side, chunk_size):
+    """Match the native NN half ordering while streaming its closed CTM boundary.
+
+    In a horizontal half cut bl--b or tr--t; in a vertical half cut tr--r
+    or bl--l. These cuts are internal to each half, so each half can sum
+    its slices independently before the final scalar contraction.
+    """
+    if side == 'l':
+        fixed = env.tl @ env.t
+        chunks = _2x2_boundary_chunks(env.bl, env.b, (0, 2), chunk_size)
+
+        def close(corner, edge):
+            vec = (corner @ env.l) @ fixed
+            tmp = tensordot(ten, vec, axes=((0, 1), (2, 1)))
+            return tensordot(edge, tmp, axes=((1, 2), (0, 2)))
+    elif side == 'r':
+        fixed = env.br @ env.b
+        chunks = _2x2_boundary_chunks(env.tr, env.t, (0, 2), chunk_size)
+
+        def close(corner, edge):
+            vec = (corner @ env.r) @ fixed
+            tmp = tensordot(vec, ten, axes=((2, 1), (2, 3)))
+            return tensordot(tmp, edge, axes=((2, 0), (1, 2)))
+    elif side == 't':
+        fixed = env.l @ env.tl
+        chunks = _2x2_boundary_chunks(env.tr, env.r, (1, 0), chunk_size)
+
+        def close(corner, edge):
+            vec = fixed @ (env.t @ corner)
+            tmp = tensordot(vec, ten, axes=((2, 1), (0, 1)))
+            return tensordot(tmp, edge, axes=((1, 3), (0, 1)))
+    else:  # bottom half
+        fixed = env.r @ env.br
+        chunks = _2x2_boundary_chunks(env.bl, env.l, (1, 0), chunk_size)
+
+        def close(corner, edge):
+            vec = fixed @ (env.b @ corner)
+            tmp = tensordot(ten, vec, axes=((2, 3), (2, 1)))
+            return tensordot(edge, tmp, axes=((0, 1), (3, 1)))
+
+    total = None
+    for corner, edge in chunks:
+        part = close(corner, edge)
+        total = part if total is None else total + part
+        del part
+    if total is None:
+        raise YastnError("Cannot contract an empty nearest-neighbor CTM boundary.")
+    return total
 
 
 def measure_2x2(self, *operators, sites=None, chunk_size=None) -> float:

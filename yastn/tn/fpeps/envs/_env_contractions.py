@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Sequence
 
 from ....initialize import ones, eye
@@ -208,6 +210,59 @@ def edge_b(A_bra, hb=None, A_ket=None):  # A = [t l] [b r] s;  hb = b' b
 #
 # Typical contractions featuring in CTM for square lattice
 
+_corner_chunk_size = ContextVar('corner_chunk_size', default=0)
+
+
+@contextmanager
+def corner_multiplicity_slicing(size):
+    """Limit multiplicities per corner contraction in the current execution context."""
+    if not isinstance(size, int) or size < 0:
+        raise ValueError("corner chunk size must be a nonnegative integer")
+    token = _corner_chunk_size.set(size)
+    try:
+        yield
+    finally:
+        _corner_chunk_size.reset(token)
+
+
+def _contract_corner_slices(vec, bra, ket, virtual_axes, size):
+    """Slice a shared ket leg before forming vec @ bra, then sum the ket contractions."""
+    from ._env_ctm_measure import _2x2_boundary_chunk
+
+    bra_axes = ((1, 4), virtual_axes)
+    ket_axes = (virtual_axes + (4,), (0, 2, 5))
+    # Vec legs 0 and 3 become legs 0 and 2 after contraction with the bra.
+    choices = [(sum(ket.get_legs(ax).D), ax, bx)
+               for ax, bx in zip(virtual_axes, (0, 3))
+               if ket.get_legs(ax) == vec.get_legs(bx).conj()]
+    if choices:
+        columns, ax, bx = max(choices)
+        if columns > size:
+            ket_s = ket.drop_leg_history(axes=ax)
+            vec_s = vec.drop_leg_history(axes=bx)
+            total = None
+            for start in range(0, columns, size):
+                k, v = _2x2_boundary_chunk(ket_s, vec_s, (ax, bx), start, start + size)
+                if k.size and v.size:
+                    intermediate = tensordot(v, bra, axes=bra_axes)
+                    del v
+                    part = tensordot(k, intermediate, axes=ket_axes)
+                    del intermediate
+                    if total is None:
+                        total = part
+                    elif (total.struct == part.struct and total.trans == part.trans
+                          and total.hfs == part.hfs and total.mfs == part.mfs
+                          and hasattr(total.data, 'add_')
+                          and not (total.data.requires_grad or part.data.requires_grad)):
+                        total.data.add_(part.data)
+                    else:
+                        total = total + part
+                    del part
+            if total is not None:
+                return total
+    return tensordot(ket, tensordot(vec, bra, axes=bra_axes), axes=ket_axes)
+
+
 def append_vec_tl(Ac, A, vectl, op=None, mode='old', in_b=(2, 1), out_a=(2, 3)):
     # A = t l b r s;  Ac = t' l' b' r' s;  vectl = x [l l'] [t t'] y (order in axes0)
     """ Append the A and Ac tensors to the top-left vector """
@@ -220,8 +275,11 @@ def append_vec_tl(Ac, A, vectl, op=None, mode='old', in_b=(2, 1), out_a=(2, 3)):
     vectl = vectl.fuse_legs(axes=axes0)  # [t t'] [x y] [l l']
     vectl = vectl.unfuse_legs(axes=(0, 2))  # t t' [x y] l l'
     vectl = vectl.swap_gate(axes=(1, (3, 4)))  # t' X l l'
-    vectl = tensordot(vectl, Ac.conj(), axes=((1, 4), (0, 1)))  # t [x y] l b' r' s
-    vectl = tensordot(A, vectl, axes=((0, 1, 4), (0, 2, 5)))  # b r [x y] b' r'
+    if (chunk := _corner_chunk_size.get()):
+        vectl = _contract_corner_slices(vectl, Ac.conj(), A, (0, 1), chunk)
+    else:
+        vectl = tensordot(vectl, Ac.conj(), axes=((1, 4), (0, 1)))  # t [x y] l b' r' s
+        vectl = tensordot(A, vectl, axes=((0, 1, 4), (0, 2, 5)))  # b r [x y] b' r'
     vectl = vectl.swap_gate(axes=((0, 3), 4))  # b b' X r'
 
     if mode == 'old':
@@ -253,8 +311,11 @@ def append_vec_br(Ac, A, vecbr, op=None, mode='old', in_b=(2, 1), out_a=(0, 1)):
     vecbr = vecbr.fuse_legs(axes=axes0)  # [b b'] [x y] [r r']
     vecbr = vecbr.unfuse_legs(axes=(0, 2))  # b b' [x y] r r'
     vecbr = vecbr.swap_gate(axes=((0, 1), 4))  # b b' X r'
-    vecbr = tensordot(vecbr, Ac.conj(), axes=((1, 4), (2, 3)))  # b [x y] r t' l' s
-    vecbr = tensordot(A, vecbr, axes=((2, 3, 4), (0, 2, 5)))  # t l [x y] t' l'
+    if (chunk := _corner_chunk_size.get()):
+        vecbr = _contract_corner_slices(vecbr, Ac.conj(), A, (2, 3), chunk)
+    else:
+        vecbr = tensordot(vecbr, Ac.conj(), axes=((1, 4), (2, 3)))  # b [x y] r t' l' s
+        vecbr = tensordot(A, vecbr, axes=((2, 3, 4), (0, 2, 5)))  # t l [x y] t' l'
     vecbr = vecbr.swap_gate(axes=((1, 4), 3))  # l l' X t'
 
     if mode == 'old':
@@ -298,8 +359,11 @@ def append_vec_tr(Ac, A, vectr, op=None, mode='old', in_b=(1, 2), out_a=(1, 2)):
     vectr = vectr.swap_gate(axes=(1, 2))  # t' X [x y]
     vectr = vectr.swap_gate(axes=1, charge=n_vec)  # t' X [charge_vectr op.n]
 
-    vectr = tensordot(vectr, Ac.conj(), axes=((1, 4), (0, 3)))  # t [x y] r l' b' s
-    vectr = tensordot(A, vectr, axes=((0, 3, 4), (0, 2, 5)))  # l b [x y] l' b'
+    if (chunk := _corner_chunk_size.get()):
+        vectr = _contract_corner_slices(vectr, Ac.conj(), A, (0, 3), chunk)
+    else:
+        vectr = tensordot(vectr, Ac.conj(), axes=((1, 4), (0, 3)))  # t [x y] r l' b' s
+        vectr = tensordot(A, vectr, axes=((0, 3, 4), (0, 2, 5)))  # l b [x y] l' b'
     vectr = vectr.swap_gate(axes=(1, (3, 4)))  # b X l' b'
 
     if mode == 'old':
@@ -340,8 +404,11 @@ def append_vec_bl(Ac, A, vecbl, op=None, mode='old', in_b=(2, 1), out_a=(0, 3)):
     vecbl = vecbl.unfuse_legs(axes=(0, 2))  # b b' [x y] l l'
     vecbl = vecbl.swap_gate(axes=(0, (1, 4)))  # b X b' l'
 
-    vecbl = tensordot(vecbl, Ac.conj(), axes=((1, 4), (2, 1)))  # b [x y] l t' r' t' s
-    vecbl = tensordot(A, vecbl, axes=((2, 1, 4), (0, 2, 5)))  # t r [x y] t' r'
+    if (chunk := _corner_chunk_size.get()):
+        vecbl = _contract_corner_slices(vecbl, Ac.conj(), A, (2, 1), chunk)
+    else:
+        vecbl = tensordot(vecbl, Ac.conj(), axes=((1, 4), (2, 1)))  # b [x y] l t' r' t' s
+        vecbl = tensordot(A, vecbl, axes=((2, 1, 4), (0, 2, 5)))  # t r [x y] t' r'
 
     vecbl = vecbl.swap_gate(axes=(2, 3))  #  [x y] X t'
     vecbl = vecbl.swap_gate(axes=3, charge=n_vec)  # t' X [charge_vec A]

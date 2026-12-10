@@ -2,6 +2,7 @@
 from array import array
 from collections import namedtuple
 from functools import lru_cache
+import logging
 import os
 import numpy as np
 import opt_einsum
@@ -295,13 +296,30 @@ def fusion_transpose_and_merge(config, data, struct, fused, axes, order, meta, s
     into the scaled kernel for memory-constrained CTMRG or large-window
     contractions.
     """
-    if not getattr(config.sym, 'IS_ABELIAN', True):
-        merge_scaled = getattr(config.backend, 'transpose_and_merge_scaled', None)
-        if merge_scaled is not None and _scaled_merge_enabled():
-            weights, lengths = fusion_weights(config.sym, struct, fused, axes, meta)
-            return merge_scaled(data, order, meta, size, tuple(weights), tuple(lengths))
-        data = fusion_scale(config, data, struct, fused, axes, meta)
-    return config.backend.transpose_and_merge(data, order, meta, size)
+    if getattr(config.sym, 'IS_ABELIAN', True):
+        return config.backend.transpose_and_merge(data, order, meta, size)
+    merge_scaled = getattr(config.backend, 'transpose_and_merge_scaled', None)
+    scaled_merge_enabled = _scaled_merge_enabled()
+    if merge_scaled is not None and scaled_merge_enabled:
+        weights, lengths = fusion_weights(config.sym, struct, fused, axes, meta)
+        return merge_scaled(data, order, meta, size, tuple(weights), tuple(lengths))
+    try:
+        scaled = fusion_scale(config, data, struct, fused, axes, meta)
+        return config.backend.transpose_and_merge(scaled, order, meta, size)
+    except RuntimeError as exc:
+        if (getattr(data, 'is_cuda', False) and 'out of memory' in str(exc).lower()
+                and merge_scaled is not None and not scaled_merge_enabled):
+            hint = ('YASTN non-Abelian fusion ran out of CUDA memory. '
+                    'Try export YASTN_SCALED_MERGE=1 before restarting the job. '
+                    'This scales blocks directly into the merge output, avoiding '
+                    'full-size expanded weights and a scaled-source buffer. '
+                    'It may be slower and still requires memory for the final output.')
+            if hasattr(exc, 'add_note'):  # Python >= 3.11: retain the original error and traceback.
+                if hint not in getattr(exc, '__notes__', ()):
+                    exc.add_note(hint)
+            else:  # Python 3.10 is still supported.
+                logging.getLogger(__name__).warning(hint)
+        raise
 
 
 #: Merging metas are nested tuples of slices, integer tuples and tuples of slices. They are
