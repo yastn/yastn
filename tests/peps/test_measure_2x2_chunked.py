@@ -49,8 +49,8 @@ def test_measure_2x2_chunked(config_kwargs, sym):
     for sites in (((0, 0), (1, 1)), ((1, 1), (0, 0)), ((0, 1), (0, 1))):
         reference = env.measure_2x2(*operators, sites=sites)
         assert abs(reference.item()) > 1e-10
-        for chunk_size in (1, 2, 10):
-            actual = env.measure_2x2(*operators, sites=sites, chunk_size=chunk_size)
+        for slicing in (1, 2, 10):
+            actual = env.measure_2x2(*operators, sites=sites, slicing=slicing)
             assert actual.item() == pytest.approx(reference.item(), rel=2e-10, abs=2e-11)
             checked += 1
     assert checked == 9
@@ -67,7 +67,7 @@ def test_measure_2x2_chunked_fused_boundary(config_kwargs, single_layer, sym):
     local = ops.S() if sym == 'SU2' else ops.sz()
     operators = (tensor * 0.7, tensor * 1.3) if single_layer else (local, local)
     reference = env.measure_2x2(*operators, sites=sites)
-    actual = env.measure_2x2(*operators, sites=sites, chunk_size=2)
+    actual = env.measure_2x2(*operators, sites=sites, slicing=2)
     assert actual.item() == pytest.approx(reference.item(), rel=2e-10, abs=2e-11)
 
 
@@ -86,7 +86,7 @@ def test_measure_2x2_chunks_reach_corner_contractions(config_kwargs, monkeypatch
     reference = env.measure_2x2(ops.sz(), ops.sz(), sites=((0, 0), (1, 1)))
     full_sizes = sizes[:]
     sizes.clear()
-    actual = env.measure_2x2(ops.sz(), ops.sz(), sites=((0, 0), (1, 1)), chunk_size=1)
+    actual = env.measure_2x2(ops.sz(), ops.sz(), sites=((0, 0), (1, 1)), slicing=1)
     assert actual.item() == pytest.approx(reference.item(), rel=1e-11)
     assert full_sizes and len(sizes) > len(full_sizes)
     assert all(min(left, right) == 1 for left, right, _ in sizes)
@@ -109,11 +109,11 @@ def test_boundary_chunks_align_fused_subspaces(config_kwargs, sym):
     assert actual.item() == pytest.approx(reference.item(), abs=1e-12)
 
 
-@pytest.mark.parametrize('chunk_size', [0, -1, 1.5, True, '2'])
-def test_measure_2x2_invalid_chunk_size(config_kwargs, chunk_size):
+@pytest.mark.parametrize('slicing', [0, -1, 1.5, True, '2'])
+def test_measure_2x2_invalid_chunk_size(config_kwargs, slicing):
     env, ops, _ = _random_env(config_kwargs)
-    with pytest.raises(yastn.YastnError, match='chunk_size must be a positive integer or None'):
-        env.measure_2x2(ops.sz(), sites=((0, 0),), chunk_size=chunk_size)
+    with pytest.raises(yastn.YastnError, match='slicing must be a positive integer or None'):
+        env.measure_2x2(ops.sz(), sites=((0, 0),), slicing=slicing)
 
 
 @pytest.mark.parametrize('sym', ['dense', 'SU2'])
@@ -129,7 +129,7 @@ def test_measure_2x2_chunked_gradient(config_kwargs, sym):
     local = ops.S() if sym == 'SU2' else ops.sz()
     reference = env.measure_2x2(local, local, sites=sites)
     ref_grad = torch.autograd.grad(reference.real, (tensor._data, edge._data))
-    actual = env.measure_2x2(local, local, sites=sites, chunk_size=2)
+    actual = env.measure_2x2(local, local, sites=sites, slicing=2)
     gradients = torch.autograd.grad(actual.real, (tensor._data, edge._data))
     assert actual.item() == pytest.approx(reference.item(), rel=1e-11)
     for found, expected in zip(gradients, ref_grad):
@@ -155,7 +155,7 @@ def test_measure_2x2_reuses_corners(config_kwargs, monkeypatch, cache_bytes):
     monkeypatch.setattr(measure, 'tensordot', record)
     monkeypatch.setattr(measure, '_2X2_CORNER_CACHE_BYTES', cache_bytes)
     monkeypatch.setattr(ops.config.backend, 'to_mask', forbidden)
-    actual = env.measure_2x2(ops.sz(), ops.sz(), sites=((0, 0), (1, 1)), chunk_size=1)
+    actual = env.measure_2x2(ops.sz(), ops.sz(), sites=((0, 0), (1, 1)), slicing=1)
     assert actual.item() == pytest.approx(reference.item(), rel=1e-11)
     # Three chunks per side; only tl and br carry an operator.
     assert len(contractions) == (18 if cache_bytes else 36)

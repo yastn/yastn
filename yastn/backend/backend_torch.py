@@ -103,7 +103,7 @@ __all__= ['DTYPE', 'get_dtype', 'get_yastn_dtype',
     'eigh', 'qr', 'pinv', 'eig', 'eigh_lowrank', 'eigvals',
     'argsort', 'argsort_which', 'argmax', 'flip', 'allclose',
     'add', 'sub', 'apply_mask', 'vdot', 'diag_1dto2d', 'diag_2dto1d',
-    'dot', 'dot_diag', 'transpose_dot_sum', 'recouple_dot_sum',
+    'dot', 'dot_diag', 'transpose_dot_sum', 'recouple_dot_sum', 'accumulate_dot_blocks_',
     'merge_to_dense', 'merge_super_blocks', 'is_independent',
     'apply_mask', 'embed_mask', 'embed_slices',
     'embed_transpose', 'transpose_and_merge', 'transpose_and_merge_scaled', 'unmerge',
@@ -1088,6 +1088,21 @@ def dot(Adata, Bdata, meta_dot, Dsize):
 
 def transpose_dot_sum(Adata, Bdata, meta_dot, Areshape, Breshape, Aorder, Border, Dsize):
     return kernel_transpose_dot_sum.apply(Adata, Bdata, meta_dot, Areshape, Breshape, Aorder, Border, Dsize)
+
+
+def accumulate_dot_blocks_(out, a, b, meta, ra, rb, steps_a, steps_b, offsets):
+    """Write reduced matrix products into an owned inference accumulator."""
+    from ._recoupling import recoupling_sequence_plan
+    blocks = []
+    for data, reshape, steps in ((a, ra, steps_a), (b, rb, steps_b)):
+        order = tuple(range(len(reshape[0][1]))) if reshape else ()
+        plan = recoupling_sequence_plan(steps) if steps else None
+        blocks.append(_torch_backwards._MatrixBlocks(data, reshape, order, out.dtype, plan))
+    left, right = blocks
+    for sl, shape, ia, ib, coefficient in meta:
+        start = sl.start if offsets is None else int(offsets[sl.start])
+        target = out.narrow(0, start, sl.stop - sl.start).view(shape)
+        target.addmm_(left[ia], right[ib], alpha=coefficient)
 
 
 def recouple_dot_sum(Adata, Bdata, meta_dot, Areshape, Breshape, Asteps, Bsteps, Dsize):

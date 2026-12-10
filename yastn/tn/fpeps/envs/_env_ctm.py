@@ -18,7 +18,7 @@ import sys
 from typing import NamedTuple, Sequence, Union
 
 from ._env_contractions import identity_boundary, corner2x2, append_vec_tl, append_vec_br
-from ._env_ctm_SI_projectors import redistribute_due, si_proj_corners, SI_state
+from ._env_ctm_SI_projectors import redistribute_due, si_proj_corners, SI_state, _HalfPair
 from ._ctm_opts import CTMOpts, DEFAULT_FIX_SIGNS, make_ctm_opts
 from ._env_dataclasses import EnvCTM_local, EnvCTM_projectors
 from .._evolution import BondMetric
@@ -776,6 +776,9 @@ class EnvCTM():
             return
 
         opts_si = opts.opts_si
+        if opts.offload_corners and isinstance(r0, tuple) and isinstance(r1, tuple):
+            device = env[site0].tl.device
+            r0, r1 = _HalfPair(r0, device=device), _HalfPair(r1, device=device)
 
         if site0 in env._si_age_patch:
             si_states, key = env._si_age_patch[site0], name0
@@ -1275,26 +1278,36 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
          and psi[tr].get_shape(axes=2) != 1)
         or (move in ('t', 'b', 'v') and psi[bl].get_shape(axes=3) != 1
             and psi[tl].get_shape(axes=3) != 1))
+    device = env[tl].tl.device
+    store = 'cpu' if opts.offload_corners else None
+
+    def corner(name, site, edge0, edge1):
+        block = env[site]
+        return corner2x2(name, getattr(block, edge0), getattr(block, name),
+                         getattr(block, edge1), psi[site])
+
+    def half(left, right):
+        if implicit_halves:
+            return left, right
+        return left.to(device=device) @ right.to(device=device)
+
     if paired_halves:
+        # Keep the first corner on CPU while building its partner on the GPU.
         if move in ('l', 'r', 'h'):
-            cor_tt = (corner2x2('tl', env[tl].l, env[tl].tl, env[tl].t, psi[tl])
-                      @ corner2x2('tr', env[tr].t, env[tr].tr, env[tr].r, psi[tr]))
-            cor_bb = (corner2x2('br', env[br].r, env[br].br, env[br].b, psi[br])
-                      @ corner2x2('bl', env[bl].b, env[bl].bl, env[bl].l, psi[bl]))
+            cor_tt = half(corner('tl', tl, 'l', 't').to(device=store), corner('tr', tr, 't', 'r'))
+            cor_bb = half(corner('br', br, 'r', 'b').to(device=store), corner('bl', bl, 'b', 'l'))
         else:
-            cor_ll = (corner2x2('bl', env[bl].b, env[bl].bl, env[bl].l, psi[bl])
-                      @ corner2x2('tl', env[tl].l, env[tl].tl, env[tl].t, psi[tl]))
-            cor_rr = (corner2x2('tr', env[tr].t, env[tr].tr, env[tr].r, psi[tr])
-                      @ corner2x2('br', env[br].r, env[br].br, env[br].b, psi[br]))
+            cor_ll = half(corner('bl', bl, 'b', 'l').to(device=store), corner('tl', tl, 'l', 't'))
+            cor_rr = half(corner('tr', tr, 't', 'r').to(device=store), corner('br', br, 'r', 'b'))
     else:
-        cor_tl = corner2x2('tl', env[tl].l, env[tl].tl, env[tl].t, psi[tl])
-        cor_bl = corner2x2('bl', env[bl].b, env[bl].bl, env[bl].l, psi[bl])
-        cor_tr = corner2x2('tr', env[tr].t, env[tr].tr, env[tr].r, psi[tr])
-        cor_br = corner2x2('br', env[br].r, env[br].br, env[br].b, psi[br])
+        cor_tl = corner('tl', tl, 'l', 't').to(device=store)
+        cor_bl = corner('bl', bl, 'b', 'l').to(device=store)
+        cor_tr = corner('tr', tr, 't', 'r').to(device=store)
+        cor_br = corner('br', br, 'r', 'b').to(device=store)
 
     if not paired_halves and any(x in move for x in 'lrh'):
-        cor_tt = (cor_tl, cor_tr) if implicit_halves else cor_tl @ cor_tr  # b(left) b(right)
-        cor_bb = (cor_br, cor_bl) if implicit_halves else cor_br @ cor_bl  # t(right) t(left)
+        cor_tt = half(cor_tl, cor_tr)  # b(left) b(right)
+        cor_bb = half(cor_br, cor_bl)  # t(right) t(left)
 
     if any(x in move for x in 'rh'):
         sl = psi[tl].get_shape(axes=2)
@@ -1313,8 +1326,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_lbl = tensordot(cor_lbl, psi[bl], axes=((4, 1), (1, 2)))
             cor_lbl = cor_lbl.fuse_legs(axes=((0, 4), (1, 2, 3)))
 
-            h1 = (cor_ltl, cor_tr) if implicit_halves else cor_ltl @ cor_tr  # b(left) b(right)
-            h2 = (cor_br, cor_lbl) if implicit_halves else cor_br @ cor_lbl  # t(right) t(left)
+            h1 = half(cor_ltl, cor_tr)  # b(left) b(right)
+            h2 = half(cor_br, cor_lbl)  # t(right) t(left)
         else:
             h1,h2= cor_tt, cor_bb
 
@@ -1349,8 +1362,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_rbr = tensordot(cor_rbr, psi[br], axes=((3, 2), (2, 3)))
             cor_rbr = cor_rbr.fuse_legs(axes=((0, 1, 3), (2, 4)))
 
-            h1 = (cor_tl, cor_rtr) if implicit_halves else cor_tl @ cor_rtr  # b(left) b(right)
-            h2 = (cor_rbr, cor_bl) if implicit_halves else cor_rbr @ cor_bl  # t(right) t(left)
+            h1 = half(cor_tl, cor_rtr)  # b(left) b(right)
+            h2 = half(cor_rbr, cor_bl)  # t(right) t(left)
         else:
             h1,h2= cor_tt, cor_bb
 
@@ -1367,8 +1380,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
         del r_t, r_b
 
     if not paired_halves and any(x in move for x in 'tbv'):
-        cor_ll = (cor_bl, cor_tl) if implicit_halves else cor_bl @ cor_tl  # l(bottom) l(top)
-        cor_rr = (cor_tr, cor_br) if implicit_halves else cor_tr @ cor_br  # r(top) r(bottom)
+        cor_ll = half(cor_bl, cor_tl)  # l(bottom) l(top)
+        cor_rr = half(cor_tr, cor_br)  # r(top) r(bottom)
 
     if any(x in move for x in 'tv'):
         sb = psi[bl].get_shape(axes=3)
@@ -1387,8 +1400,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_bbr = tensordot(cor_bbr, psi[br], axes=((3, 1), (2, 3)))
             cor_bbr = cor_bbr.fuse_legs(axes=((0, 3), (1, 2, 4)))
 
-            h1 = (cor_bbl, cor_tl) if implicit_halves else cor_bbl @ cor_tl  # l(bottom) l(top)
-            h2 = (cor_tr, cor_bbr) if implicit_halves else cor_tr @ cor_bbr  # r(top) r(bottom)
+            h1 = half(cor_bbl, cor_tl)  # l(bottom) l(top)
+            h2 = half(cor_tr, cor_bbr)  # r(top) r(bottom)
         else:
             h1,h2= cor_ll, cor_rr
 
@@ -1421,8 +1434,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_ttr = tensordot(cor_ttr, psi[tr], axes=((2, 3), (0, 3)))
             cor_ttr = cor_ttr.fuse_legs(axes=((0, 1, 3), (2, 4)))
 
-            h1 = (cor_bl, cor_ttl) if implicit_halves else cor_bl @ cor_ttl  # l(bottom) l(top)
-            h2 = (cor_ttr, cor_br) if implicit_halves else cor_ttr @ cor_br  # r(top) r(bottom)
+            h1 = half(cor_bl, cor_ttl)  # l(bottom) l(top)
+            h2 = half(cor_ttr, cor_br)  # r(top) r(bottom)
         else:
             h1,h2= cor_ll, cor_rr
 

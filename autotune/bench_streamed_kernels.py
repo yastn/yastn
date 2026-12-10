@@ -110,7 +110,7 @@ else:
     psi = fpeps.Peps(fpeps.SquareLattice((2, 2), boundary='infinite'), tensors=tensor)
     env = fpeps.EnvCTM(psi, init='rand', leg=boundary)
     local = ops.n_total()
-    run = lambda: env.measure_2x2(local, local, sites=((0, 0), (1, 1)), chunk_size=args.chunk_size)
+    run = lambda: env.measure_2x2(local, local, sites=((0, 0), (1, 1)), slicing=args.chunk_size)
     with torch.no_grad():
         reference = env.measure_2x2(local, local, sites=((0, 0), (1, 1)))
 

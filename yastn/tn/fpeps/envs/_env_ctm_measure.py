@@ -28,7 +28,7 @@ from ... import mps
 from ....operators._multiplets import _is_multiplet, _multiplet_pair
 from ....initialize import rand, eye
 from ....tensor import YastnError, Tensor, tensordot, vdot, split_data_and_meta, combine_data_and_meta, sign_canonical_order
-from ....tensor._contractions import _apply_mask_axes
+from ....tensor._contractions import _slice_leg_pair
 from ....tensor.oe_blocksparse import contract_with_unroll
 from ._env_ctm_oe_measure_network import (_translate_unroll, _build_ketbra_separate,
                                           _window_bounds, _mpo_path_swaps, _cut_bonds,
@@ -90,7 +90,7 @@ def measure_1site(self, O, site=None) -> dict:
     return out[site + nz] if return_one else out
 
 
-def measure_nn(self, O, P, bond=None, *, chunk_size=None) -> dict:
+def measure_nn(self, O, P, bond=None, *, slicing=None) -> dict:
     r"""
     Calculate nearest-neighbor expectation values within CTM environment.
 
@@ -106,14 +106,14 @@ def measure_nn(self, O, P, bond=None, *, chunk_size=None) -> dict:
     bond: yastn.tn.fpeps.Bond | tuple[tuple[int, int], tuple[int, int]]
         Bond of the form (s0, s1). Sites s0 and s1 should be nearest-neighbors on the lattice.
 
-    chunk_size: int | None
+    slicing: int | None
         Maximum boundary multiplicities per slice of each two-site half.
         None uses the original contraction. Each slice closes its boundary
         before the halves are joined; complete symmetry multiplets are retained.
     """
-    if chunk_size is not None and (isinstance(chunk_size, bool)
-                                  or not isinstance(chunk_size, Integral) or chunk_size <= 0):
-        raise YastnError("chunk_size must be a positive integer or None.")
+    if slicing is not None and (isinstance(slicing, bool)
+                                  or not isinstance(slicing, Integral) or slicing <= 0):
+        raise YastnError("slicing must be a positive integer or None.")
     return_one = False
     if bond is None:
         bonds = self.bonds()
@@ -156,12 +156,12 @@ def measure_nn(self, O, P, bond=None, *, chunk_size=None) -> dict:
                 env0, env1 = self[s0], self[s1]
                 ten0, ten1 = self.psi[s0], self.psi[s1]
 
-                if chunk_size is not None:
+                if slicing is not None:
                     horizontal = dirn in ('lr', 'rl')
                     side0, side1 = ('l', 'r') if horizontal else ('t', 'b')
                     def contract_pair(a, b):
-                        left = _nn_half_chunked(env0, a, side0, chunk_size)
-                        right = _nn_half_chunked(env1, b, side1, chunk_size)
+                        left = _nn_half_chunked(env0, a, side0, slicing)
+                        right = _nn_half_chunked(env1, b, side1, slicing)
                         return vdot(left, right, conj=(0, 0))
 
                     val_no = contract_pair(ten0, ten1)
@@ -219,7 +219,7 @@ def measure_nn(self, O, P, bond=None, *, chunk_size=None) -> dict:
     return out[bond[0] + nz0, bond[1] + nz1] if return_one else out
 
 
-def _nn_half_chunked(env, ten, side, chunk_size):
+def _nn_half_chunked(env, ten, side, slicing):
     """Match the native NN half ordering while streaming its closed CTM boundary.
 
     In a horizontal half cut bl--b or tr--t; in a vertical half cut tr--r
@@ -228,7 +228,7 @@ def _nn_half_chunked(env, ten, side, chunk_size):
     """
     if side == 'l':
         fixed = env.tl @ env.t
-        chunks = _2x2_boundary_chunks(env.bl, env.b, (0, 2), chunk_size)
+        chunks = _2x2_boundary_chunks(env.bl, env.b, (0, 2), slicing)
 
         def close(corner, edge):
             vec = (corner @ env.l) @ fixed
@@ -236,7 +236,7 @@ def _nn_half_chunked(env, ten, side, chunk_size):
             return tensordot(edge, tmp, axes=((1, 2), (0, 2)))
     elif side == 'r':
         fixed = env.br @ env.b
-        chunks = _2x2_boundary_chunks(env.tr, env.t, (0, 2), chunk_size)
+        chunks = _2x2_boundary_chunks(env.tr, env.t, (0, 2), slicing)
 
         def close(corner, edge):
             vec = (corner @ env.r) @ fixed
@@ -244,7 +244,7 @@ def _nn_half_chunked(env, ten, side, chunk_size):
             return tensordot(tmp, edge, axes=((2, 0), (1, 2)))
     elif side == 't':
         fixed = env.l @ env.tl
-        chunks = _2x2_boundary_chunks(env.tr, env.r, (1, 0), chunk_size)
+        chunks = _2x2_boundary_chunks(env.tr, env.r, (1, 0), slicing)
 
         def close(corner, edge):
             vec = fixed @ (env.t @ corner)
@@ -252,7 +252,7 @@ def _nn_half_chunked(env, ten, side, chunk_size):
             return tensordot(tmp, edge, axes=((1, 3), (0, 1)))
     else:  # bottom half
         fixed = env.r @ env.br
-        chunks = _2x2_boundary_chunks(env.bl, env.l, (1, 0), chunk_size)
+        chunks = _2x2_boundary_chunks(env.bl, env.l, (1, 0), slicing)
 
         def close(corner, edge):
             vec = fixed @ (env.b @ corner)
@@ -269,7 +269,7 @@ def _nn_half_chunked(env, ten, side, chunk_size):
     return total
 
 
-def measure_2x2(self, *operators, sites=None, chunk_size=None) -> float:
+def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
     r"""
     Calculate expectation value of a product of local operators
     in a :math:`2 \times 2` window within the CTM environment.
@@ -283,7 +283,7 @@ def measure_2x2(self, *operators, sites=None, chunk_size=None) -> float:
     sites: Sequence[tuple[int, int]]
         A list of sites [s0, s1, ...] matching corresponding operators.
 
-    chunk_size: int | None
+    slicing: int | None
         If positive, partition each of the left and right CTM boundary bonds
         into chunks of at most this many multiplicities, summed across sectors.
         Whole irreps are retained for non-Abelian symmetries. Contract each
@@ -296,9 +296,9 @@ def measure_2x2(self, *operators, sites=None, chunk_size=None) -> float:
     """
     if sites is None or len(operators) != len(sites):
         raise YastnError("Number of operators and sites should match.")
-    if chunk_size is not None and (isinstance(chunk_size, bool)
-                                  or not isinstance(chunk_size, Integral) or chunk_size <= 0):
-        raise YastnError("chunk_size must be a positive integer or None.")
+    if slicing is not None and (isinstance(slicing, bool)
+                                  or not isinstance(slicing, Integral) or slicing <= 0):
+        raise YastnError("slicing must be a positive integer or None.")
 
     # unpack operators if operators provided as a Lattice or dict
     operators = [op[site] if not isinstance(op, Tensor) else op for op, site in zip(operators, sites)]
@@ -329,7 +329,7 @@ def measure_2x2(self, *operators, sites=None, chunk_size=None) -> float:
     ten_br = self.psi[br]
     ten_bl = self.psi[bl]
 
-    if chunk_size is not None:
+    if slicing is not None:
         tens = {tl: ten_tl, tr: ten_tr, br: ten_br, bl: ten_bl}
         # Decorate private wrappers, sharing the underlying differentiable data.
         # Numerator and denominator can then be streamed together without
@@ -341,7 +341,7 @@ def measure_2x2(self, *operators, sites=None, chunk_size=None) -> float:
                 ten.swaps = dict(ten.swaps)
             decorated[site] = ten
         sign = insert_operator_product_(decorated, operators, sites, tl, self.f_ordered)
-        val_no, val_op = _contract_2x2_chunked(self, tens, window, chunk_size, decorated)
+        val_no, val_op = _contract_2x2_chunked(self, tens, window, slicing, decorated)
         return sign * val_op / val_no
 
     vec_tl = self[tl].l @ (self[tl].tl @ self[tl].t)
@@ -407,25 +407,15 @@ def _prepare_2x2_boundary(a, b, axes):
 
 
 def _2x2_boundary_chunk(a, b, axes, start, stop):
-    # The interval is known on the host: do not allocate a full diagonal mask
-    # and rediscover its nonzeros (a synchronization per sector on CUDA).
-    mask, offset = {}, 0
-    leg = a.get_legs(axes[0])
-    for charge, dimension in zip(leg.t, leg.D):
-        lo, hi = max(start - offset, 0), min(stop - offset, dimension)
-        if lo < hi:
-            mask[charge] = a.config.backend.arange(lo, hi, device=a.device)
-        offset += dimension
-    left = _apply_mask_axes(a, (a.trans[axes[0]],), (mask,))
-    right = _apply_mask_axes(b, (b.trans[axes[1]],), (mask,))
-    return left, right
+    pair = (a.trans[axes[0]], b.trans[axes[1]])
+    return _slice_leg_pair(a, b, pair, a.struct.legs[pair[0]], start, stop)
 
 
-def _2x2_boundary_chunks(a, b, axes, chunk_size):
+def _2x2_boundary_chunks(a, b, axes, slicing):
     """Restrict both ends of a boundary bond to the same multiplicity subspace."""
     a, b, size = _prepare_2x2_boundary(a, b, axes)
-    for start in range(0, size, chunk_size):
-        left, right = _2x2_boundary_chunk(a, b, axes, start, start + chunk_size)
+    for start in range(0, size, slicing):
+        left, right = _2x2_boundary_chunk(a, b, axes, start, start + slicing)
         if left.size and right.size:
             yield left, right
 
@@ -433,7 +423,7 @@ def _2x2_boundary_chunks(a, b, axes, chunk_size):
 _2X2_CORNER_CACHE_BYTES = 64 << 20
 
 
-def _contract_2x2_chunked(env, tens, window, chunk_size, decorated=None):
+def _contract_2x2_chunked(env, tens, window, slicing, decorated=None):
     """Stream both observables, reusing corners within a bounded local cache."""
     tl, tr, br, bl = window
     left_a, left_b, left_size = _prepare_2x2_boundary(env[tl].l, env[bl].l, (0, 2))
@@ -454,18 +444,18 @@ def _contract_2x2_chunked(env, tens, window, chunk_size, decorated=None):
                     if changed else normal)
         return normal, operated
 
-    for left_start in range(0, left_size, chunk_size):
-        edge_tl, edge_bl = _2x2_boundary_chunk(left_a, left_b, (0, 2), left_start, left_start + chunk_size)
+    for left_start in range(0, left_size, slicing):
+        edge_tl, edge_bl = _2x2_boundary_chunk(left_a, left_b, (0, 2), left_start, left_start + slicing)
         if not edge_tl.size or not edge_bl.size:
             continue
         cor_tl, op_tl = corners(edge_tl @ top_left, tl, ((2, 1), (0, 1)), ((0, 2), (1, 3)))
         cor_bl, op_bl = corners(env[bl].b @ (env[bl].bl @ edge_bl), bl,
                                 ((2, 1), (1, 2)), ((0, 3), (1, 2)))
         del edge_tl, edge_bl
-        for right_start in range(0, right_size, chunk_size):
+        for right_start in range(0, right_size, slicing):
             bundle = cache.get(right_start)
             if bundle is None:
-                edge_tr, edge_br = _2x2_boundary_chunk(right_a, right_b, (2, 0), right_start, right_start + chunk_size)
+                edge_tr, edge_br = _2x2_boundary_chunk(right_a, right_b, (2, 0), right_start, right_start + slicing)
                 if not edge_tr.size or not edge_br.size:
                     continue
                 cor_tr, op_tr = corners(env[tr].t @ (env[tr].tr @ edge_tr), tr,

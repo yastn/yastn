@@ -205,7 +205,7 @@ def test_multiplet_turn_and_multiple_pairs(config_kwargs, monkeypatch, sym):
             guard.setattr(mps, 'compression_', _forbid_window_contraction)
             assert env.measure_nsite_exact(*pair, sites=pair_sites).item() == pytest.approx(expected, abs=4e-11)
             assert env.measure_2x2(*pair, sites=pair_sites).item() == pytest.approx(expected, abs=4e-11)
-            assert env.measure_2x2(*pair, sites=pair_sites, chunk_size=2).item() == pytest.approx(expected, abs=4e-11)
+            assert env.measure_2x2(*pair, sites=pair_sites, slicing=2).item() == pytest.approx(expected, abs=4e-11)
         result = env.measure_2site(*pair, pairs=[pair_sites], opts_svd={'D_total': 256, 'tol': 1e-13})
         assert result[pair_sites].item() == pytest.approx(expected, abs=4e-11)
     # A spinor pair times a same-site spinor pair is hopping times density.

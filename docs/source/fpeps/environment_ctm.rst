@@ -193,15 +193,21 @@ Note that the SI path truncates on a narrower set of ``opts_svd`` keys than the 
 set is named once, as ``SI_TRUNCATION_KEYS`` in :mod:`yastn.tn.fpeps.envs`.
 
 
-For an exact 2x2 measurement with smaller intermediates, pass ``chunk_size``::
+Pass ``offload_corners=True`` to ``EnvCTM.ctmrg_`` to keep waiting enlarged
+corners on the CPU during planar 2x2 projector construction. Ordinary CTM
+can release the first GPU corner while constructing its partner. CTM-SI
+with implicit halves stages each factor back to the compute device when
+applying it. Offload can be used independently of slicing.
 
-    value = env.measure_2x2(O, P, sites=((0, 0), (1, 1)), chunk_size=16)
+For an exact 2x2 measurement with smaller intermediates, pass ``slicing``::
+
+    value = env.measure_2x2(O, P, sites=((0, 0), (1, 1)), slicing=16)
 
 This slices the left and right CTM boundary bonds before constructing the corner
-vectors. Each chunk contains at most ``chunk_size`` multiplicities across all
+vectors. Each chunk contains at most ``slicing`` multiplicities across all
 sectors; SU2 irreps are never split. All pairs of left/right chunks contribute
 to the numerator and denominator, which are summed before normalization.
-The default ``chunk_size=None`` retains the original contraction. Smaller chunks
+The default ``slicing=None`` retains the original contraction. Smaller chunks
 trade repeated contractions for memory. Numerator and denominator reuse unchanged
 corners, and a local right-corner cache retains at most 64 MiB of tensor data.
 The benefit depends on the boundary dimensions. Autograd remains supported, but saved intermediates can limit the

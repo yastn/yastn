@@ -18,8 +18,9 @@ from __future__ import annotations
 import abc
 import os
 from functools import lru_cache
+from math import prod
 from .._cache_registry import register_cache
-from numbers import Number
+from numbers import Integral, Number
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -133,7 +134,7 @@ def __matmul__(a, b) -> 'Tensor':
     return tensordot(a, b, axes=(a.ndim - 1, 0))
 
 
-def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
+def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, slicing=None) -> 'Tensor':
     r"""
     Compute tensor dot product of two tensors along specified axes.
 
@@ -154,12 +155,27 @@ def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
     conj: tuple[int, int]
         specify tensors to conjugate by: ``(0, 0)``, ``(0, 1)``, ``(1, 0)``, or ``(1, 1)``.
         The default is ``(0, 0)``, i.e., neither tensor is conjugated.
+
+    slicing: tuple | None
+        For ordinary tensors, ``((axis_a, axis_b), size)`` selects a pair in
+        ``axes`` and a positive maximum number of multiplicities per slice.
+        Contract the two matching slices and sum into the output. Complete
+        multiplets stay together. Diagonal tensors use their direct broadcast
+        or trace. CTM corner slicing is selected at the network level so the
+        slice can span successive contractions.
     """
+    return _tensordot(a, b, axes, conj, lazy_threshold, slicing=slicing)
+
+
+def _tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, block_sum=False, slicing=None):
+    # Sliced corners pass None for the first term, then their owned output tensor.
     if conj[0]:
         a = a.conj()
     if conj[1]:
         b = b.conj()
 
+    if slicing is not None and (isinstance(a, SpecialTensor) or isinstance(b, SpecialTensor)):
+        raise YastnError("Select slicing on the network contraction for a SpecialTensor.")
     if isinstance(a, SpecialTensor):
         return a.tensordot(b, axes=axes)
     if isinstance(b, SpecialTensor):
@@ -177,6 +193,14 @@ def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
         a = consume_transpose(a)
         b = consume_transpose(b)
     mask_needed, (nin_a, nin_b) = _unpack_trans_test_axes_pair(a, b, sgn=-1, axes=(in_a, in_b))
+    if slicing is not None:
+        try:
+            (ax, bx), width = slicing
+        except (TypeError, ValueError) as exc:
+            raise YastnError("slicing must be ((axis_a, axis_b), size).") from exc
+        if (any(isinstance(i, bool) or not isinstance(i, Integral) for i in (ax, bx, width))
+                or width <= 0 or (ax, bx) not in zip(in_a, in_b)):
+            raise YastnError("slicing requires a contracted axis pair and a positive integer size.")
     # nin_a and nin_b take into account a.trans and b.trans, respectively
 
     if a.isdiag:
@@ -198,6 +222,31 @@ def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
         b = _apply_mask_axes(b, nin_b, msk_b)
         a = a._replace(hfs=a_hfs)
         b = b._replace(hfs=b_hfs)
+
+    if slicing is not None:
+        from ._algebra import add
+        # A meta leg comprises several native axes. Tile their Cartesian product.
+        aa, = _unpack_axes(a.mfs, (ax,))
+        bb, = _unpack_axes(b.mfs, (bx,))
+        pairs = [(a.trans[i], b.trans[j]) for i, j in zip(aa, bb)]
+        legs = [a.struct.legs[i].intersection(b.struct.legs[j].conj()) for i, j in pairs]
+        if prod(sum(leg.D) for leg in legs) <= width:
+            return _tensordot(a, b, (in_a, in_b), lazy_threshold=lazy_threshold)
+        a, b = a.drop_leg_history(ax), b.drop_leg_history(bx)
+        total = None
+        direct = _can_sum_blocks(a, b)
+        for left, right in _iter_leg_slices(a, b, pairs, legs, width):
+            if direct:
+                total = _tensordot(left, right, (in_a, in_b), lazy_threshold=lazy_threshold, block_sum=total)
+            else:
+                part = _tensordot(left, right, (in_a, in_b), lazy_threshold=lazy_threshold)
+                total = part if total is None else add(total, part, lazy_threshold=lazy_threshold)
+                del part
+            del left, right
+        return total
+
+    if block_sum is not False:
+        return _tensordot_block_sum(a, b, nout_a, nin_a, nin_b, nout_b, hfs_c, mfs_c, block_sum, lazy_threshold)
 
     # Put every non-Abelian contraction into the canonical gluing geometry:
     # outgoing-a, contracted-a and contracted-b, outgoing-b.  For Abelian
@@ -261,8 +310,69 @@ def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
     return out
 
 
-def _tensordot_recoupled(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
-    """Plan canonical inputs while leaving their data in the original basis."""
+def _can_sum_blocks(a, b):
+    return (not getattr(a.config.sym, 'IS_ABELIAN', True) and a.config.backend.BACKEND_ID in ('torch', 'torch_cutensor')
+            and not (a.requires_grad or b.requires_grad) and active_flop_tracer() is None)
+
+
+def _slice_leg_pair(a, b, pair, leg, start, stop):
+    """Take the same multiplicity interval on two aligned native legs."""
+    mask, offset = {}, 0
+    for charge, dimension in zip(leg.t, leg.D):
+        lo, hi = max(start - offset, 0), min(stop - offset, dimension)
+        if lo < hi:
+            mask[charge] = a.config.backend.arange(lo, hi, device=a.device)
+        offset += dimension
+    return _apply_mask_axes(a, (pair[0],), (mask,)), _apply_mask_axes(b, (pair[1],), (mask,))
+
+
+def _iter_leg_slices(a, b, pairs, legs, width):
+    dimension = sum(legs[0].D)
+    chunk = min(width, dimension)
+    for start in range(0, dimension, chunk):
+        left, right = _slice_leg_pair(a, b, pairs[0], legs[0], start, start + chunk)
+        if len(pairs) == 1:
+            yield left, right
+        else:
+            yield from _iter_leg_slices(left, right, pairs[1:], legs[1:], width // chunk)
+        del left, right
+
+
+def _tensordot_block_sum(a, b, nout_a, nin_a, nin_b, nout_b, hfs_c, mfs_c, block_sum, lazy_threshold):
+    """Accumulate one contracted-leg slice into the owned, canonical corner."""
+    from torch import promote_types
+    from ._algebra import _meta_addition
+
+    structs, axes_c, steps = _canonical_contraction_inputs(a, b, nout_a, nin_a, nin_b, nout_b)
+    sym = a.config.sym
+    threshold = a.config.lazy_threshold if lazy_threshold is None else lazy_threshold
+    meta, ra, rb, size, struct = _meta_tensordot_nf(sym, *structs, *axes_c, threshold)
+    dtype = promote_types(a.dtype, b.dtype)
+    offsets = None
+    if block_sum is None:
+        data = a.data.new_zeros(size, dtype=dtype)
+    elif block_sum.struct == struct:
+        data = block_sum.data
+    else:
+        previous, part = block_sum.struct, struct
+        (old_map, _), size, struct = _meta_addition(sym, previous, part, lazy_threshold=threshold)
+        if previous == struct:
+            data = block_sum.data
+        else:
+            data = a.data.new_zeros(size, dtype=dtype)
+            for dst, src in old_map:
+                data[dst].copy_(block_sum.data[src])
+        if part != struct:
+            old, target = get_blocks(sym, part), get_blocks(sym, struct)
+            ids = find_matching_block_keys(target.t, target.channels, old.t, old.channels, both=False)
+            offsets = dict(zip(old.slc[:, 0], target.slc[ids, 0]))
+    if block_sum is not None and (block_sum.hfs != hfs_c or block_sum.mfs != mfs_c):
+        raise YastnError("Contraction slices have incompatible output fusion histories.")
+    a.config.backend.accumulate_dot_blocks_(data, a.data, b.data, meta, ra, rb, *steps, offsets)
+    return a._replace(data=data, struct=struct, mfs=mfs_c, hfs=hfs_c, trans=None)
+
+
+def _canonical_contraction_inputs(a, b, nout_a, nin_a, nin_b, nout_b):
     orders = (nout_a + nin_a, nin_b + nout_b)
     structs, steps = [], []
     for tensor, order in zip((a, b), orders):
@@ -273,6 +383,12 @@ def _tensordot_recoupled(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
     na, nc, nb = len(nout_a), len(nin_a), len(nout_b)
     axes = (tuple(range(na)), tuple(range(na, na + nc)),
             tuple(range(nc)), tuple(range(nc, nc + nb)))
+    return structs, axes, steps
+
+
+def _tensordot_recoupled(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
+    """Plan canonical inputs while leaving their data in the original basis."""
+    structs, axes, steps = _canonical_contraction_inputs(a, b, nout_a, nin_a, nin_b, nout_b)
     if a.config.backend.BACKEND_ID == 'torch_cutensor' and not a.config.backend.is_cpu_device(a.device):
         from ._contractions_cutensor import _meta_tensordot_nonabelian_cutensor
         plan = _meta_tensordot_nonabelian_cutensor(a.config.sym, *structs, *axes, lazy_threshold)

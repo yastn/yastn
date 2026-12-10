@@ -64,7 +64,7 @@ class _Half:
     hermitian-conjugated and conjugated half.
     """
 
-    def __new__(cls, r):
+    def __new__(cls, r, *, device=None):
         if isinstance(r, _Half):
             return r
         if cls is _Half:
@@ -111,16 +111,14 @@ class _HalfPair(_Half):
     builds it.
     """
 
-    def __init__(self, r):
+    def __init__(self, r, *, device=None):
         if r is self:  # __new__ passed an existing half through
             return
         self.f0, self.f1 = r
+        self.device = device
+        self.config = self.f0.config if device is None else self.f0.config._replace(default_device=device)
         self._legs = None
         self._contracted = None
-
-    @property
-    def config(self):
-        return self.f0.config
 
     def get_legs(self, axis):
         r"""Leg of the product of the two corners.
@@ -156,20 +154,25 @@ class _HalfPair(_Half):
 
     def contracted(self):
         if self._contracted is None:
-            self._contracted = self.f0 @ self.f1
+            self._contracted = self.f0.to(device=self.device) @ self.f1.to(device=self.device)
         return self._contracted
 
+    def _apply(self, factor, M, axis, conjugate=False):
+        # A transferred factor is released before the next factor is loaded.
+        factor = factor.to(device=self.device)
+        return tensordot(factor.conj() if conjugate else factor, M, axes=(axis, 0))
+
     def mm(self, M):  # self @ M
-        return tensordot(self.f0, tensordot(self.f1, M, axes=(1, 0)), axes=(1, 0))
+        return self._apply(self.f0, self._apply(self.f1, M, 1), 1)
 
     def mm_T(self, M):  # self.T @ M
-        return tensordot(self.f1, tensordot(self.f0, M, axes=(0, 0)), axes=(0, 0))
+        return self._apply(self.f1, self._apply(self.f0, M, 0), 0)
 
     def mm_H(self, M):  # self.H @ M
-        return tensordot(self.f1.conj(), tensordot(self.f0.conj(), M, axes=(0, 0)), axes=(0, 0))
+        return self._apply(self.f1, self._apply(self.f0, M, 0, conjugate=True), 0, conjugate=True)
 
     def mm_conj(self, M):  # self.conj() @ M
-        return tensordot(self.f0.conj(), tensordot(self.f1.conj(), M, axes=(1, 0)), axes=(1, 0))
+        return self._apply(self.f0, self._apply(self.f1, M, 1, conjugate=True), 1, conjugate=True)
 
 
 class SI_state(NamedTuple):

@@ -201,6 +201,8 @@ class CTMOpts:
         Options forwarded to :meth:`yastn.linalg.svd_with_truncation`, setting
         the environment bond dimension. Copied on construction; treat the
         stored dict as read-only and go through :meth:`svd_kwargs`.
+    offload_corners: bool
+        Store waiting enlarged corners on the CPU during planar 2x2 projector construction.
     use_qr: bool
         Whether to include an intermediate QR while calculating projectors.
     cutoff: float
@@ -239,6 +241,8 @@ class CTMOpts:
         'help': 'absolute pseudo-inverse cutoff in projector construction'})
     opts_si: SIOpts | None = field(default=None, metadata={
         'help': 'subspace-iteration options; see SIOpts'})
+    offload_corners: bool = field(default=False, metadata={
+        'help': 'store waiting enlarged 2x2 corners on the CPU'})
     # --- execution ---
     checkpoint_move: Literal[False, 'reentrant', 'nonreentrant'] = field(
         default=False, metadata={'help': 'checkpoint each move (PyTorch backend)'})

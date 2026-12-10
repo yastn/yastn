@@ -12,6 +12,29 @@ from yastn.tensor import _contractions, _merging
 from .test_nonabelian_cutensor import oracle_backend, accelerated
 
 
+def test_corner_block_accumulation_grows_then_reuses_output(accelerated):
+    backend, device, _ = accelerated
+    config = yastn.make_config(sym='SU2', backend=backend, default_device=device, default_dtype='complex128')
+    full = yastn.Leg(config, t=(0, 1, 2), D=(2, 2, 1))
+    sub = yastn.Leg(config, t=(1, 2), D=(2, 1))
+    rhs = yastn.rand(config, legs=(full, full.conj()) * 2)
+    axes = ((0, 3), (1, 2))
+    total = expected = None
+    for leg in (sub, full, sub):
+        lhs = yastn.rand(config, legs=(full, leg.conj(), full, full.conj()))
+        part = yastn.tensordot(lhs, rhs, axes)
+        expected = part if expected is None else expected + part
+        previous = total
+        total = _contractions._tensordot(lhs, rhs, axes, block_sum=total)
+        assert total.struct == expected.struct and total.size and expected.norm().item() > 0
+        torch.testing.assert_close(total.data, expected.data)
+        if previous is not None:
+            if leg is full:
+                assert total.size > previous.size
+            else:
+                assert part.struct != total.struct and total.data is previous.data
+
+
 @pytest.mark.parametrize('sym', ['SU2', 'SU2xU1'])
 @pytest.mark.parametrize('recoupled', [False, True])
 @pytest.mark.parametrize('needs', [(True, True), (True, False), (False, True)])

@@ -227,7 +227,7 @@ def corner_multiplicity_slicing(size):
 
 def _contract_corner_slices(vec, bra, ket, virtual_axes, size):
     """Slice a shared ket leg before forming vec @ bra, then sum the ket contractions."""
-    from ._env_ctm_measure import _2x2_boundary_chunk
+    from ....tensor._contractions import _can_sum_blocks, _slice_leg_pair, _tensordot
 
     bra_axes = ((1, 4), virtual_axes)
     ket_axes = (virtual_axes + (4,), (0, 2, 5))
@@ -238,14 +238,20 @@ def _contract_corner_slices(vec, bra, ket, virtual_axes, size):
     if choices:
         columns, ax, bx = max(choices)
         if columns > size:
+            block_sum = _can_sum_blocks(ket, vec) and not bra.requires_grad
             ket_s = ket.drop_leg_history(axes=ax)
             vec_s = vec.drop_leg_history(axes=bx)
+            pair = (ket_s.trans[ax], vec_s.trans[bx])
             total = None
             for start in range(0, columns, size):
-                k, v = _2x2_boundary_chunk(ket_s, vec_s, (ax, bx), start, start + size)
+                k, v = _slice_leg_pair(ket_s, vec_s, pair, ket_s.struct.legs[pair[0]], start, start + size)
                 if k.size and v.size:
                     intermediate = tensordot(v, bra, axes=bra_axes)
                     del v
+                    if block_sum:
+                        total = _tensordot(k, intermediate, ket_axes, block_sum=total)
+                        del intermediate, k
+                        continue
                     part = tensordot(k, intermediate, axes=ket_axes)
                     del intermediate
                     if total is None:

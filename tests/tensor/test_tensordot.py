@@ -484,3 +484,47 @@ if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--tensordot_policy", "fuse_to_matrix"])
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--tensordot_policy", "fuse_contracted"])
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--tensordot_policy", "no_fusion"])
+
+
+@pytest.mark.parametrize('sym', ['U1', 'SU2'])
+@pytest.mark.parametrize('fusion', ['hard', 'meta'])
+def test_tensordot_selected_leg_slicing(config_kwargs, sym, fusion):
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    leg = yastn.Leg(config, t=(0, 1), D=(2, 2))
+    spectator = yastn.Leg(config, t=(0,), D=(2,))
+    a = yastn.rand(config, legs=(leg, leg.conj(), spectator, spectator.conj()), dtype='complex128')
+    a = a.remove_random_blocks(number=1, keep_legs=True)
+    b = yastn.rand_like(a)
+    a = a.fuse_legs(axes=(2, (0, 1), 3), mode=fusion)
+    b = b.fuse_legs(axes=(3, 2, (0, 1)), mode=fusion)
+    axes = ((1, 0), (2, 1))
+    reference = yastn.tensordot(a, b, axes, conj=(0, 1))
+    assert reference.size > 0 and reference.norm().item() > 0
+    for pair in zip(*axes):
+        actual = yastn.tensordot(a, b, axes, conj=(0, 1), slicing=(pair, 2))
+        assert actual.get_legs() == reference.get_legs() and actual.is_consistent()
+        assert (actual - reference).norm().item() < 1e-10
+    with pytest.raises(yastn.YastnError, match='contracted axis pair'):
+        yastn.tensordot(a, b, axes, conj=(0, 1), slicing=((1, 1), 2))
+
+
+@torch_test
+def test_tensordot_slicing_gradient(config_kwargs):
+    import torch
+
+    config = yastn.make_config(sym='SU2', **config_kwargs)
+    leg = yastn.Leg(config, t=(0, 1), D=(2, 2))
+    a, b = [yastn.rand(config, legs=(leg, leg.conj()) * 2, dtype='complex128')
+            for _ in range(2)]
+    a.requires_grad_(True)
+    b.requires_grad_(True)
+    axes = ((0, 3), (1, 2))
+    expected = yastn.tensordot(a, b, axes)
+    actual = yastn.tensordot(a, b, axes, slicing=((3, 2), 1))
+    assert actual.struct == expected.struct and expected.size > 0
+    torch.testing.assert_close(actual.data, expected.data)
+    v = torch.randn_like(expected.data)
+    ref = torch.autograd.grad(expected.data, (a.data, b.data), v)
+    gradients = torch.autograd.grad(actual.data, (a.data, b.data), v)
+    for result, target in zip(gradients, ref):
+        torch.testing.assert_close(result, target)

@@ -470,6 +470,28 @@ def _assert_si_bases_are_orthonormal(env, atol=1e-10):
         assert np.allclose(y_overlap, np.eye(y_overlap.shape[0]), atol=atol)
 
 
+@pytest.mark.parametrize('si,use_qr', [(True, False), (False, False), (False, True)])
+def test_offloaded_corners_match_resident_sweeps(config_kwargs, si, use_qr):
+    config = yastn.make_config(sym='Z2', **config_kwargs)
+    psi, _ = _classical_ising_peps(config)
+    spectra = []
+    for offload in (False, True):
+        config.backend.random_seed(seed=41)
+        env = fpeps.EnvCTM(psi, init='eye')
+        env.ctmrg_(opts_svd={'D_total': 4, 'fix_signs': True}, max_sweeps=2,
+                   use_qr=use_qr, offload_corners=offload, opts_si={'enabled': si})
+        if si:
+            bases = _si_bases(env, env.si_X)
+            assert bases and all(x.device == psi[(0, 0)].device for x in bases.values())
+        spectra.append(_normalized_corner_spectra(env))
+    expected, actual = spectra
+    assert actual and actual.keys() == expected.keys()
+    for key in actual:
+        assert actual[key] and actual[key].keys() == expected[key].keys()
+        for charge in actual[key]:
+            np.testing.assert_allclose(actual[key][charge], expected[key][charge], atol=1e-10)
+
+
 def test_si_recycling_state_machine_across_updates(config_kwargs,
                                                    monkeypatch):
     """Check the lifecycle of recycled subspace-iteration (SI) bases.
