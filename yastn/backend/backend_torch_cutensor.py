@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """Support of torch as a data structure used by yastn."""
+from contextlib import nullcontext
 from typing import Sequence, Union
 import numpy as np
 import torch
@@ -27,13 +28,19 @@ BACKEND_ID = "torch_cutensor"
 from tapp_torch.ops import descriptor_cache_stats, plan_cache_stats
 
 
+def _on_device(x):
+    """ cuTENSOR launches on the current CUDA device whatever the device of its operands. """
+    return torch.cuda.device(x.device) if x.is_cuda else nullcontext()
+
+
 def tensordot_bs(Adata, Bdata, *args):
     dtype = torch.promote_types(Bdata.dtype, Adata.dtype)
     if Adata.dtype != dtype:
         Adata = Adata.to(dtype=dtype)
     if Bdata.dtype != dtype:
         Bdata = Bdata.to(dtype=dtype)
-    return torch.ops.tapp_torch.tensordot_bs(Adata, Bdata, *args)
+    with _on_device(Adata):
+        return torch.ops.tapp_torch.tensordot_bs(Adata, Bdata, *args)
 
 @nsys_profile
 def tensordot_dense(Adata, Bdata, DA, DB, nin_a, nin_b, modes_out):
@@ -44,7 +51,8 @@ def tensordot_dense(Adata, Bdata, DA, DB, nin_a, nin_b, modes_out):
         Bdata = Bdata.to(dtype=dtype)
     Adata = Adata.reshape(DA)
     Bdata = Bdata.reshape(DB)
-    return torch.ops.tapp_torch.tensordot(Adata, Bdata, nin_a, nin_b, modes_out).reshape(-1)
+    with _on_device(Adata):
+        return torch.ops.tapp_torch.tensordot(Adata, Bdata, nin_a, nin_b, modes_out).reshape(-1)
 
 
 @nsys_profile
@@ -87,9 +95,15 @@ def tensordot_bs_v2(
     #
     # with all but A,B Tensor arguments being CPU Tensors of int64
     #
-    res = torch.ops.tapp_torch.tensordot_bs_v2(a, b, nin_a, nin_b,
-        a_numSectionsPerMode, a_sectionExtents, a_coords, a_strides, a_offsets,
-        b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides, b_offsets,
-        c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides, c_offsets,
-        modes_out, hashes_int64)
+    if a.is_cuda and a.device.index and hashes_int64:
+        # TAPP caches cuTENSOR descriptors and plans under these digests (8 words per tensor) alone, while a
+        # plan belongs to the device it was made on. Fold the device in so each GPU gets its own entries;
+        # not needed once TAPP keys its caches by device.
+        hashes_int64 = [h ^ a.device.index if k % 8 == 0 else h for k, h in enumerate(hashes_int64)]
+    with _on_device(a):
+        res = torch.ops.tapp_torch.tensordot_bs_v2(a, b, nin_a, nin_b,
+            a_numSectionsPerMode, a_sectionExtents, a_coords, a_strides, a_offsets,
+            b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides, b_offsets,
+            c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides, c_offsets,
+            modes_out, hashes_int64)
     return res

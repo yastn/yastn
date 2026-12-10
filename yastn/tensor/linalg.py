@@ -257,6 +257,12 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
         Nothing is done for data already residing on CPU.
         The default is ``False``.
 
+    svd_devices: None (default) | Sequence[str]
+        With ``policy='fullrank'`` and the torch backend, spread the independent per-block SVDs
+        over these devices (one thread per device, larger blocks first); `U`, `S`, `V`
+        are returned on the tensor's device and the backward is unchanged.
+        Ignored by other policies and by the NumPy backend.
+
     k_block: None (default) | int | dict
         When ``policy='lowrank'``, number of singular values to compute in each block.
         If ``D_block`` is provided, it is used instead to determine number of singular values to compute.
@@ -264,6 +270,13 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     Returns
     -------
     `U`, `S`, `V` (when ``compute_uv=True``) or `S` (when ``compute_uv=False``)
+
+    Notes
+    -----
+    Gradients (torch backend) follow the standard SVD adjoint formula, regularised for degenerate
+    singular values.  When at most ``SVDGESDD.kept_triplets_max_fraction`` (default 0.5) of a block's
+    singular triplets carry a cotangent, as after truncation, the same formula is evaluated from thin
+    products of the kept triplets; set the fraction to 0 to always use the full formula.
     """
     sym = a.config.sym
     POLICIES = ['fullrank', 'lowrank', 'randomized', 'block_arnoldi', 'block_propack', 'krylov']
@@ -327,7 +340,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
 
     if compute_uv and policy == 'fullrank':
         Udata, Sdata, Vdata = a.config.backend.svd(data, meta, sizes, 
-            driver=driver, diagnostics=kwargs.get('diagnostics', None))
+            driver=driver, diagnostics=kwargs.get('diagnostics', None), devices=kwargs.get('svd_devices', None))
     elif not compute_uv and policy == 'fullrank':
         Sdata = a.config.backend.svdvals(data, meta, sizes[1])
     elif compute_uv and policy == 'lowrank':

@@ -14,6 +14,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """Support of torch as a data structure used by yastn."""
+import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Sequence
 from functools import lru_cache
@@ -58,14 +60,56 @@ def _blocks_tile(reshape, size):
     return covered == size
 
 
+def _svd_blocks_on_devices(data_in, meta, devices, out, reg, fullrank_uv, driver, diagnostics):
+    r"""
+    Per-block SVDs of one block-sparse SVD call, spread over ``devices``.
+
+    The blocks are independent, and a chain of many small solver kernels per block leaves one GPU
+    latency-bound; running blocks concurrently on several devices shortens the call. Blocks go to devices
+    largest first, each to the least-loaded device, with estimated cost ``m n min(m, n)``. One Python
+    thread per device (the solver releases the GIL) moves its blocks there, decomposes them, and copies
+    the factors into ``out = (Udata, Sdata, Vhdata)`` on the input's device. Cross-device copies are
+    ordered against the current streams of both devices, so no explicit synchronisation is needed.
+    """
+    cost = [Do[0] * Do[1] * min(Do) for _, Do, *_ in meta]
+    load, assign = [0] * len(devices), [[] for _ in devices]
+    for i in sorted(range(len(meta)), key=lambda i: -cost[i]):
+        d = min(range(len(devices)), key=load.__getitem__)
+        assign[d].append(meta[i])
+        load[d] += cost[i]
+    Udata, Sdata, Vhdata = out
+
+    def work(dev, blocks):
+        dev = torch.device(dev)
+        ctx = torch.cuda.device(dev) if dev.type == 'cuda' else contextlib.nullcontext()
+        with ctx, torch.no_grad():  # grad mode is thread-local; forward runs without a graph
+            for slo, Do, slU, DU, slS, slV, DV in blocks:
+                U, S, Vh = SVDGESDD.forward(data_in[slo].view(Do).to(dev), reg, fullrank_uv, driver, diagnostics)
+                Udata[slU].view(DU).copy_(U)
+                Sdata[slS].copy_(S)
+                Vhdata[slV].view(DV).copy_(Vh)
+
+    with ThreadPoolExecutor(max_workers=len(devices)) as ex:
+        for f in [ex.submit(work, dev, blocks) for dev, blocks in zip(devices, assign) if blocks]:
+            f.result()
+
+
 class kernel_svd(torch.autograd.Function):
     @staticmethod
-    def forward(data_in, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, driver=None, diagnostics=None):
+    def forward(data_in, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, driver=None, diagnostics=None,
+                devices=None):
+        r"""
+        ``devices``: optional sequence of devices to spread the per-block SVDs over
+        (see :func:`_svd_blocks_on_devices`); the factors are returned on the input's device.
+        """
         real_dtype = data_in.real.dtype if data_in.is_complex() else data_in.dtype
         Udata = torch.empty((sizes[0],), dtype=data_in.dtype, device=data_in.device)
         Sdata = torch.empty((sizes[1],), dtype=real_dtype, device=data_in.device)
         Vhdata = torch.empty((sizes[2],), dtype=data_in.dtype, device=data_in.device)
         reg = torch.as_tensor(ad_decomp_reg, dtype=real_dtype, device=data_in.device)
+        if devices:
+            _svd_blocks_on_devices(data_in, meta, devices, (Udata, Sdata, Vhdata), reg, fullrank_uv, driver, diagnostics)
+            return Udata, Sdata, Vhdata
         for slo, Do, slU, DU, slS, slV, DV in meta:
             U, S, Vh = SVDGESDD.forward(data_in[slo].view(Do), reg, fullrank_uv, driver, diagnostics)
             Udata[slU].reshape(DU)[:] = U
@@ -77,7 +121,7 @@ class kernel_svd(torch.autograd.Function):
     # inputs is a Tuple of all of the inputs passed to forward.
     # output is the output of the forward().
     def setup_context(ctx, inputs, output):
-        data_in, meta, _, _, ad_decomp_reg, _, diagnostics = inputs
+        data_in, meta, _, _, ad_decomp_reg, _, diagnostics, *_ = inputs
         reg = torch.as_tensor(ad_decomp_reg, dtype=data_in.real.dtype, device=data_in.device)
         Udata, Sdata, Vhdata = output
         ctx.save_for_backward(Udata, Sdata, Vhdata, reg)
@@ -94,7 +138,7 @@ class kernel_svd(torch.autograd.Function):
             loc_ctx = SimpleNamespace(diagnostics=ctx.diagnostics,
                 saved_tensors = (Udata[slU].view(DU), Sdata[slS], Vhdata[slV].view(DV), reg, Smax))
             data_b[slo].view(Do)[:], _, _, _, _ = SVDGESDD.backward(loc_ctx, Udata_b[slU].view(DU), Sdata_b[slS], Vhdata_b[slV].view(DV))
-        return data_b, None, None, None, None, None, None
+        return data_b, None, None, None, None, None, None, None
 
 
 class kernel_svds_scipy(torch.autograd.Function):
@@ -411,16 +455,6 @@ class kernel_transpose_and_merge(torch.autograd.Function):
         return data_in_b, None, None, None
 
 
-def _strides1(D):
-    r"""Row-major inner strides: out[d] = prod(D[d+1:]); out[-1] == 1."""
-    out = [1] * len(D)
-    acc = 1
-    for d in range(len(D) - 1, -1, -1):
-        out[d] = acc
-        acc *= D[d]
-    return out
-
-
 @register_cache
 @lru_cache(maxsize=1024)
 @nsys_profile
@@ -438,35 +472,44 @@ def pack_transpose_and_merge_params(order, meta, size_in):
     """
     if not meta:
         return None
-    order = tuple(order)
-    inv_order = tuple(int(x) for x in np.argsort(order))
-    ndimo = len(order)
-    ndimn = len(meta[0][1])
+    ndimo, ndimn = len(order), len(meta[0][1])
+    rows = np.array([(slo.start, slo.stop, sln.start, *Do, *Dn, *(s.start for s in ssln), *Dns)
+                     for sln, Dn, slo, Do, ssln, Dns in meta], dtype=np.int64).reshape(len(meta), -1)
+    c = np.cumsum([3, ndimo, ndimn, ndimn])
+    return pack_merge_params_np(order, rows[:, :2], rows[:, 3:c[1]], rows[:, 2],
+                                rows[:, c[1]:c[2]], rows[:, c[2]:c[3]], rows[:, c[3]:], size_in)
 
-    rows = []
-    for sln, Dn, slo, Do, ssln, Dns in meta:
-        sDo1 = _strides1(Do)
-        sP1 = _strides1(tuple(Do[o] for o in order))          # strides of permuted source shape
-        wperm = [sP1[inv_order[d]] for d in range(ndimo)]     # weight of X[d] in i_perm
-        rows.append((slo.start, slo.stop, list(Do), wperm, sDo1,
-                     list(Dns), _strides1(Dns), [s.start for s in ssln], _strides1(Dn), sln.start))
-    rows.sort(key=lambda r: r[0])
 
-    covered, contiguous = 0, True                             # do the source blocks tile [0, size_in)?
-    for r in rows:
-        if r[0] != covered:
-            contiguous = False
-            break
-        covered = r[1]
-    contiguous = contiguous and covered == size_in
+def _strides_np(D):
+    r"""Row-major inner strides of each row of ``D`` (``[nblocks, ndim]``)."""
+    s = np.ones_like(D)
+    for d in range(D.shape[1] - 2, -1, -1):
+        s[:, d] = s[:, d + 1] * D[:, d + 1]
+    return s
 
+
+def pack_merge_params_np(order, slo, Do, sln_start, Dn, ssln_start, Dns, size_in, device='cpu'):
+    r"""
+    Vectorized builder of the :func:`pack_transpose_and_merge_params` dict from per-block integer
+    arrays (one row per block): ``slo`` [n, 2] source range, ``Do`` source shape, ``sln_start``
+    destination block start, ``Dn`` destination block shape, ``ssln_start`` offsets of the sub-block
+    inside it and ``Dns`` its shape. Each source block lands in its destination as
+    ``out[sln].reshape(Dn)[ssln] = data[slo].reshape(Do).permute(order).reshape(Dns)``.
+    The index tensors are placed on ``device``.
+    """
+    order = tuple(int(x) for x in order)
+    inv_order = np.argsort(order)
+    ind = np.argsort(slo[:, 0], kind='stable')
+    slo, Do, sln_start, Dn, ssln_start, Dns = (np.asarray(x, dtype=np.int64)[ind]
+                                               for x in (slo, Do, sln_start, Dn, ssln_start, Dns))
+    contiguous = bool(slo[0, 0] == 0 and slo[-1, 1] == size_in and np.all(slo[1:, 0] == slo[:-1, 1]))
+    wperm = _strides_np(Do[:, order])[:, inv_order]          # weight of source index d in the permuted flat index
     # one packed [nblocks, K] int64 table (columns: slo_start, slo_stop, Do, wperm, sDo1, Dns,
     # sDns1, ssln_start, sDn1, sln_start) so _build_dest does a *single* per-element gather instead
     # of ~9; K = 3 + 3*ndimo + 4*ndimn.
-    packed = torch.tensor(
-        [[r[0], r[1], *r[2], *r[3], *r[4], *r[5], *r[6], *r[7], *r[8], r[9]] for r in rows],
-        dtype=torch.int64, device='cpu')
-    return {'ndimo': ndimo, 'ndimn': ndimn, 'contiguous': contiguous,
+    packed = torch.from_numpy(np.hstack([slo, Do, wperm, _strides_np(Do), Dns, _strides_np(Dns),
+                                         ssln_start, _strides_np(Dn), sln_start[:, None]])).to(device=device)
+    return {'ndimo': Do.shape[1], 'ndimn': Dn.shape[1], 'contiguous': contiguous,
             'slo_start': packed[:, 0].contiguous(),   # separate 1D copy for searchsorted
             'packed': packed}
 
@@ -508,41 +551,28 @@ def _build_dest(params, g, sentinel=None):
     return i_dest
 
 
-def _build_dest_tiled(params, g, tile, sentinel=None):
-    r"""
-    Tile ``g`` into ``<= tile``-sized contiguous chunks and build the destination index per chunk,
-    bounding the transient working set of :func:`_build_dest` to ``~tile`` regardless of ``len(g)``.
-    ``g`` is block-sorted, so each chunk is still block-sorted (whole blocks, or clipped edge runs).
-    """
-    n = g.numel()
-    if not tile or n <= tile:
-        return _build_dest(params, g, sentinel)
-    out = torch.empty_like(g)
-    for lo in range(0, n, tile):
-        hi = min(lo + tile, n)
-        out[lo:hi] = _build_dest(params, g[lo:hi], sentinel)
-    return out
-
-
 def build_source_to_dest(params, lo, hi, device, sentinel=None):
     r"""Destination flat index for the contiguous source range ``[lo, hi)`` (int64, on ``device``)."""
     g = torch.arange(lo, hi, dtype=torch.int64, device=device)
     return _build_dest(params, g, sentinel)
 
 
-def _concat_ranges(starts, stops, device):
+def _range_tiles(starts, stops, tile):
     r"""
-    Concatenate the integer ranges ``[starts[i], stops[i])`` into one int64 tensor (vectorized).
-    ``starts``/``stops`` are int64 tensors on ``device``. Used to enumerate the flat positions of a
-    subset of blocks (the small blocks in the hybrid path) without a per-block Python loop.
+    Yield the concatenated integer ranges ``[starts[i], stops[i])`` (int64 tensors on one device,
+    disjoint) in chunks of at most ``tile`` positions (``None``/0: one chunk). The hybrid fuse/unfuse kernels
+    rebuild their compact index maps from these chunks in the forward and again in the backward, so the
+    transient index memory is bounded by ``tile`` and nothing of size of the data is saved for the backward.
     """
     lens = stops - starts
-    total = int(lens.sum())
-    if total == 0:
-        return torch.empty((0,), dtype=torch.int64, device=device)
-    out_off = torch.cumsum(lens, 0) - lens                    # start offset of each block in the output
-    blk = torch.repeat_interleave(torch.arange(starts.numel(), device=device), lens)
-    return starts[blk] + (torch.arange(total, device=device) - out_off[blk])
+    cum = torch.cumsum(lens, 0)
+    total = int(cum[-1]) if cum.numel() else 0
+    off = cum - lens                                          # start offset of each range in the concatenation
+    step = tile or max(total, 1)
+    for lo in range(0, total, step):
+        p = torch.arange(lo, min(lo + step, total), dtype=torch.int64, device=starts.device)
+        b = torch.searchsorted(cum, p, right=True)            # range holding concatenated position p
+        yield starts[b] + (p - off[b])
 
 
 class kernel_transpose_and_merge_scatter(torch.autograd.Function):
@@ -552,49 +582,56 @@ class kernel_transpose_and_merge_scatter(torch.autograd.Function):
     the GPU (uncached). ``chunk`` tiles the source range so the transient int64 index buffer is
     bounded by ``chunk`` rather than ``size_in`` (``None`` => single tile over the whole array).
 
-    When ``params['contiguous']`` is ``False`` (partial coverage, e.g. the sub-legs contraction
+    Several inputs can be scattered into one zero-initialized output: pass a list of params, one
+    per input, with the first input as ``data_in`` and the others after ``dtype`` (the output
+    dtype; ``None`` keeps that of ``data_in``). Destinations of different inputs are disjoint.
+
+    When a params' ``contiguous`` is ``False`` (partial coverage, e.g. the sub-legs contraction
     path) source positions with no destination are routed to a one-element sink appended to the
     output; the sink is dropped on return and contributes zero gradient.
     """
     @staticmethod
     @nsys_profile("kernel_transpose_and_merge_scatter")
-    def forward(data_in, params, size_out, chunk):
-        size_in, dev = data_in.numel(), data_in.device
-        contiguous = params['contiguous']
+    def forward(data_in, params, size_out, chunk, dtype=None, *datas_more):
+        params_list = params if isinstance(params, (list, tuple)) else [params]
+        datas = (data_in, *datas_more)
+        dtype = data_in.dtype if dtype is None else dtype
+        contiguous = all(p['contiguous'] for p in params_list)
         sentinel = None if contiguous else size_out           # gaps -> sink slot at index size_out
-        data_out = torch.zeros((size_out + (0 if contiguous else 1),),
-                               dtype=data_in.dtype, device=dev)
-        step = size_in if not chunk else chunk
-        for lo in range(0, size_in, step):
-            hi = min(lo + step, size_in)
-            s2d = build_source_to_dest(params, lo, hi, dev, sentinel)
-            data_out.scatter_(0, s2d, data_in[lo:hi])
+        data_out = torch.zeros((size_out + (0 if contiguous else 1),), dtype=dtype, device=data_in.device)
+        for p, d in zip(params_list, datas):
+            step = chunk or max(d.numel(), 1)
+            for lo in range(0, d.numel(), step):
+                hi = min(lo + step, d.numel())
+                s2d = build_source_to_dest(p, lo, hi, data_in.device, None if p['contiguous'] else sentinel)
+                data_out.scatter_(0, s2d, d[lo:hi].to(dtype))
         return data_out if contiguous else data_out[:size_out]   # slice is a view, no copy
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        data_in, params, size_out, chunk = inputs
-        ctx.params = params
-        ctx.chunk = chunk
-        ctx.size_in = data_in.numel()
-        ctx.size_out = size_out
+        # separate from forward so that torch.func transforms (torch.func.vjp) accept the Function
+        data_in, params, size_out, chunk, *rest = inputs
+        ctx.params_list = params if isinstance(params, (list, tuple)) else [params]
+        ctx.chunk, ctx.size_out, ctx.n_inputs = chunk, size_out, len(inputs)
+        ctx.metas_in = [(d.numel(), d.dtype) for d in (data_in, *rest[1:])]
 
     @staticmethod
     def backward(ctx, data_out_b):
-        params, chunk, size_in, dev = ctx.params, ctx.chunk, ctx.size_in, data_out_b.device
-        contiguous, size_out = params['contiguous'], ctx.size_out
-        sentinel = None if contiguous else size_out
-        data_in_b = torch.empty((size_in,), dtype=data_out_b.dtype, device=dev)
-        step = size_in if not chunk else chunk
-        for lo in range(0, size_in, step):
-            hi = min(lo + step, size_in)
-            s2d = build_source_to_dest(params, lo, hi, dev, sentinel)
-            if contiguous:
-                data_in_b[lo:hi] = data_out_b[s2d]           # adjoint of a permutation = gather
-            else:                                            # clamp sentinel in-range, zero gap grads
-                g = data_out_b[s2d.clamp_max(size_out - 1)]
-                data_in_b[lo:hi] = g.masked_fill_(s2d >= size_out, 0)
-        return data_in_b, None, None, None
+        dev, size_out, chunk = data_out_b.device, ctx.size_out, ctx.chunk
+        grads = []
+        for params, (size_in, dtype) in zip(ctx.params_list, ctx.metas_in):
+            data_in_b = torch.empty((size_in,), dtype=dtype, device=dev)
+            step = chunk or max(size_in, 1)
+            for lo in range(0, size_in, step):
+                hi = min(lo + step, size_in)
+                if params['contiguous']:                     # adjoint of a permutation = gather
+                    g = data_out_b[build_source_to_dest(params, lo, hi, dev)]
+                else:                                        # clamp sink in-range, zero gap grads
+                    s2d = build_source_to_dest(params, lo, hi, dev, size_out)
+                    g = data_out_b[s2d.clamp_max(size_out - 1)].masked_fill_(s2d >= size_out, 0)
+                data_in_b[lo:hi] = _project_grad_dtype(g, dtype)
+            grads.append(data_in_b)
+        return (grads[0], *([None] * (min(ctx.n_inputs, 5) - 1)), *grads[1:])
 
 
 class kernel_unmerge(torch.autograd.Function):
@@ -662,69 +699,70 @@ class kernel_transpose_and_merge_hybrid(torch.autograd.Function):
     r"""
     Hybrid of :class:`kernel_transpose_and_merge` (loop) and its scatter variant. Large blocks go
     through the per-block permute-copy loop (bandwidth-optimal, no index build); the many small
-    blocks go through a single compact scatter over precomputed ``src_small``/``dst_small`` (built
-    only over the small blocks, so no sentinel and only small-block data is touched). Large and small
-    blocks write disjoint regions of the output.
+    blocks go through a compact scatter over their source positions (``starts``/``stops`` of the small
+    source blocks) and destinations from ``params``, both built per ``tile`` in the forward and rebuilt in
+    the backward (only small-block data is touched, no sentinel). Large and small blocks write disjoint
+    regions of the output.
     """
     @staticmethod
-    def forward(data_in, order, meta_large, src_small, dst_small, size_out):
+    def forward(data_in, order, meta_large, params, starts, stops, tile, size_out):
         data_out = torch.zeros((size_out,), dtype=data_in.dtype, device=data_in.device)
         for sln, Dn, slo, Do, ssln, Dns in meta_large:
             data_out[sln].reshape(Dn)[ssln] = data_in[slo].reshape(Do).permute(order).reshape(Dns)
-        if src_small.numel() > 0:
-            data_out.scatter_(0, dst_small, data_in[src_small])
+        for src in _range_tiles(starts, stops, tile):
+            data_out.scatter_(0, _build_dest(params, src), data_in[src])
         return data_out
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        data_in, order, meta_large, src_small, dst_small, _ = inputs
-        ctx.order = order
-        ctx.meta_large = meta_large
-        ctx.save_for_backward(src_small, dst_small)
+        data_in, order, meta_large, params, starts, stops, tile, _ = inputs
+        ctx.order, ctx.meta_large, ctx.params, ctx.tile = order, meta_large, params, tile
+        ctx.save_for_backward(starts, stops)
         ctx.size_in = data_in.numel()
 
     @staticmethod
     def backward(ctx, data_out_b):
         order = ctx.order
         inv_order = tuple(np.argsort(order))
-        src_small, dst_small = ctx.saved_tensors
+        starts, stops = ctx.saved_tensors
         data_in_b = torch.zeros((ctx.size_in,), dtype=data_out_b.dtype, device=data_out_b.device)
         for sln, Dn, slo, Do, ssln, _ in ctx.meta_large:
             inv_Do = tuple(Do[n] for n in order)
             data_in_b[slo].view(Do)[:] = data_out_b[sln].view(Dn)[ssln].view(inv_Do).permute(inv_order)
-        if src_small.numel() > 0:
-            data_in_b[src_small] = data_out_b[dst_small]     # adjoint of the compact scatter = gather
-        return data_in_b, None, None, None, None, None
+        for src in _range_tiles(starts, stops, ctx.tile):    # adjoint of the compact scatter = gather
+            data_in_b[src] = data_out_b[_build_dest(ctx.params, src)]
+        return data_in_b, None, None, None, None, None, None, None
 
 
 class kernel_unmerge_hybrid(torch.autograd.Function):
     r"""
     Hybrid of :class:`kernel_unmerge` (loop) and its gather variant. Large blocks go through the
-    per-block sub-block-copy loop; the many small blocks go through a single compact gather over
-    precomputed ``dst_small`` (dest positions) / ``gidx_small`` (their source flat indices).
+    per-block sub-block-copy loop; the many small blocks go through a compact gather over their dest
+    positions (``starts``/``stops`` of the small dest blocks) and source indices from ``params`` (relabeled
+    dest -> source), both built per ``tile`` in the forward and rebuilt in the backward.
     """
     @staticmethod
-    def forward(data_in, meta_large, dst_small, gidx_small, size_out):
+    def forward(data_in, meta_large, params, starts, stops, tile, size_out):
         data_out = torch.zeros((size_out,), dtype=data_in.dtype, device=data_in.device)
         for sln, Dn, slo, Do, sslo in meta_large:
             data_out[sln].view(Dn)[:] = data_in[slo].view(tuple(Do))[sslo]
-        if dst_small.numel() > 0:
-            data_out[dst_small] = data_in[gidx_small]
+        for dst in _range_tiles(starts, stops, tile):
+            data_out[dst] = data_in[_build_dest(params, dst)]
         return data_out
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        data_in, meta_large, dst_small, gidx_small, _ = inputs
-        ctx.meta_large = meta_large
-        ctx.save_for_backward(dst_small, gidx_small)
+        data_in, meta_large, params, starts, stops, tile, _ = inputs
+        ctx.meta_large, ctx.params, ctx.tile = meta_large, params, tile
+        ctx.save_for_backward(starts, stops)
         ctx.size_in = data_in.numel()
 
     @staticmethod
     def backward(ctx, data_out_b):
-        dst_small, gidx_small = ctx.saved_tensors
+        starts, stops = ctx.saved_tensors
         data_in_b = torch.zeros((ctx.size_in,), dtype=data_out_b.dtype, device=data_out_b.device)
         for sln, Dn, slo, Do, sslo in ctx.meta_large:
             data_in_b[slo].view(Do)[sslo] = data_out_b[sln].view(Dn)
-        if dst_small.numel() > 0:                            # adjoint of the compact gather = scatter-add
-            data_in_b.scatter_add_(0, gidx_small, data_out_b[dst_small])
-        return data_in_b, None, None, None, None
+        for dst in _range_tiles(starts, stops, ctx.tile):   # adjoint of the compact gather = scatter-add
+            data_in_b.scatter_add_(0, _build_dest(ctx.params, dst), data_out_b[dst])
+        return data_in_b, None, None, None, None, None, None

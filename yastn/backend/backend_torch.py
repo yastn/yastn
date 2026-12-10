@@ -35,13 +35,12 @@ from ._backend_torch_backwards import kernel_embed_transpose, kernel_transpose_a
 from ._backend_torch_backwards import kernel_transpose_and_merge_scatter, pack_transpose_and_merge_params
 from ._backend_torch_backwards import kernel_unmerge_scatter
 from ._backend_torch_backwards import kernel_transpose_and_merge_hybrid, kernel_unmerge_hybrid
-from ._backend_torch_backwards import _build_dest_tiled, _concat_ranges
-from ._backend_torch_backwards import kernel_embed_slices
+from ._backend_torch_backwards import kernel_embed_slices, pack_merge_params_np
 
 
 __all__= ['DTYPE', 'get_dtype', 'get_yastn_dtype',
     'nvtx', 'cuda_is_available', 'get_device', 'is_cpu_device', 'move_to',
-    'grad', 'requires_grad_', 'requires_grad', 'detach', 'detach_', 'clone', 'copy', 'checkpoint',
+    'mp', 'grad', 'requires_grad_', 'requires_grad', 'detach', 'detach_', 'resolve_lazy', 'clone', 'copy', 'checkpoint',
     'random_seed', 'randint',
     'to_numpy', 'get_shape', 'get_size', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
     'imag', 'max_abs', 'maximum', 'norm_matrix', 'delete', 'insert',
@@ -119,6 +118,12 @@ def detach(x):
 
 def detach_(x):
     x.detach_()
+
+
+def resolve_lazy(x):
+    r""" Materialise lazy conjugate/negative views (torch's conj and neg bits). Needed before anything that reads
+    raw storage -- sharing with another process, collectives -- which drops those flags. No copy if they are unset. """
+    return x.resolve_conj().resolve_neg()
 
 
 def clone(x):
@@ -397,8 +402,12 @@ def dtype_to_complex(data):
     return tmp.dtype
 
 
-def svd(data, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
-    return kernel_svd.apply(data, meta, sizes, fullrank_uv, ad_decomp_reg, driver, diagnostics)
+def svd(data, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, devices=None, **kwargs):
+    """ Block-wise SVD; ``devices`` (optional) spreads the blocks over these devices, factors stay on data's device.
+    A single device (``str`` or ``torch.device``) is taken as a one-element list. """
+    if isinstance(devices, (str, torch.device)):
+        devices = [devices]
+    return kernel_svd.apply(data, meta, sizes, fullrank_uv, ad_decomp_reg, driver, diagnostics, devices)
 
 
 def svdvals(data, meta, sizeS, **kwargss):
@@ -776,8 +785,31 @@ def embed_mask(Adata, mask, meta, Dsize, axis, a_ndim):
     return Adata.new_zeros(Dsize).index_add(0, idx, Adata)
 
 
+# Per-block copy loops cost one Python iteration and kernel launch per block. For many small blocks
+# a single index scatter is cheaper: its index is built with vectorized integer arithmetic, chunk by
+# chunk (transient memory bounded by _BLOCK_SCATTER_TILE int64 entries), and rebuilt in backward
+# instead of being stored. It is used for at least ``min_blocks`` blocks of on average fewer than
+# ``max_mean`` elements; for larger blocks the per-element index arithmetic outweighs the per-block
+# overhead. The crossover is device dependent: (min_blocks, max_mean) per device type.
+_BLOCK_SCATTER_THRESH = {'cuda': (64, 1 << 16), 'cpu': (512, 64)}
+_BLOCK_SCATTER_TILE = 1 << 24
+
+
+def _use_block_scatter(nblocks, numel, device):
+    min_blocks, max_mean = _BLOCK_SCATTER_THRESH.get(device.type, _BLOCK_SCATTER_THRESH['cpu'])
+    return nblocks >= min_blocks and numel < max_mean * nblocks
+
+
 def embed_transpose(data, axes, meta_transpose, size):
-   return kernel_embed_transpose.apply(data, axes, meta_transpose, size)
+    if _use_block_scatter(len(meta_transpose), data.numel(), data.device):
+        nd = len(axes)
+        m = np.array([(slo.start, slo.stop, sln.start, *Do, *Dn) for sln, Dn, slo, Do in meta_transpose],
+                     dtype=np.int64).reshape(len(meta_transpose), -1)
+        Dn = m[:, 3 + nd:]
+        params = pack_merge_params_np(axes, m[:, :2], m[:, 3:3 + nd], m[:, 2], Dn, np.zeros_like(Dn), Dn, data.numel(),
+                                      device=data.device)
+        return kernel_transpose_and_merge_scatter.apply(data, params, size, _BLOCK_SCATTER_TILE)
+    return kernel_embed_transpose.apply(data, axes, meta_transpose, size)
 
 
 def embed_slices(data, meta, size):
@@ -852,9 +884,7 @@ def transpose_and_merge(data, order, meta_mrg, size):
             meta_large = [m for m in meta_mrg if m[2].stop - m[2].start >= thr]
             starts = torch.tensor([m[2].start for m in meta_small], dtype=torch.int64, device=data.device)
             stops = torch.tensor([m[2].stop for m in meta_small], dtype=torch.int64, device=data.device)
-            src_small = _concat_ranges(starts, stops, data.device)
-            dst_small = _build_dest_tiled(params, src_small, tile)   # small source positions always land in-block
-            return kernel_transpose_and_merge_hybrid.apply(data, order, meta_large, src_small, dst_small, size)
+            return kernel_transpose_and_merge_hybrid.apply(data, order, meta_large, params, starts, stops, tile, size)
     return kernel_transpose_and_merge.apply(data, order, meta_mrg, size)
 
 
@@ -887,9 +917,7 @@ def unmerge(data, meta, size):
             meta_large = [m for m in meta if m[0].stop - m[0].start >= thr]
             starts = torch.tensor([m[0].start for m in meta_small], dtype=torch.int64, device=data.device)
             stops = torch.tensor([m[0].stop for m in meta_small], dtype=torch.int64, device=data.device)
-            dst_small = _concat_ranges(starts, stops, data.device)   # small dest positions
-            gidx_small = _build_dest_tiled(params, dst_small, tile)   # relabeled params map dest -> source
-            return kernel_unmerge_hybrid.apply(data, meta_large, dst_small, gidx_small, size)
+            return kernel_unmerge_hybrid.apply(data, meta_large, params, starts, stops, tile, size)   # small dest blocks
     return kernel_unmerge.apply(data, meta, size)
 
 
@@ -903,6 +931,17 @@ def merge_to_dense(data, Dtot, meta):
 def merge_super_blocks(pos_tens, meta, size):
     dtype = reduce(torch.promote_types, (a._data.dtype for a in pos_tens.values()))
     device = next(iter(pos_tens.values()))._data.device
+    if _use_block_scatter(len(meta), size, device):
+        groups = {}   # source tensor -> its rows of meta
+        for row in meta:
+            groups.setdefault(row[2], []).append(row)
+        params, datas = [], []
+        for pa, rows in groups.items():
+            sln, Dn, _, slo, Do, Dslcs = (np.array(x, dtype=np.int64) for x in zip(*rows))
+            params.append(pack_merge_params_np(range(Do.shape[1]), slo, Do, sln[:, 0], Dn,
+                                               Dslcs[:, :, 0], Do, pos_tens[pa]._data.numel(), device=device))
+            datas.append(pos_tens[pa]._data)
+        return kernel_transpose_and_merge_scatter.apply(datas[0], params, size, _BLOCK_SCATTER_TILE, dtype, *datas[1:])
     newdata = torch.zeros(size, dtype=dtype, device=device)
     for sln, Dn, pa, slo, Do, Dslcs in meta:
         Do, Dn = tuple(Do), tuple(Dn)

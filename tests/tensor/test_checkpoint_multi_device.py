@@ -566,3 +566,94 @@ def test_multidev_fused_output_leg(config_kwargs, devices, mode):
         checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
     )
     assert float(yastn.norm(result - expected)) < tol
+
+
+# ---------------------------------------------------------------------------
+# 21. Complex input that is a lazy conjugate view (the torch backend's conj).
+#     Sharing a tensor with a worker process keeps only its storage, so the
+#     view has to be resolved before it is sent, in the forward and backward.
+# ---------------------------------------------------------------------------
+@multidev_test
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_multidev_conj_view_input(config_kwargs, devices, checkpoint):
+    """A conj() input, sliced on an output leg, gives the serial value and gradients."""
+    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_dtype': 'complex128'})
+    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 4))
+    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
+    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
+    B = yastn.rand(config=cfg, legs=[leg_k, leg_j.conj()], n=0)
+    assert B.conj()._data.is_conj()  # precondition: conj() is a lazy view
+
+    def run(**kwargs):
+        a, b = A.clone(), B.clone()
+        a.requires_grad_(True)
+        b.requires_grad_(True)
+        out = yastn.contract_with_unroll(a, ('i', 'j'), b.conj(), ('k', 'j'), ('i', 'k'),
+                                         unroll={'i': yastn.make_sliced_legs(leg_i)},
+                                         checkpoint_loop=checkpoint, **kwargs)
+        out.norm().backward()
+        return out, a, b
+
+    ref, ref_a, ref_b = run()
+    out, a, b = run(devices=devices, mp_workers_per_device=1)
+    assert out.device == cfg.default_device
+    assert float(yastn.norm(out - ref)) < tol * float(ref.norm())
+    _check_grad([a, b], [ref_a, ref_b], label="conj view")
+
+
+# ---------------------------------------------------------------------------
+# 22. devices=[X] with one worker and X not the inputs' device: contracted on X
+#     and returned on the inputs' device, value and gradients as serial.
+#     cuTENSOR launches on the current device, so under torch_cutensor every
+#     kernel (forward, backward, checkpoint replay) must see its operands'
+#     device as the current one.
+# ---------------------------------------------------------------------------
+@multidev_test
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint, monkeypatch):
+    import torch
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    other = next((d for d in devices if d != cfg.default_device), None)
+    if other is None:
+        pytest.skip("needs a device in --devices other than --device")
+
+    launches = []  # per cuTENSOR kernel launch: was the operands' device current?
+    if cfg.backend.BACKEND_ID == 'torch_cutensor':
+        class _Spy:
+            def __init__(self, op):
+                self.op = op
+            def __call__(self, *args, **kwargs):
+                launches.append(torch.cuda.current_device() == args[0].device.index)
+                return self.op(*args, **kwargs)
+            @property
+            def default(self):
+                return self
+        ns = torch.ops.tapp_torch
+        for name in ('tensordot', 'tensordot_bs', 'tensordot_bs_v2',
+                     'tensor_product', 'tensor_product_bs', 'tensor_product_bs_v2'):
+            monkeypatch.setattr(ns, name, _Spy(getattr(ns, name)))
+
+    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 4))
+    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
+    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
+    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
+
+    def run(**kwargs):
+        a, b = A.clone(), B.clone()
+        a.requires_grad_(True)
+        b.requires_grad_(True)
+        out = yastn.contract_with_unroll(a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'),
+                                         unroll={'i': yastn.make_sliced_legs(leg_i)},
+                                         checkpoint_loop=checkpoint, **kwargs)
+        out.norm().backward()
+        return out, a, b
+
+    ref, ref_a, ref_b = run()
+    out, a, b = run(devices=[other], mp_workers_per_device=1)
+    assert out.device == cfg.default_device
+    assert float(yastn.norm(out - ref)) < tol * float(ref.norm())
+    _check_grad([a, b], [ref_a, ref_b], label="single device")
+    if cfg.backend.BACKEND_ID == 'torch_cutensor':
+        assert launches and all(launches), f"{launches.count(False)}/{len(launches)} launches off-device"

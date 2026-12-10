@@ -54,7 +54,7 @@ TOL_AD = 1e-7
 # --------------------------------------------------------------------------- #
 # Network + per-case builders (identical on every rank given a fixed seed).
 # --------------------------------------------------------------------------- #
-def _build(cfg, seed=1234):
+def _build(cfg, seed=1234, conj_view=False):
     import torch
     import yastn
     torch.manual_seed(seed)
@@ -63,7 +63,10 @@ def _build(cfg, seed=1234):
     leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
     leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 2))
     A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
+    if conj_view:  # same legs, data held as a lazy conjugate view (torch's conj bit)
+        B = yastn.rand(config=cfg, legs=[leg_j.conj(), leg_k], n=0).conj()
+    else:
+        B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
     C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
     return (A, B, C), (leg_i, leg_j, leg_k, leg_l)
 
@@ -102,9 +105,9 @@ def _contract(A, B, C, unroll, path, **kw):
         unroll=unroll, optimize=path, **kw)
 
 
-def _forward_diff(cfg, spec):
+def _forward_diff(cfg, spec, conj_view=False):
     import yastn
-    (A, B, C), legs = _build(cfg)
+    (A, B, C), legs = _build(cfg, conj_view=conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     unroll = spec(legs)
@@ -113,10 +116,10 @@ def _forward_diff(cfg, spec):
     return float(yastn.norm(distrib - serial))
 
 
-def _backward_diff(cfg, spec):
+def _backward_diff(cfg, spec, conj_view=False):
     import yastn
     # serial reference
-    (A, B, C), legs = _build(cfg)
+    (A, B, C), legs = _build(cfg, conj_view=conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     for t in (A, B, C):
@@ -125,7 +128,7 @@ def _backward_diff(cfg, spec):
     ref_grads = [A.grad(), B.grad(), C.grad()]
 
     # distributed
-    (A2, B2, C2), legs2 = _build(cfg)
+    (A2, B2, C2), legs2 = _build(cfg, conj_view=conj_view)
     for t in (A2, B2, C2):
         t.requires_grad_(True)
     _contract(A2, B2, C2, spec(legs2), path, distributed=True).norm().backward()
@@ -163,14 +166,19 @@ def _run_spmd():
 
     cfg = yastn.make_config(sym='U1', backend='torch',
                             default_device=device, default_dtype='float64')
+    cfg_c = yastn.make_config(sym='U1', backend='torch',
+                              default_device=device, default_dtype='complex128')
+    # a complex input held as a lazy conjugate view; collectives read raw storage, ignoring the flag
+    cases = [(label, spec, cfg, False) for label, spec in _CASES]
+    cases.append((_CASES[-1][0] + " complex conj-view", _CASES[-1][1], cfg_c, True))
 
     failures = []
-    for label, spec in _CASES:
+    for label, spec, cfg, conj_view in cases:
         try:
-            fdiff = _forward_diff(cfg, spec)
+            fdiff = _forward_diff(cfg, spec, conj_view)
             if not (fdiff < TOL):
                 failures.append(f"[{label}] forward diff {fdiff:.3e} >= {TOL:.0e}")
-            bdiff = _backward_diff(cfg, spec)
+            bdiff = _backward_diff(cfg, spec, conj_view)
             if not (bdiff < TOL_AD):
                 failures.append(f"[{label}] backward diff {bdiff:.3e} >= {TOL_AD:.0e}")
             if rank == 0:
