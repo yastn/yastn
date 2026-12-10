@@ -72,7 +72,7 @@ The entries, grouped by the area they serve:
    * - Fusion
      - ``fuse_hard``, ``unfuse_hard``, ``intersect_hfs``, ``combine_leg_structure``
    * - Non-Abelian fusion trees
-     - ``fusion_tree_adjacent_swap``, ``fusion_tree_f_move``,
+     - ``fusion_tree_adjacent_swap``, ``fusion_tree_f_move``, ``fusion_tree_s3_rf``,
        ``nonabelian_contraction_coefficient``, ``nonabelian_fusion_coefficient``,
        ``nonabelian_network_contraction``, ``split_channel``, ``oriented_block_charges``,
        ``fusion_intertwiner``, ``nonabelian_intertwiner``, ``contraction_recoupling``

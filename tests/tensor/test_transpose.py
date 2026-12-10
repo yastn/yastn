@@ -13,6 +13,8 @@
 # limitations under the License.
 # ==============================================================================
 """Tests for yastn.vdot() and yastn.moveaxis()."""
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 import yastn
@@ -40,6 +42,44 @@ def test_transpose_SU2(config_kwargs):
 
 def test_transpose_SU2xU1(config_kwargs):
     _run_transpose_first_three(config_kwargs, 'SU2xU1')
+
+
+@pytest.mark.parametrize('sym', ['SU2', 'SU2xU1'])
+@pytest.mark.parametrize('r_first', [True, False])
+@pytest.mark.parametrize('masked', [True, False])
+def test_s3_rf_consumed_in_one_recoupling(config_kwargs, sym, r_first, masked):
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    charges = ((0,), (1,)) if sym == 'SU2' else ((0, 0), (1, 2))
+    legs = [yastn.Leg(config, s=s, t=charges, D=dims)
+            for s, dims in zip((1, 1, -1, -1), ((1, 2), (2, 1), (2, 3), (3, 1)))]
+    a = yastn.rand(config, legs=legs, dtype='complex128')
+    if masked:
+        a = a.remove_random_blocks(number=1, keep_legs=True)
+    torch_backend = config.backend.BACKEND_ID in ('torch', 'torch_cutensor')
+    if torch_backend:
+        a.requires_grad_()
+
+    r, f = (1, 0, 2, 3), (1, 2, 0, 3)
+    first, second = (r, f) if r_first else (f, r)
+    expected = a.transpose(first).consume_transpose().transpose(second).consume_transpose()
+    with patch.object(config.backend, 'recouple', wraps=config.backend.recouple) as recouple:
+        pending = a.transpose(first).transpose(second)
+        assert pending.data is a.data
+        recouple.assert_not_called()
+        found = pending.consume_transpose()
+        recouple.assert_called_once()
+
+    assert found.struct == expected.struct and found.hfs == expected.hfs
+    assert found.trans == expected.trans == (0, 1, 2, 3)
+    assert found.size > 0 and expected.norm().item() > 0
+    np.testing.assert_allclose(config.backend.to_numpy(found.data), config.backend.to_numpy(expected.data),
+                               atol=1e-12, rtol=1e-12)
+    if torch_backend:
+        import torch
+        gradient = torch.randn_like(found.data)
+        actual_grad, = torch.autograd.grad(found.data, a.data, gradient)
+        expected_grad, = torch.autograd.grad(expected.data, a.data, gradient)
+        torch.testing.assert_close(actual_grad, expected_grad, atol=1e-12, rtol=1e-12)
 
 
 def test_transpose_SU2_rank_two_cg_exchange_phase(config_kwargs):

@@ -407,23 +407,42 @@ def _s3_orders(ndim):
 
 
 def _apply_s3_transpose(a, order):
-    """Apply a permutation of the first three leaves as elementary R/F moves."""
-    tail = tuple(range(3, a.ndim_n))
-    head = tuple(order[:3]) if a.ndim_n >= 3 else tuple(order)
-    swap = (1, 0) + tuple(range(2, a.ndim_n))
-    cyclic = (1, 2, 0) + tail
-    words = {
-        (1, 0): ('r',),
-        (1, 0, 2): ('r',),
-        (1, 2, 0): ('f',),
-        (2, 0, 1): ('f', 'f'),
-        (0, 2, 1): ('r', 'f'),
-        (2, 1, 0): ('f', 'r'),
-    }
-    for move in words.get(head, ()):
-        a = (_r_move_01_and_transpose(a, swap) if move == 'r'
-             else _f_move_12_to_23_and_transpose(a, cyclic))
+    """Apply a permutation of the first three leaves, folding R phases into F."""
+    head = tuple(order[:3])
+    if head in ((1, 0), (1, 0, 2)):
+        return _swap_adjacent_fusion_leaves(a, 0)
+    if head in ((0, 2, 1), (2, 1, 0)):
+        return _apply_recoupling(a, *_meta_s3_rf(a.config.sym, a.struct, order))
+    cyclic = (1, 2, 0) + tuple(range(3, a.ndim_n))
+    if head == (2, 0, 1):
+        a = _f_move_12_to_23_and_transpose(a, cyclic)
+    if head in ((1, 2, 0), (2, 0, 1)):
+        a = _f_move_12_to_23_and_transpose(a, cyclic)
     return a
+
+
+@register_cache(key='fusion_tree_s3_rf')
+@lru_cache(maxsize=128)
+def _meta_s3_rf(sym, struct, order):
+    """Fold the one-to-one R block map into the input or output of the F move."""
+    cyclic = (1, 2, 0) + tuple(range(3, len(order)))
+    if order[0] == 0:  # R followed by F: read the original source with its phase.
+        middle, _, r_meta, _ = _meta_swap_adjacent_fusion_leaves(sym, struct, 0)
+        final, _, f_meta, size = _meta_f_move_12_to_23(sym, middle, cyclic)
+        sources = {dst: (src, shape, phase) for dst, src, shape, phase in r_meta}
+        combined = []
+        for dst, mid, _, weight in f_meta:
+            src, shape, phase = sources[mid]
+            combined.append((dst, src, shape, phase * weight))
+    else:  # F followed by R: write to the final destination with its phase.
+        middle, _, f_meta, _ = _meta_f_move_12_to_23(sym, struct, cyclic)
+        final, _, r_meta, size = _meta_swap_adjacent_fusion_leaves(sym, middle, 0)
+        destinations = {src: (dst, phase) for dst, src, _, phase in r_meta}
+        combined = []
+        for mid, src, shape, weight in f_meta:
+            dst, phase = destinations[mid]
+            combined.append((dst, src, shape, weight * phase))
+    return final, order, tuple(combined), size
 
 
 def _apply_fusion_tree_transpose(a, order):
@@ -642,10 +661,6 @@ def _apply_recoupling(a, struct, order, meta, size):
 
 def _swap_adjacent_fusion_leaves(a, position):
     return _apply_recoupling(a, *_meta_swap_adjacent_fusion_leaves(a.config.sym, a.struct, position))
-
-
-def _r_move_01_and_transpose(a, order):
-    return _swap_adjacent_fusion_leaves(a, 0)
 
 
 @register_cache(key='fusion_tree_f_move')
