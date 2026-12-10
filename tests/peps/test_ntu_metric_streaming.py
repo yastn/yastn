@@ -5,7 +5,7 @@ import yastn
 from yastn.tn import fpeps
 from yastn.tn.fpeps._evolution import symmetrized_svd
 
-# ~2 minutes locally because of the metric_chunk_size=1 cases; CI never passes --long_tests,
+# ~2 minutes locally because of the slicing=1 cases; CI never passes --long_tests,
 # so test-basic stays fast. Run with: pytest tests/peps/test_ntu_metric_streaming.py --long_tests
 pytestmark = pytest.mark.skipif(
     "not config.getoption('long_tests')",
@@ -18,7 +18,7 @@ def test_streamed_temporaries_released(config_kwargs, operation, monkeypatch):
     config_kwargs = {**config_kwargs, 'backend': 'torch'}
     psi, _ = _state(config_kwargs, 'SU2')
     Q0, Q1, R0, R1, s0, s1, dirn = _qr(psi, False)
-    metric = fpeps.EnvNTU(psi, metric_chunk_size=1).bond_metric(Q0, Q1, s0, s1, dirn).g
+    metric = fpeps.EnvNTU(psi, slicing=1).bond_metric(Q0, Q1, s0, s1, dirn).g
     assert len(metric.projectors) > 1
     (M0, M1), _ = symmetrized_svd(R0, R1, {'D_total': 2})
     x = (R0 @ R1).fuse_legs([(0, 1)])
@@ -120,7 +120,7 @@ def test_streamed_metric(config_kwargs, which, vertical, sym):
     psi, _ = _state(config_kwargs, sym)
     Q0, Q1, R0, R1, s0, s1, dirn = _qr(psi, vertical)
     full = fpeps.EnvNTU(psi, which=which).bond_metric(Q0, Q1, s0, s1, dirn).g
-    metric = fpeps.EnvNTU(psi, which=which, metric_chunk_size=1).bond_metric(Q0, Q1, s0, s1, dirn).g
+    metric = fpeps.EnvNTU(psi, which=which, slicing=1).bond_metric(Q0, Q1, s0, s1, dirn).g
     assert len(metric.projectors) > 1
     g = (full + full.H) / 2
     x = (R0 @ R1).fuse_legs(axes=[(0, 1)])
@@ -163,7 +163,7 @@ def test_streamed_gate_evolution(config_kwargs, sym, initialization, path):
     kwargs = dict(opts_svd={'D_total': 2}, fix_metric=None,
                   initialization=initialization, max_iter=2, pinv_cutoffs=(1e-10,))
     full = fpeps.evolution_step_(fpeps.EnvNTU(psi), [gate], **kwargs)
-    streamed = fpeps.evolution_step_(fpeps.EnvNTU(other, metric_chunk_size=2), [gate], **kwargs)
+    streamed = fpeps.evolution_step_(fpeps.EnvNTU(other, slicing=2), [gate], **kwargs)
     assert len(full) == len(streamed) == len(path) - 1
     for a, b in zip(full, streamed):
         assert a.truncation_error == pytest.approx(b.truncation_error, abs=1e-9)
@@ -185,7 +185,7 @@ def test_streamed_gate_evolution(config_kwargs, sym, initialization, path):
 def test_streamed_options_do_not_modify_state(config_kwargs):
     psi, gate = _state(config_kwargs, 'dense')
     before = psi.clone()
-    env = fpeps.EnvNTU(psi, metric_chunk_size=1)
+    env = fpeps.EnvNTU(psi, slicing=1)
     for kwargs, message in [({}, 'fix_metric=None'),
                             ({'fix_metric': None, 'initialization': 'ZMT1eat'}, 'initialization='),
                             ({'fix_metric': None, 'initialization': 'SVD', 'max_iter': 0}, 'max_iter')]:
@@ -195,7 +195,7 @@ def test_streamed_options_do_not_modify_state(config_kwargs):
         assert all((psi[s] - before[s]).norm().item() == 0 for s in psi.sites())
     for size in (0, -1, 1.5, True):
         with pytest.raises(yastn.YastnError, match='positive integer'):
-            fpeps.EnvNTU(psi, metric_chunk_size=size)
+            fpeps.EnvNTU(psi, slicing=size)
 
 
 @pytest.mark.parametrize('size', [3, 100])
@@ -203,11 +203,11 @@ def test_streamed_partial_and_single_chunk(config_kwargs, size):
     psi, _ = _state(config_kwargs, 'dense')
     Q0, Q1, R0, R1, s0, s1, dirn = _qr(psi, False)
     full = fpeps.EnvNTU(psi).bond_metric(Q0, Q1, s0, s1, dirn).g
-    metric = fpeps.EnvNTU(psi, metric_chunk_size=size).bond_metric(Q0, Q1, s0, s1, dirn).g
+    metric = fpeps.EnvNTU(psi, slicing=size).bond_metric(Q0, Q1, s0, s1, dirn).g
     x = (R0 @ R1).fuse_legs(axes=[(0, 1)])
     assert len(metric.projectors) == (2 if size == 3 else 1)
     assert (metric @ x - ((full + full.H) / 2) @ x).norm().item() < 1e-12
-    info = fpeps.truncate_(fpeps.EnvNTU(psi, metric_chunk_size=size),
+    info = fpeps.truncate_(fpeps.EnvNTU(psi, slicing=size),
                           opts_svd={'D_total': 2}, bond=(s0, s1),
                           initialization='SVD_ONLY', fix_metric=None, max_iter=0)
     assert info.best_method == 'svd'
@@ -225,7 +225,7 @@ def test_streamed_eat_factors(config_kwargs, sym, vertical, which, monkeypatch):
         psi[site] = psi[site] / psi[site].norm()
     Q0, Q1, _, _, s0, s1, dirn = _qr(psi, vertical)
     full = fpeps.EnvNTU(psi, which=which).bond_metric(Q0, Q1, s0, s1, dirn).g
-    metric = fpeps.EnvNTU(psi, which=which, metric_chunk_size=1).bond_metric(Q0, Q1, s0, s1, dirn).g
+    metric = fpeps.EnvNTU(psi, which=which, slicing=1).bond_metric(Q0, Q1, s0, s1, dirn).g
     assert len(metric.projectors) > 1
     g = ((full + full.H) / 2).unfuse_legs(axes=(0, 1))
     u, s, v = g.svd_with_truncation(axes=((0, 2), (3, 1)), D_total=1)
@@ -264,7 +264,7 @@ def test_streamed_eat_failure_and_options(config_kwargs):
     for site in psi.sites():
         psi[site] = yastn.rand_like(psi[site], dtype='complex128')
     Q0, Q1, _, _, s0, s1, dirn = _qr(psi, False)
-    env = fpeps.EnvNTU(psi, metric_chunk_size=1, opts_eat={'max_iter': 1, 'tol': 1e-14})
+    env = fpeps.EnvNTU(psi, slicing=1, opts_eat={'max_iter': 1, 'tol': 1e-14})
     metric = env.bond_metric(Q0, Q1, s0, s1, dirn).g
     with pytest.raises(yastn.YastnError, match='did not converge.*relative residual='):
         metric.eat_factors()
@@ -272,13 +272,13 @@ def test_streamed_eat_failure_and_options(config_kwargs):
     for opts in ({'tol': 0}, {'tol': float('nan')}, {'tol': float('inf')},
                  {'max_iter': 0}, {'max_iter': True}, {'max_iter': 1.5}, {'unknown': 1}):
         with pytest.raises(yastn.YastnError, match='opts_eat'):
-            fpeps.EnvNTU(psi, metric_chunk_size=1, opts_eat=opts)
+            fpeps.EnvNTU(psi, slicing=1, opts_eat=opts)
 
 
 @pytest.mark.parametrize('initialization', [None, 'SVD_EAT'])
 def test_streamed_eat_default_and_alias(config_kwargs, initialization):
     psi, gate = _state(config_kwargs, 'dense', prepare=True)
-    env = fpeps.EnvNTU(psi, metric_chunk_size=1)
+    env = fpeps.EnvNTU(psi, slicing=1)
     kwargs = {} if initialization is None else {'initialization': initialization}
     infos = fpeps.evolution_step_(
         env, [fpeps.Gate(gate.G, ((0, 0), (0, 1)))],

@@ -4,6 +4,7 @@ from math import isfinite
 
 from ....initialize import eye
 from ....tensor import tensordot, YastnError
+from ....tensor._contractions import _add_slice, _apply_mask_axes, _leg_slice_mask
 
 
 class NTUMetric:
@@ -14,18 +15,17 @@ class NTUMetric:
     Blocks are recomputed on demand, trading contractions for memory.
     """
 
-    def __init__(self, env, Q0, Q1, s0, s1, dirn, chunk_size):
+    def __init__(self, env, Q0, Q1, s0, s1, dirn, slicing):
         axis = 3 if dirn in ('h', 'lr') else 2
         leg = Q0.get_legs(axis)
         identity = eye(Q0.config, legs=(leg.conj(), leg),
                        isdiag=False, device=Q0.device)
-        mask = eye(Q0.config, legs=leg, device=Q0.device)
-        self.projectors = []
-        # Diagonal storage counts multiplicities, never splits an SU(2) irrep.
-        for start in range(0, mask.size, chunk_size):
-            select = mask * 0
-            select._data[start:start + chunk_size] = 1
-            self.projectors.append(select.apply_mask(identity, axes=1))
+        # Keep the full input basis on axis 0; axis 1 labels each local subspace.
+        identity = identity.drop_leg_history(axes=1)
+        basic = identity.struct.legs[1]
+        self.projectors = [
+            _apply_mask_axes(identity, (1,), (_leg_slice_mask(identity, basic, start, start + slicing),))
+            for start in range(0, sum(basic.D), slicing)]
         if not self.projectors:
             raise YastnError('Cannot partition an empty NTU QR leg.')
         self.env, self.Q0, self.Q1 = env, Q0, Q1
@@ -91,7 +91,7 @@ class NTUMetric:
                 selected = row.H @ matrix @ col
                 value = tensordot(selected, G, axes=((0, 1), (0, 2)), conj=(1, 0)).T
                 del selected
-            result = value if result is None else result + value
+            result = _add_slice(result, value)
             del G, block, value
         return result
 
@@ -138,7 +138,7 @@ class NTUMetric:
         for row, col, block in self.blocks():
             selected = (col.H @ matrix).fuse_legs(axes=[(0, 1)])
             value = row @ (block @ selected).unfuse_legs(axes=0)
-            result = value if result is None else result + value
+            result = _add_slice(result, value)
             del block, selected, value
         return result.fuse_legs(axes=[(0, 1)])
 
@@ -165,6 +165,6 @@ class NTUMetric:
                 g = tensordot(g, mc, axes=(1, 0))
                 g = g.fuse_legs(axes=(0, (2, 1)))
                 del mr, mc
-            result = g if result is None else result + g
+            result = _add_slice(result, g)
             del block, gf, g
         return result

@@ -63,7 +63,7 @@ def test_ladder_streamed_metric(config_kwargs, sym, vertical):
     psi, _ = _state(config_kwargs, sym)
     q0, q1, r0, r1, s0, s1, direction = _qr(psi, vertical)
     full = fpeps.EnvNTU(psi, which='Ladder2').bond_metric(q0, q1, s0, s1, direction).g
-    metric = fpeps.EnvNTU(psi, which='Ladder', metric_chunk_size=1).bond_metric(
+    metric = fpeps.EnvNTU(psi, which='Ladder', slicing=1).bond_metric(
         q0, q1, s0, s1, direction).g
     assert len(metric.projectors) > 1
     x = (r0 @ r1).fuse_legs([(0, 1)])

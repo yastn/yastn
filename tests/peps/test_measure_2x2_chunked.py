@@ -103,7 +103,8 @@ def test_boundary_chunks_align_fused_subspaces(config_kwargs, sym):
     b = yastn.rand(config, legs=(partial, full)).fuse_legs(axes=((0, 1),))
     reference = yastn.vdot(a, b, conj=(0, 0))
     assert abs(reference.item()) > 1e-10
-    chunks = list(measure._2x2_boundary_chunks(a, b, (0, 0), 1))
+    starts, take = measure._boundary_slices(a, b, (0, 0), 1)
+    chunks = [take(start) for start in starts]
     assert len(chunks) > 1
     actual = sum(yastn.vdot(x, y, conj=(0, 0)) for x, y in chunks)
     assert actual.item() == pytest.approx(reference.item(), abs=1e-12)

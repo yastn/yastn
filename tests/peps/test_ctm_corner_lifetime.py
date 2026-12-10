@@ -46,3 +46,29 @@ def _check_corner_lifetimes(config_kwargs, sym, move, use_qr, offload, monkeypat
         assert set(names[offset:offset + 4]) == {'tl', 'tr', 'bl', 'br'}
     assert all(getattr(env[site], move if move in 'lrtb' else 'l' if move == 'h' else 't').size > 0
                for site in env.sites())
+
+
+@pytest.mark.parametrize('axes', [(0, 1), (2, 3), (0, 3), (2, 1)])
+def test_corner_slices_before_bra_product(config_kwargs, axes, monkeypatch):
+    from yastn.tn.fpeps.envs import _env_contractions as ec
+
+    config = yastn.make_config(sym='SU2', **config_kwargs)
+    leg = yastn.Leg(config, t=(0, 1), D=(2, 1))
+    ket = yastn.rand(config, legs=(leg,) * 5)
+    bra = ket.conj()
+    vec = yastn.rand(config, legs=(leg.conj(), leg, leg, leg.conj(), leg))
+    bra_axes = ((1, 4), axes)
+    ket_axes = (axes + (4,), (0, 2, 5))
+    expected = yastn.tensordot(ket, yastn.tensordot(vec, bra, bra_axes), ket_axes)
+    assert expected.norm().item() > 0
+    widths = []
+
+    def record(left, right, axes):
+        if right is bra:
+            widths.append(min(sum(left.get_legs(ax).D) for ax in (0, 3)))
+        return yastn.tensordot(left, right, axes)
+
+    monkeypatch.setattr(ec, 'tensordot', record)
+    actual = ec._contract_corner_slices(vec, bra, ket, axes, 1)
+    assert widths == [1, 1, 1]
+    assert (actual - expected).norm().item() < 1e-10

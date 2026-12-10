@@ -224,7 +224,6 @@ def _tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, block_sum=False,
         b = b._replace(hfs=b_hfs)
 
     if slicing is not None:
-        from ._algebra import add
         # A meta leg comprises several native axes. Tile their Cartesian product.
         aa, = _unpack_axes(a.mfs, (ax,))
         bb, = _unpack_axes(b.mfs, (bx,))
@@ -234,14 +233,8 @@ def _tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, block_sum=False,
             return _tensordot(a, b, (in_a, in_b), lazy_threshold=lazy_threshold)
         a, b = a.drop_leg_history(ax), b.drop_leg_history(bx)
         total = None
-        direct = _can_sum_blocks(a, b)
         for left, right in _iter_leg_slices(a, b, pairs, legs, width):
-            if direct:
-                total = _tensordot(left, right, (in_a, in_b), lazy_threshold=lazy_threshold, block_sum=total)
-            else:
-                part = _tensordot(left, right, (in_a, in_b), lazy_threshold=lazy_threshold)
-                total = part if total is None else add(total, part, lazy_threshold=lazy_threshold)
-                del part
+            total = _accumulate_tensordot(total, left, right, (in_a, in_b), lazy_threshold)
             del left, right
         return total
 
@@ -310,19 +303,49 @@ def _tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, block_sum=False,
     return out
 
 
-def _can_sum_blocks(a, b):
-    return (not getattr(a.config.sym, 'IS_ABELIAN', True) and a.config.backend.BACKEND_ID in ('torch', 'torch_cutensor')
-            and not (a.requires_grad or b.requires_grad) and active_flop_tracer() is None)
+def _accumulate_tensordot(total, a, b, axes, lazy_threshold=None):
+    """Add a slice contraction to its owned output, retaining autograd when needed."""
+    if (not getattr(a.config.sym, 'IS_ABELIAN', True)
+            and a.config.backend.BACKEND_ID in ('torch', 'torch_cutensor')
+            and not (a.requires_grad or b.requires_grad or (total is not None and total.requires_grad))
+            and active_flop_tracer() is None):
+        return _tensordot(a, b, axes, lazy_threshold=lazy_threshold, block_sum=total)
+
+    return _add_slice(total, _tensordot(a, b, axes, lazy_threshold=lazy_threshold), lazy_threshold)
 
 
-def _slice_leg_pair(a, b, pair, leg, start, stop):
-    """Take the same multiplicity interval on two aligned native legs."""
+def _add_slice(total, part, lazy_threshold=None):
+    """Sum a tensor contribution into an owned accumulator."""
+    from ._algebra import add
+    if total is None:
+        return part
+    if (total.struct == part.struct and total.trans == part.trans
+            and total.hfs == part.hfs and total.mfs == part.mfs
+            and hasattr(total.data, 'add_') and not (total.requires_grad or part.requires_grad)):
+        total.data.add_(part.data)
+        return total
+    return add(total, part, lazy_threshold=lazy_threshold)
+
+
+def _validate_slicing_width(size):
+    if size is not None and (isinstance(size, bool) or not isinstance(size, Integral) or size <= 0):
+        raise YastnError("slicing must be a positive integer or None.")
+
+
+def _leg_slice_mask(a, leg, start, stop):
+    """Map a multiplicity interval to per-sector indices on the tensor device."""
     mask, offset = {}, 0
     for charge, dimension in zip(leg.t, leg.D):
         lo, hi = max(start - offset, 0), min(stop - offset, dimension)
         if lo < hi:
             mask[charge] = a.config.backend.arange(lo, hi, device=a.device)
         offset += dimension
+    return mask
+
+
+def _slice_leg_pair(a, b, pair, leg, start, stop):
+    """Take the same multiplicity interval on two aligned native legs."""
+    mask = _leg_slice_mask(a, leg, start, stop)
     return _apply_mask_axes(a, (pair[0],), (mask,)), _apply_mask_axes(b, (pair[1],), (mask,))
 
 

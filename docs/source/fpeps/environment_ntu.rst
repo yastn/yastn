@@ -11,14 +11,14 @@ Neighborhood tensor update environments
 on either side of the updated bond, for horizontal and vertical bonds.
 ``Ladder1`` is the NN environment; ``Ladder`` is an alias for ``Ladder2``.
 The ladder supports Abelian and non-Abelian symmetries, including SU2 and
-SU2xU1, with either the full metric or ``metric_chunk_size`` streaming.
+SU2xU1, with either the full metric or streamed metric blocks.
 
 Streaming the metric
 --------------------
 
-To avoid storing the complete bond metric, set ``metric_chunk_size``::
+To avoid storing the complete bond metric, set ``slicing``::
 
-    env = fpeps.EnvNTU(psi, which='NN', metric_chunk_size=16)
+    env = fpeps.EnvNTU(psi, which='NN', slicing=16)
     infos = fpeps.evolution_step_(
         env, gates, opts_svd={'D_total': 12},
         fix_metric=None, initialization='EAT_SVD', max_iter=20)
@@ -32,7 +32,7 @@ common QR basis after gate application; it does not apply and truncate the
 gate terms separately, or add metrics computed in different QR bases.
 No explicit decomposition of the input gate is required.
 
-``metric_chunk_size`` counts multiplicities, so an SU(2) multiplet is never
+``slicing`` counts multiplicities, so an SU(2) multiplet is never
 split. Blocks are contracted on demand and discarded, including during
 truncation-error evaluation. The full metric is not assembled. The two
 smaller ALS normal matrices are still stored and diagonalized. Smaller
@@ -56,7 +56,7 @@ are unavailable in this mode; incompatible options raise an error before
 the PEPS is modified. Hermiticity is enforced blockwise, and
 ``nonhermitian_part`` is still measured. ``min_eigenvalue`` and
 ``wrong_eigenvalues`` remain ``None``. With the default
-``metric_chunk_size=None``, the original full-metric behavior is unchanged.
+``slicing=None``, the original full-metric behavior is unchanged.
 
 Streaming EAT computes the leading product approximation using alternating
 power iteration on the reshuffled metric. Each factor update contracts and
@@ -71,7 +71,7 @@ The optional ``opts_eat`` argument controls this iteration independently of
 the ALS ``max_iter`` and ``tol_iter`` arguments::
 
     env = fpeps.EnvNTU(
-        psi, metric_chunk_size=16,
+        psi, slicing=16,
         opts_eat={'tol': 1e-10, 'max_iter': 100})
 
 These are the defaults. ``tol`` bounds the relative singular-pair residual;

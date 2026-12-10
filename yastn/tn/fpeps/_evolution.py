@@ -555,7 +555,7 @@ def initial_truncation_ZMT3(R0, R1, fgf, opts_svd:dict, fRR, RRgRR, pinv_cutoffs
 
 
 def _validate_metric_options(env, fix_metric, initialization, max_iter):
-    if getattr(env, 'metric_chunk_size', None) is not None:
+    if getattr(env, 'metric_slicing', None) is not None:
         if fix_metric is not None:
             raise YastnError('Streamed NTU metrics require fix_metric=None; full metric eigh is unavailable.')
         if initialization not in ('SVD', 'SVD_ONLY', 'EAT', 'EAT_SVD', 'SVD_EAT'):

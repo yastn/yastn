@@ -18,6 +18,7 @@ import numpy as np
 
 from ._env_contractions import *
 from ._ntu_metric import NTUMetric
+from ....tensor._contractions import _validate_slicing_width
 from .._evolution import BondMetric
 from ....tensor import tensordot, YastnError, ncon
 from ...._memory_override import memory_override
@@ -113,7 +114,7 @@ def _append_vec_nnn(Ac, A, vector, closing, append, vertical):
 
 
 class EnvNTU:
-    def __init__(self, psi, which='NN', metric_chunk_size=None, opts_eat=None):
+    def __init__(self, psi, which='NN', slicing=None, opts_eat=None):
         r"""
         Supports a family of NTU environments for truncation of PEPS tensors during time evolution.
         The local exact contractions, and SVD-1 approximation used in some environments,
@@ -129,7 +130,7 @@ class EnvNTU:
             Type of bond environment from 'NN', 'NN+', 'NN++', 'NNN', 'NNN+', 'NNN++',
             or 'LadderN' with N >= 1 layers on either side ('Ladder' means 'Ladder2').
 
-        metric_chunk_size: int | None
+        slicing: int | None
             Stream the metric in blocks of this many multiplicities on the first
             open QR leg, keeping all bra/ket cross terms. SU(2) multiplets stay
             intact. None retains the full metric (default). With streaming, use
@@ -147,10 +148,8 @@ class EnvNTU:
             These are independent of the subsequent ALS optimization options.
             Failure to converge raises YastnError without a full-metric fallback.
         """
-        if metric_chunk_size is not None and (isinstance(metric_chunk_size, bool)
-                or not isinstance(metric_chunk_size, int) or metric_chunk_size < 1):
-            raise YastnError('metric_chunk_size must be a positive integer or None.')
-        self.metric_chunk_size = metric_chunk_size
+        _validate_slicing_width(slicing)
+        self.metric_slicing = slicing
         self.opts_eat = {'tol': 1e-10, 'max_iter': 100}
         if opts_eat is not None:
             if not isinstance(opts_eat, dict) or set(opts_eat) - self.opts_eat.keys():
@@ -276,9 +275,9 @@ class EnvNTU:
                     (+3 -2)┈(+3 -1)┈(+3 +0)┈┈(+3 +1)┈(+3 +2)┈(+3 +3)
 
         """
-        if self.metric_chunk_size is not None:
+        if self.metric_slicing is not None:
             return BondMetric(g=NTUMetric(self, Q0, Q1, s0, s1, dirn,
-                                         self.metric_chunk_size))
+                                         self.metric_slicing))
         return self._bond_metric(Q0, Q1, s0, s1, dirn)
 
     def _bond_metric(self, Q0, Q1, s0, s1, dirn, Q0_ket=None, Q1_ket=None):

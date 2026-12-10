@@ -15,7 +15,6 @@
 """ Common measure functions for EnvCTM and EnvBoundaryMPS """
 
 from copy import copy
-from numbers import Integral
 
 import scipy.sparse.linalg as sla
 
@@ -28,7 +27,7 @@ from ... import mps
 from ....operators._multiplets import _is_multiplet, _multiplet_pair
 from ....initialize import rand, eye
 from ....tensor import YastnError, Tensor, tensordot, vdot, split_data_and_meta, combine_data_and_meta, sign_canonical_order
-from ....tensor._contractions import _slice_leg_pair
+from ....tensor._contractions import _accumulate_tensordot, _slice_leg_pair, _validate_slicing_width
 from ....tensor.oe_blocksparse import contract_with_unroll
 from ._env_ctm_oe_measure_network import (_translate_unroll, _build_ketbra_separate,
                                           _window_bounds, _mpo_path_swaps, _cut_bonds,
@@ -111,9 +110,7 @@ def measure_nn(self, O, P, bond=None, *, slicing=None) -> dict:
         None uses the original contraction. Each slice closes its boundary
         before the halves are joined; complete symmetry multiplets are retained.
     """
-    if slicing is not None and (isinstance(slicing, bool)
-                                  or not isinstance(slicing, Integral) or slicing <= 0):
-        raise YastnError("slicing must be a positive integer or None.")
+    _validate_slicing_width(slicing)
     return_one = False
     if bond is None:
         bonds = self.bonds()
@@ -156,117 +153,74 @@ def measure_nn(self, O, P, bond=None, *, slicing=None) -> dict:
                 env0, env1 = self[s0], self[s1]
                 ten0, ten1 = self.psi[s0], self.psi[s1]
 
-                if slicing is not None:
-                    horizontal = dirn in ('lr', 'rl')
-                    side0, side1 = ('l', 'r') if horizontal else ('t', 'b')
-                    def contract_pair(a, b):
-                        left = _nn_half_chunked(env0, a, side0, slicing)
-                        right = _nn_half_chunked(env1, b, side1, slicing)
-                        return vdot(left, right, conj=(0, 0))
-
-                    val_no = contract_pair(ten0, ten1)
-                    if isinstance(ten0, DoublePepsTensor):
-                        ten0 = ten0.apply_gate_on_ket(G0, dirn=side0)
-                        ten1 = ten1.apply_gate_on_ket(G1, dirn=side1)
-                    else:
-                        ten0, ten1 = G0, G1
-                    val_op = contract_pair(ten0, ten1)
-                elif dirn in ('lr', 'rl'):
-                    vecl = (env0.bl @ env0.l) @ (env0.tl @ env0.t)
-                    vecr = (env1.tr @ env1.r) @ (env1.br @ env1.b)
-
-                    tmp0 = tensordot(ten0, vecl, axes=((0, 1), (2, 1)))
-                    tmp0 = tensordot(env0.b, tmp0, axes=((1, 2), (0, 2)))
-                    tmp1 = tensordot(vecr, ten1, axes=((2, 1), (2, 3)))
-                    tmp1 = tensordot(tmp1, env1.t, axes=((2, 0), (1, 2)))
-                    val_no = vdot(tmp0, tmp1, conj=(0, 0))
-
-                    if isinstance(ten0, DoublePepsTensor):  # 2-layers PEPS
-                        ten0 = ten0.apply_gate_on_ket(G0, dirn='l')
-                        ten1 = ten1.apply_gate_on_ket(G1, dirn='r')
-                    else:  # 1-layer PEPS
-                        ten0, ten1 = G0, G1
-
-                    tmp0 = tensordot(ten0, vecl, axes=((0, 1), (2, 1)))
-                    tmp0 = tensordot(env0.b, tmp0, axes=((1, 2), (0, 2)))
-                    tmp1 = tensordot(vecr, ten1, axes=((2, 1), (2, 3)))
-                    tmp1 = tensordot(tmp1, env1.t, axes=((2, 0), (1, 2)))
-                    val_op = vdot(tmp0, tmp1, conj=(0, 0))
-                else:  # dirn in ('tb', 'bt'):
-                    vect = (env0.l @ env0.tl) @ (env0.t @ env0.tr)
-                    vecb = (env1.r @ env1.br) @ (env1.b @ env1.bl)
-
-                    tmp0 = tensordot(vect, ten0, axes=((2, 1), (0, 1)))
-                    tmp0 = tensordot(tmp0, env0.r, axes=((1, 3), (0, 1)))
-                    tmp1 = tensordot(ten1, vecb, axes=((2, 3), (2, 1)))
-                    tmp1 = tensordot(env1.l, tmp1, axes=((0, 1), (3, 1)))
-                    val_no = vdot(tmp0, tmp1, conj=(0, 0))
-
-                    if isinstance(ten0, DoublePepsTensor):  # 2-layers PEPS
-                        ten0 = ten0.apply_gate_on_ket(G0, dirn='t')
-                        ten1 = ten1.apply_gate_on_ket(G1, dirn='b')
-                    else: # 1-layer PEPS
-                        ten0, ten1 = G0, G1
-
-                    tmp0 = tensordot(vect, ten0, axes=((2, 1), (0, 1)))
-                    tmp0 = tensordot(tmp0, env0.r, axes=((1, 3), (0, 1)))
-                    tmp1 = tensordot(ten1, vecb, axes=((2, 3), (2, 1)))
-                    tmp1 = tensordot(env1.l, tmp1, axes=((0, 1), (3, 1)))
-                    val_op = vdot(tmp0, tmp1, conj=(0, 0))
-
+                side0, side1 = ('l', 'r') if dirn in ('lr', 'rl') else ('t', 'b')
+                left = _nn_half(env0, side0, slicing)
+                right = _nn_half(env1, side1, slicing)
+                val_no = vdot(left(ten0), right(ten1), conj=(0, 0))
+                if isinstance(ten0, DoublePepsTensor):
+                    ten0 = ten0.apply_gate_on_ket(G0, dirn=side0)
+                    ten1 = ten1.apply_gate_on_ket(G1, dirn=side1)
+                else:
+                    ten0, ten1 = G0, G1
+                val_op = vdot(left(ten0), right(ten1), conj=(0, 0))
+                del left, right
                 out[bond[0] + nz0, bond[1] + nz1] = val_op / val_no
 
     return out[bond[0] + nz0, bond[1] + nz1] if return_one else out
 
 
-def _nn_half_chunked(env, ten, side, slicing):
-    """Match the native NN half ordering while streaming its closed CTM boundary.
-
-    In a horizontal half cut bl--b or tr--t; in a vertical half cut tr--r
-    or bl--l. These cuts are internal to each half, so each half can sum
-    its slices independently before the final scalar contraction.
-    """
+def _nn_half(env, side, slicing):
+    """Prepare a half once and apply the same network to the norm and operator layers."""
     if side == 'l':
-        fixed = env.tl @ env.t
-        chunks = _2x2_boundary_chunks(env.bl, env.b, (0, 2), slicing)
+        boundary, corner, edge, axes = (env.tl, env.t), env.bl, env.b, (0, 2)
 
-        def close(corner, edge):
-            vec = (corner @ env.l) @ fixed
-            tmp = tensordot(ten, vec, axes=((0, 1), (2, 1)))
-            return tensordot(edge, tmp, axes=((1, 2), (0, 2)))
+        def vector(c, fixed):
+            return (c @ env.l) @ fixed
+
+        def operands(ten, vec, e):
+            return e, tensordot(ten, vec, axes=((0, 1), (2, 1))), ((1, 2), (0, 2))
     elif side == 'r':
-        fixed = env.br @ env.b
-        chunks = _2x2_boundary_chunks(env.tr, env.t, (0, 2), slicing)
+        boundary, corner, edge, axes = (env.br, env.b), env.tr, env.t, (0, 2)
 
-        def close(corner, edge):
-            vec = (corner @ env.r) @ fixed
-            tmp = tensordot(vec, ten, axes=((2, 1), (2, 3)))
-            return tensordot(tmp, edge, axes=((2, 0), (1, 2)))
+        def vector(c, fixed):
+            return (c @ env.r) @ fixed
+
+        def operands(ten, vec, e):
+            return tensordot(vec, ten, axes=((2, 1), (2, 3))), e, ((2, 0), (1, 2))
     elif side == 't':
-        fixed = env.l @ env.tl
-        chunks = _2x2_boundary_chunks(env.tr, env.r, (1, 0), slicing)
+        boundary, corner, edge, axes = (env.l, env.tl), env.tr, env.r, (1, 0)
 
-        def close(corner, edge):
-            vec = fixed @ (env.t @ corner)
-            tmp = tensordot(vec, ten, axes=((2, 1), (0, 1)))
-            return tensordot(tmp, edge, axes=((1, 3), (0, 1)))
-    else:  # bottom half
-        fixed = env.r @ env.br
-        chunks = _2x2_boundary_chunks(env.bl, env.l, (1, 0), slicing)
+        def vector(c, fixed):
+            return fixed @ (env.t @ c)
 
-        def close(corner, edge):
-            vec = fixed @ (env.b @ corner)
-            tmp = tensordot(ten, vec, axes=((2, 3), (2, 1)))
-            return tensordot(edge, tmp, axes=((0, 1), (3, 1)))
+        def operands(ten, vec, e):
+            return tensordot(vec, ten, axes=((2, 1), (0, 1))), e, ((1, 3), (0, 1))
+    else:
+        boundary, corner, edge, axes = (env.r, env.br), env.bl, env.l, (1, 0)
 
-    total = None
-    for corner, edge in chunks:
-        part = close(corner, edge)
-        total = part if total is None else total + part
-        del part
-    if total is None:
-        raise YastnError("Cannot contract an empty nearest-neighbor CTM boundary.")
-    return total
+        def vector(c, fixed):
+            return fixed @ (env.b @ c)
+
+        def operands(ten, vec, e):
+            return e, tensordot(ten, vec, axes=((2, 3), (2, 1))), ((0, 1), (3, 1))
+
+    if slicing is None:
+        vec = vector(corner, boundary[0] @ boundary[1])
+        return lambda ten: tensordot(*operands(ten, vec, edge))
+
+    def contract(ten):
+        fixed = boundary[0] @ boundary[1]
+        starts, edges = _boundary_slices(corner, edge, axes, slicing)
+        total = None
+        for start in starts:
+            c, e = edges(start)
+            if c.size and e.size:
+                total = _accumulate_tensordot(total, *operands(ten, vector(c, fixed), e))
+            del c, e
+        if total is None:
+            raise YastnError("Cannot contract an empty nearest-neighbor CTM boundary.")
+        return total
+    return contract
 
 
 def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
@@ -285,20 +239,18 @@ def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
 
     slicing: int | None
         If positive, partition each of the left and right CTM boundary bonds
-        into chunks of at most this many multiplicities, summed across sectors.
+        into slices of at most this many multiplicities, summed across sectors.
         Whole irreps are retained for non-Abelian symmetries. Contract each
-        pair of chunks separately and sum the numerator and denominator before
+        pair of slices separately and sum the numerator and denominator before
         taking their ratio. This reduces intermediate storage at the cost of
         repeated contractions. Numerator and denominator share unchanged corners;
         a local right-corner cache retains at most 64 MiB of tensor data.
-        The default, None, uses the original contraction.
+        The default, None, contracts the window with full boundaries.
         Autograd is supported, but its saved intermediates can limit memory savings.
     """
     if sites is None or len(operators) != len(sites):
         raise YastnError("Number of operators and sites should match.")
-    if slicing is not None and (isinstance(slicing, bool)
-                                  or not isinstance(slicing, Integral) or slicing <= 0):
-        raise YastnError("slicing must be a positive integer or None.")
+    _validate_slicing_width(slicing)
 
     # unpack operators if operators provided as a Lattice or dict
     operators = [op[site] if not isinstance(op, Tensor) else op for op, site in zip(operators, sites)]
@@ -324,74 +276,19 @@ def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
     if any(site not in window for site in sites):
         raise YastnError("Sites do not form a 2x2 window.")
 
-    ten_tl = self.psi[tl]
-    ten_tr = self.psi[tr]
-    ten_br = self.psi[br]
-    ten_bl = self.psi[bl]
-
-    if slicing is not None:
-        tens = {tl: ten_tl, tr: ten_tr, br: ten_br, bl: ten_bl}
-        # Decorate private wrappers, sharing the underlying differentiable data.
-        # Numerator and denominator can then be streamed together without
-        # mutating the environment or invalidating cached corners.
-        decorated = {}
-        for site, ten in tens.items():
-            if isinstance(ten, DoublePepsTensor):
-                ten = copy(ten)
-                ten.swaps = dict(ten.swaps)
-            decorated[site] = ten
-        sign = insert_operator_product_(decorated, operators, sites, tl, self.f_ordered)
-        val_no, val_op = _contract_2x2_chunked(self, tens, window, slicing, decorated)
-        return sign * val_op / val_no
-
-    vec_tl = self[tl].l @ (self[tl].tl @ self[tl].t)
-    vec_tr = self[tr].t @ (self[tr].tr @ self[tr].r)
-    vec_br = self[br].r @ (self[br].br @ self[br].b)
-    vec_bl = self[bl].b @ (self[bl].bl @ self[bl].l)
-
-    cor_tl = tensordot(vec_tl, ten_tl, axes=((2, 1), (0, 1)))
-    cor_tl = cor_tl.fuse_legs(axes=((0, 2), (1, 3)))
-    cor_tr = tensordot(vec_tr, ten_tr, axes=((1, 2), (0, 3)))
-    cor_tr = cor_tr.fuse_legs(axes=((0, 2), (1, 3)))
-    cor_br = tensordot(vec_br, ten_br, axes=((2, 1), (2, 3)))
-    cor_br = cor_br.fuse_legs(axes=((0, 2), (1, 3)))
-    cor_bl = tensordot(vec_bl, ten_bl, axes=((2, 1), (1, 2)))
-    cor_bl = cor_bl.fuse_legs(axes=((0, 3), (1, 2)))
-
-    val_no = vdot(cor_tl @ cor_tr, tensordot(cor_bl, cor_br, axes=(0, 1)), conj=(0, 0))
-
-    tens = {tl: ten_tl, tr: ten_tr, br: ten_br, bl: ten_bl}
-    sign = insert_operator_product_(tens, operators, sites, tl, self.f_ordered)
-    ten_tl, ten_tr, ten_br, ten_bl = (tens[s] for s in (tl, tr, br, bl))
-    up_tl, up_bl, up_tr, up_br = (tens[s].has_operator_or_swap()
-                                  if isinstance(tens[s], DoublePepsTensor) else s in sites
-                                  for s in (tl, bl, tr, br))
-
-    if up_tl:
-        cor_tl = tensordot(vec_tl, ten_tl, axes=((2, 1), (0, 1)))
-        cor_tl = cor_tl.fuse_legs(axes=((0, 2), (1, 3)))
-    if up_bl:
-        cor_bl = tensordot(vec_bl, ten_bl, axes=((2, 1), (1, 2)))
-        cor_bl = cor_bl.fuse_legs(axes=((0, 3), (1, 2)))
-    if up_tr:
-        cor_tr = tensordot(vec_tr, ten_tr, axes=((1, 2), (0, 3)))
-        cor_tr = cor_tr.fuse_legs(axes=((0, 2), (1, 3)))
-    if up_br:
-        cor_br = tensordot(vec_br, ten_br, axes=((2, 1), (2, 3)))
-        cor_br = cor_br.fuse_legs(axes=((0, 2), (1, 3)))
-
-    val_op = vdot(cor_tl @ cor_tr, tensordot(cor_bl, cor_br, axes=(0, 1)), conj=(0, 0))
-
-    if isinstance(self.psi[tl], DoublePepsTensor):
-        for s in (tl, tr, bl, br):
-            self.psi[s].del_operator_()
-            self.psi[s].del_charge_swaps_()
-
+    tens = {site: self.psi[site] for site in window}
+    decorated = dict(tens)
+    for site, ten in tens.items():
+        if isinstance(ten, DoublePepsTensor):
+            decorated[site] = copy(ten)
+            decorated[site].swaps = dict(ten.swaps)
+    sign = insert_operator_product_(decorated, operators, sites, tl, self.f_ordered)
+    val_no, val_op = _contract_2x2(self, tens, decorated, window, slicing)
     return sign * val_op / val_no
 
 
-def _prepare_2x2_boundary(a, b, axes):
-    """Align fusion histories once, before streaming either boundary."""
+def _boundary_slices(a, b, axes, width):
+    """Align the boundary once and index its slices without materializing unused pairs."""
     leg = a.get_legs(axes[0])
     if leg != b.get_legs(axes[1]).conj():
         identity = eye(a.config, legs=leg, isdiag=False, device=a.device)
@@ -403,65 +300,83 @@ def _prepare_2x2_boundary(a, b, axes):
     size = sum(a.get_legs(axes[0]).D)
     if size == 0:
         raise YastnError("Cannot partition an empty CTM boundary bond.")
-    return a, b, size
-
-
-def _2x2_boundary_chunk(a, b, axes, start, stop):
     pair = (a.trans[axes[0]], b.trans[axes[1]])
-    return _slice_leg_pair(a, b, pair, a.struct.legs[pair[0]], start, stop)
+    basic = a.struct.legs[pair[0]]
 
+    def take(start):
+        return _slice_leg_pair(a, b, pair, basic, start, start + width)
 
-def _2x2_boundary_chunks(a, b, axes, slicing):
-    """Restrict both ends of a boundary bond to the same multiplicity subspace."""
-    a, b, size = _prepare_2x2_boundary(a, b, axes)
-    for start in range(0, size, slicing):
-        left, right = _2x2_boundary_chunk(a, b, axes, start, start + slicing)
-        if left.size and right.size:
-            yield left, right
+    return range(0, size, width), take
 
 
 _2X2_CORNER_CACHE_BYTES = 64 << 20
 
 
-def _contract_2x2_chunked(env, tens, window, slicing, decorated=None):
-    """Stream both observables, reusing corners within a bounded local cache."""
+def _contract_2x2(env, tens, decorated, window, slicing):
+    """Contract the norm and operator layers of the same four-corner window."""
     tl, tr, br, bl = window
-    left_a, left_b, left_size = _prepare_2x2_boundary(env[tl].l, env[bl].l, (0, 2))
-    right_a, right_b, right_size = _prepare_2x2_boundary(env[tr].r, env[br].r, (2, 0))
     top_left = env[tl].tl @ env[tl].t
     bottom_right = env[br].br @ env[br].b
+    geometry = {
+        'tl': (tl, ((2, 1), (0, 1)), ((0, 2), (1, 3))),
+        'tr': (tr, ((1, 2), (0, 3)), ((0, 2), (1, 3))),
+        'br': (br, ((2, 1), (2, 3)), ((0, 2), (1, 3))),
+        'bl': (bl, ((2, 1), (1, 2)), ((0, 3), (1, 2))),
+    }
+    changed = {s for s, t in decorated.items()
+               if (t.has_operator_or_swap() if isinstance(t, DoublePepsTensor) else t is not tens[s])}
+
+    def left_vectors(top, bottom):
+        yield 'tl', top @ top_left
+        yield 'bl', env[bl].b @ (env[bl].bl @ bottom)
+
+    def right_vectors(top, bottom):
+        yield 'tr', env[tr].t @ (env[tr].tr @ top)
+        yield 'br', bottom @ bottom_right
+
+    def corner(name, vec, layer):
+        site, axes, fusion = geometry[name]
+        return tensordot(vec, layer[site], axes=axes).fuse_legs(axes=fusion)
+
+    def close(tl, tr, br, bl):
+        return vdot(tl @ tr, tensordot(bl, br, axes=(0, 1)), conj=(0, 0))
+
+    if slicing is None:
+        # Keep one full set of corners. Replace operated sites only after closing the norm.
+        vecs = dict(left_vectors(env[tl].l, env[bl].l))
+        vecs.update(right_vectors(env[tr].r, env[br].r))
+        del top_left, bottom_right
+        corners = {name: corner(name, vec, tens) for name, vec in vecs.items()}
+        norm = close(**corners)
+        for name, vec in vecs.items():
+            if geometry[name][0] in changed:
+                corners[name] = corner(name, vec, decorated)
+        return norm, close(**corners)
+
+    def corner_pairs(vectors):
+        for name, vec in vectors:
+            normal = corner(name, vec, tens)
+            operated = corner(name, vec, decorated) if geometry[name][0] in changed else normal
+            yield normal, operated
+            del vec, normal, operated
+
+    left_starts, left_edges = _boundary_slices(env[tl].l, env[bl].l, (0, 2), slicing)
+    right_starts, right_edges = _boundary_slices(env[tr].r, env[br].r, (2, 0), slicing)
     result, result_op = 0, 0
     cache, cache_bytes = {}, 0
-
-    def corners(vec, site, axes, fusion):
-        normal = tensordot(vec, tens[site], axes=axes).fuse_legs(axes=fusion)
-        if decorated is None:
-            return normal, normal
-        changed = (decorated[site].has_operator_or_swap()
-                   if isinstance(decorated[site], DoublePepsTensor)
-                   else decorated[site] is not tens[site])
-        operated = (tensordot(vec, decorated[site], axes=axes).fuse_legs(axes=fusion)
-                    if changed else normal)
-        return normal, operated
-
-    for left_start in range(0, left_size, slicing):
-        edge_tl, edge_bl = _2x2_boundary_chunk(left_a, left_b, (0, 2), left_start, left_start + slicing)
+    for left_start in left_starts:
+        edge_tl, edge_bl = left_edges(left_start)
         if not edge_tl.size or not edge_bl.size:
             continue
-        cor_tl, op_tl = corners(edge_tl @ top_left, tl, ((2, 1), (0, 1)), ((0, 2), (1, 3)))
-        cor_bl, op_bl = corners(env[bl].b @ (env[bl].bl @ edge_bl), bl,
-                                ((2, 1), (1, 2)), ((0, 3), (1, 2)))
+        (cor_tl, op_tl), (cor_bl, op_bl) = corner_pairs(left_vectors(edge_tl, edge_bl))
         del edge_tl, edge_bl
-        for right_start in range(0, right_size, slicing):
+        for right_start in right_starts:
             bundle = cache.get(right_start)
             if bundle is None:
-                edge_tr, edge_br = _2x2_boundary_chunk(right_a, right_b, (2, 0), right_start, right_start + slicing)
+                edge_tr, edge_br = right_edges(right_start)
                 if not edge_tr.size or not edge_br.size:
                     continue
-                cor_tr, op_tr = corners(env[tr].t @ (env[tr].tr @ edge_tr), tr,
-                                        ((1, 2), (0, 3)), ((0, 2), (1, 3)))
-                cor_br, op_br = corners(edge_br @ bottom_right, br,
-                                        ((2, 1), (2, 3)), ((0, 2), (1, 3)))
+                (cor_tr, op_tr), (cor_br, op_br) = corner_pairs(right_vectors(edge_tr, edge_br))
                 del edge_tr, edge_br
                 bundle = cor_tr, op_tr, cor_br, op_br
                 unique = {id(c._data): c._data for c in bundle}
@@ -472,12 +387,11 @@ def _contract_2x2_chunked(env, tens, window, slicing, decorated=None):
                     cache_bytes += nbytes
                 del unique
             cor_tr, op_tr, cor_br, op_br = bundle
-            result = result + vdot(cor_tl @ cor_tr, tensordot(cor_bl, cor_br, axes=(0, 1)), conj=(0, 0))
-            if decorated is not None:
-                result_op = result_op + vdot(op_tl @ op_tr, tensordot(op_bl, op_br, axes=(0, 1)), conj=(0, 0))
+            result = result + close(cor_tl, cor_tr, cor_br, cor_bl)
+            result_op = result_op + close(op_tl, op_tr, op_br, op_bl)
             del cor_tr, op_tr, cor_br, op_br, bundle
         del cor_tl, op_tl, cor_bl, op_bl
-    return result if decorated is None else (result, result_op)
+    return result, result_op
 
 
 def measure_nsite_exact(self, *operators, sites=None) -> float:
