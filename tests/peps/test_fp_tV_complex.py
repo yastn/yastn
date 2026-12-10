@@ -414,6 +414,7 @@ def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, additional_imports, caplo
 def test_gmres_cycle_verdict():
     """A restart cycle is kept when its true residual does not rise; a rise up to 10 x its start (a rounding
     floor) restores the previous iterate; a larger or non-finite one discards the cycle."""
+    pytest.importorskip("torch")  # fixed_pt imports torch
     from yastn.tn.fpeps.envs.fixed_pt import _gmres_cycle_verdict
     assert _gmres_cycle_verdict(0.5, 1.0) == 'keep'
     assert _gmres_cycle_verdict(1e-9, 1e-9) == 'keep'
