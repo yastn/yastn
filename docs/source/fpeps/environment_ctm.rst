@@ -184,6 +184,88 @@ Note that the SI path truncates on a narrower set of ``opts_svd`` keys than the 
 set is named once, as ``SI_TRUNCATION_KEYS`` in :mod:`yastn.tn.fpeps.envs`.
 
 
+Memory and devices
+------------------
+
+The largest intermediates of a CTM move are the halves of the 2x2-corner projectors and the new
+edges. Several :class:`yastn.tn.fpeps.envs.CTMOpts` fields bound their memory, mostly at the cost of
+recomputation in the backward pass:
+
+* ``halves='einsum'`` contracts each half (each enlarged corner when the halves stay implicit) as one
+  network with :func:`yastn.contract_with_unroll`, letting opt_einsum choose the order. ``'default'``
+  (default) contracts corner by corner.
+* ``absorb='einsum'`` contracts each new edge, from the old edge, the site and the two projectors, as
+  one network in the same way.  ``'default'`` (default) contracts it pairwise.
+* ``halves_slices`` and ``absorb_slices`` contract the halves and the new edges in slices of one or
+  more legs, so only one slice's intermediates are alive at a time.  They need ``halves='einsum'`` and
+  ``absorb='einsum'`` respectively.
+* ``slice_devices`` spreads those slices over a pool of worker processes, one per device; each
+  worker also runs the backward of its slices. In the AD-aware distributed CTM every worker runs its
+  own pool; the non-AD ``iterate_D_`` path does not slice.
+* ``halves_checkpoint`` and ``absorb_checkpoint`` keep only the inputs and outputs of each half,
+  edge, slice or worker share and recompute it in the backward. ``checkpoint_move`` checkpoints the
+  whole move instead and overrides both.
+* ``opts_svd['svd_devices']`` spreads the independent per-block SVDs of a full-rank decomposition
+  over several devices.
+
+The SVD backward switches to a thin formula when the cotangent involves only a few of the computed
+singular triplets, which avoids the dense square matrices of the general formula.
+
+Slicing a half or a new edge
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A sliced contraction cuts one or more legs of the network into ``n`` contiguous pieces and
+contracts one piece at a time, so only one slice's intermediates are alive at once.  A cut
+*contracted* leg (joining two tensors of the network) gives partial results that are summed; a cut
+*output* leg gives pieces of the result that are stacked.  The result is the same up to rounding.
+
+.. figure:: ctm_half_slices.svg
+    :width: 640px
+
+    The top half of move ``h`` (corners ``tl`` and ``tr``) as one network.  ``C``, ``T``: corner
+    and edge tensors, ``A``: the site (ket and bra).  Every leg carries the label used by
+    ``halves_slices``: environment bonds :math:`\chi` are ``x1, a1, a21, y1, a2, a22, y2``; a
+    double-layer bond is a ket leg ``k`` and a bra leg ``b`` with a direction ``t, l, b, r`` and the
+    corner suffix.  Dashed: output legs.  ``halves_slices=n`` cuts ``y1`` (red), the bond between
+    the two corners.  The other halves have the same :math:`\chi` labels, with the corners of that
+    half (suffix 1 for the first, 2 for the second).  When the projectors keep the two corners of a
+    half separate (implicit halves), each corner is one network and ``n`` cuts its output leg ``x``.
+
+.. figure:: ctm_edge_slices.svg
+    :width: 520px
+
+    The new edge of move ``l`` as one network: the old edge ``T`` and the site ``A`` closed by the
+    projectors ``P0`` and ``P1`` (``absorb='einsum'``).  ``absorb_slices=n`` cuts the output leg ``y``
+    from ``P0`` (red);
+    for moves ``t`` and ``b`` the corresponding leg is ``x``.  Named legs (``{'kt': 2}``, ...) take
+    these labels without a corner suffix.
+
+The options, on a serial CTM (the same keys go into ``ctm_opts_fwd`` / ``ctm_opts_fp`` of
+:func:`yastn.tn.fpeps.envs.fixed_pt.fp_ctmrg`)::
+
+    from yastn.tn.fpeps.envs import make_ctm_opts
+
+    base = make_ctm_opts(opts_svd={'D_total': chi}, max_sweeps=50, corner_tol=1e-10)
+    choices = {
+        # each half and each new edge as one network; opt_einsum picks the order
+        'einsum': make_ctm_opts(base, halves='einsum', absorb='einsum'),
+        # 4 slices of the bond y1 between the two corners, each slice checkpointed
+        'sliced': make_ctm_opts(base, halves='einsum', halves_slices=4, halves_checkpoint=True),
+        # named legs: y1 in 2 and the corner bond a21 in 2, so 4 slices in all
+        'named': make_ctm_opts(base, halves='einsum', halves_slices={'y1': 2, 'a21': 2}),
+        # each new edge in 4 slices of its leg from P0
+        'edges': make_ctm_opts(base, absorb='einsum', absorb_slices=4),
+        # halves and new edges in slices spread over three worker processes, one per GPU
+        'pool': make_ctm_opts(base, halves='einsum', halves_slices=6, absorb='einsum', absorb_slices=6,
+                              slice_devices=('cuda:1', 'cuda:2', 'cuda:3')),
+    }
+    env.ctmrg_(opts=choices['sliced'])
+
+``halves_slices`` without ``halves='einsum'``, ``absorb_slices`` without ``absorb='einsum'`` and
+repeated ``slice_devices`` raise.  A leg that carries
+a fusion history cannot be cut; it is contracted whole, with a warning.  Slicing pays off when the
+memory of the move is the limit; more slices add contractions of the small parts of the network.
+
 API
 ---
 

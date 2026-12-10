@@ -18,7 +18,7 @@ import logging
 import sys
 from typing import NamedTuple, Sequence, Union
 
-from ._env_contractions import identity_boundary, corner2x2, append_vec_tl, append_vec_br
+from ._env_contractions import identity_boundary, corner2x2, append_vec_tl, append_vec_br, absorb_edge_einsum, _einsum_ok, _half_einsum, _checkpoint, _IN_CHECKPOINTED_MOVE
 from ._env_ctm_SI_projectors import _si_projector_pair, SI_state
 from ._ctm_opts import CTMOpts, DEFAULT_FIX_SIGNS, make_ctm_opts
 from ._env_dataclasses import EnvCTM_local, EnvCTM_projectors
@@ -646,7 +646,11 @@ class EnvCTM():
             if checkpoint_move:
                 def f_update_core_(move_d, loc_im, *inputs_t):
                     loc_env = type(env).from_dict(combine_data_and_meta(inputs_t, loc_im))
-                    loc_env._update_core_(move_d, opts)
+                    token = _IN_CHECKPOINTED_MOVE.set(True)  # a slice pool keeps no graphs here
+                    try:
+                        loc_env._update_core_(move_d, opts)
+                    finally:
+                        _IN_CHECKPOINTED_MOVE.reset(token)
                     env.k_capped += getattr(loc_env, 'k_capped', 0)
                     out_data, out_meta = split_data_and_meta(loc_env.to_dict(level=0))
                     return out_meta, *out_data
@@ -714,7 +718,9 @@ class EnvCTM():
             env_tmp = type(env)(env.psi, init=None)  # empty environments
             for site in sites:
                 with nvtx_range(f"_update_env_ {site}"):
-                    env_tmp._update_env_(site, env, move)
+                    env_tmp._update_env_(site, env, move, checkpoint=opts.absorb_checkpoint,
+                                         einsum=opts.absorb == 'einsum', slices=opts.absorb_slices,
+                                         devices=opts.slice_devices)
 
             # elemwise diff of the transfer tensors this move writes. During sweep, each transfer tensor is updated once
             # Under checkpointing this env is a throwaway copy whose elem_diff is
@@ -830,7 +836,7 @@ class EnvCTM():
                         l2 = getattr(env[site_nn], s3).get_legs(a2).conj()
                         setattr(env.proj[site], s0, ones(env.config, legs=(l0, l1, l2)))
 
-    def _update_env_(env_tmp, site, env, move: str):
+    def _update_env_(env_tmp, site, env, move: str, checkpoint=False, einsum=False, slices=0, devices=None):
         r"""
         Horizontal move of CTM step. Compute updated environment tensors given projectors for ``site``
         in left (``dir='l'``), right ``dir='r'``, or both directions (``dir='lr'``).
@@ -838,16 +844,23 @@ class EnvCTM():
         Vertical move of CTM step. Compute updated environment tensors given projectors for ``site``
         in top (``dir='t'``), bottom ``dir='b'``, or both directions (``dir='tb'``).
         Updated environment tensors are stored in ``env_tmp``.
-
+        ``checkpoint``: torch-checkpoint each new edge tensor, so autograd keeps only its inputs and output.
+        ``einsum`` (``CTMOpts.absorb == 'einsum'``): each new edge tensor as one network (``absorb_edge_einsum``),
+        cut into ``slices`` (see ``CTMOpts.absorb_slices``) spread over ``devices``; ``checkpoint`` then applies
+        per slice (see ``CTMOpts.absorb_checkpoint``).
         """
         psi = env.psi
+        def edge(*a):
+            if einsum and _einsum_ok(a[2]):
+                return absorb_edge_einsum(*a, checkpoint=checkpoint, slices=slices, devices=devices)
+            if checkpoint:
+                return _checkpoint(a[1].config, _absorb_edge, *a)
+            return _absorb_edge(*a)
 
         if move in 'lh':
             l = psi.nn_site(site, d='l')
             if l is not None:
-                tmp = env[l].l @ env.proj[l].hlt
-                tmp = tensordot(psi[l], tmp, axes=((0, 1), (2, 1)))
-                tmp = tensordot(env.proj[l].hlb, tmp, axes=((0, 1), (2, 0)))
+                tmp = edge('l', env[l].l, psi[l], env.proj[l].hlt, env.proj[l].hlb)
                 env_tmp[site].l = tmp / tmp.norm(p='inf')
 
             tl = psi.nn_site(site, d='tl')
@@ -863,9 +876,7 @@ class EnvCTM():
         if move in 'rh':
             r = psi.nn_site(site, d='r')
             if r is not None:
-                tmp = env[r].r @ env.proj[r].hrb
-                tmp = tensordot(psi[r], tmp, axes=((2, 3), (2, 1)))
-                tmp = tensordot(env.proj[r].hrt, tmp, axes=((0, 1), (2, 0)))
+                tmp = edge('r', env[r].r, psi[r], env.proj[r].hrb, env.proj[r].hrt)
                 env_tmp[site].r = tmp / tmp.norm(p='inf')
 
             tr = psi.nn_site(site, d='tr')
@@ -881,9 +892,7 @@ class EnvCTM():
         if move in 'tv':
             t = psi.nn_site(site, d='t')
             if t is not None:
-                tmp = tensordot(env.proj[t].vtl, env[t].t, axes=(0, 0))
-                tmp = tensordot(tmp, psi[t], axes=((2, 0), (0, 1)))
-                tmp = tensordot(tmp, env.proj[t].vtr, axes=((1, 3), (0, 1)))
+                tmp = edge('t', env[t].t, psi[t], env.proj[t].vtl, env.proj[t].vtr)
                 env_tmp[site].t = tmp / tmp.norm(p='inf')
 
             tl = psi.nn_site(site, d='tl')
@@ -899,9 +908,7 @@ class EnvCTM():
         if move in 'bv':
             b = psi.nn_site(site, d='b')
             if b is not None:
-                tmp = tensordot(env.proj[b].vbr, env[b].b, axes=(0, 0))
-                tmp = tensordot(tmp, psi[b], axes=((2, 0), (2, 3)))
-                tmp = tensordot(tmp, env.proj[b].vbl, axes=((1, 3), (0, 1)))
+                tmp = edge('b', env[b].b, psi[b], env.proj[b].vbr, env.proj[b].vbl)
                 env_tmp[site].b = tmp / tmp.norm(p='inf')
 
             bl = psi.nn_site(site, d='bl')
@@ -1306,14 +1313,30 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
     # neither reach the next pair nor survive into the next sweep.
     svd_predict_spec = lambda s0, p0, s1, p1, sign: env._predict_pair_k_block(s0, p0, s1, p1, opts, sU=sign)
 
-    cor_tl = corner2x2('tl', env[tl].l, env[tl].tl, env[tl].t, psi[tl])
-    cor_bl = corner2x2('bl', env[bl].b, env[bl].bl, env[bl].l, psi[bl])
-    cor_tr = corner2x2('tr', env[tr].t, env[tr].tr, env[tr].r, psi[tr])
-    cor_br = corner2x2('br', env[br].r, env[br].br, env[br].b, psi[br])
+    einsum = opts.halves == 'einsum'
+    cts = {'tl': (env[tl].l, env[tl].tl, env[tl].t, psi[tl]), 'bl': (env[bl].b, env[bl].bl, env[bl].l, psi[bl]),
+           'tr': (env[tr].t, env[tr].tr, env[tr].r, psi[tr]), 'br': (env[br].r, env[br].br, env[br].b, psi[br])}
+    # einsum: an explicit half is one network (sliced on the bond joining its two corners); implicit
+    # halves are pairs of corners, each one network (sliced on its outer leg). Corners are also used
+    # by the halves rebuilt from a neighbouring corner below.
+    cors = {}
+
+    def cor(cid):  # enlarged corner, computed on first use
+        if cid not in cors:
+            cors[cid] = corner2x2(cid, *cts[cid], einsum=einsum, checkpoint=opts.halves_checkpoint,
+                                  slices=opts.halves_slices if implicit_halves else 0, devices=opts.slice_devices)
+        return cors[cid]
+
+    def half(P, Q):  # cor_P @ cor_Q, or the pair of corners for implicit halves
+        if implicit_halves:
+            return cor(P), cor(Q)
+        if einsum and _einsum_ok(cts[P][3], cts[Q][3]):
+            return _half_einsum(P, Q, cts[P], cts[Q], opts.halves_checkpoint, opts.halves_slices, opts.slice_devices)
+        return cor(P) @ cor(Q)
 
     if any(x in move for x in 'lrh'):
-        cor_tt = (cor_tl, cor_tr) if implicit_halves else cor_tl @ cor_tr  # b(left) b(right)
-        cor_bb = (cor_br, cor_bl) if implicit_halves else cor_br @ cor_bl  # t(right) t(left)
+        cor_tt = half('tl', 'tr')  # b(left) b(right)
+        cor_bb = half('br', 'bl')  # t(right) t(left)
 
     if any(x in move for x in 'rh'):
         sl = psi[tl].get_shape(axes=2)
@@ -1332,8 +1355,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_lbl = tensordot(cor_lbl, psi[bl], axes=((4, 1), (1, 2)))
             cor_lbl = cor_lbl.fuse_legs(axes=((0, 4), (1, 2, 3)))
 
-            h1 = (cor_ltl, cor_tr) if implicit_halves else cor_ltl @ cor_tr  # b(left) b(right)
-            h2 = (cor_br, cor_lbl) if implicit_halves else cor_br @ cor_lbl  # t(right) t(left)
+            h1 = (cor_ltl, cor('tr')) if implicit_halves else cor_ltl @ cor('tr')  # b(left) b(right)
+            h2 = (cor('br'), cor_lbl) if implicit_halves else cor('br') @ cor_lbl  # t(right) t(left)
         else:
             h1,h2= cor_tt, cor_bb
 
@@ -1360,8 +1383,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_rbr = tensordot(cor_rbr, psi[br], axes=((3, 2), (2, 3)))
             cor_rbr = cor_rbr.fuse_legs(axes=((0, 1, 3), (2, 4)))
 
-            h1 = (cor_tl, cor_rtr) if implicit_halves else cor_tl @ cor_rtr  # b(left) b(right)
-            h2 = (cor_rbr, cor_bl) if implicit_halves else cor_rbr @ cor_bl  # t(right) t(left)
+            h1 = (cor('tl'), cor_rtr) if implicit_halves else cor('tl') @ cor_rtr  # b(left) b(right)
+            h2 = (cor_rbr, cor('bl')) if implicit_halves else cor_rbr @ cor('bl')  # t(right) t(left)
         else:
             h1,h2= cor_tt, cor_bb
 
@@ -1372,8 +1395,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
         env._set_projector_pair_(tl, 'hlb', bl, 'hlt', r_t, r_b, opts, k_block=k_block)
 
     if any(x in move for x in 'tbv'):
-        cor_ll = (cor_bl, cor_tl) if implicit_halves else cor_bl @ cor_tl  # l(bottom) l(top)
-        cor_rr = (cor_tr, cor_br) if implicit_halves else cor_tr @ cor_br  # r(top) r(bottom)
+        cor_ll = half('bl', 'tl')  # l(bottom) l(top)
+        cor_rr = half('tr', 'br')  # r(top) r(bottom)
 
     if any(x in move for x in 'tv'):
         sb = psi[bl].get_shape(axes=3)
@@ -1392,8 +1415,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_bbr = tensordot(cor_bbr, psi[br], axes=((3, 1), (2, 3)))
             cor_bbr = cor_bbr.fuse_legs(axes=((0, 3), (1, 2, 4)))
 
-            h1 = (cor_bbl, cor_tl) if implicit_halves else cor_bbl @ cor_tl  # l(bottom) l(top)
-            h2 = (cor_tr, cor_bbr) if implicit_halves else cor_tr @ cor_bbr  # r(top) r(bottom)
+            h1 = (cor_bbl, cor('tl')) if implicit_halves else cor_bbl @ cor('tl')  # l(bottom) l(top)
+            h2 = (cor('tr'), cor_bbr) if implicit_halves else cor('tr') @ cor_bbr  # r(top) r(bottom)
         else:
             h1,h2= cor_ll, cor_rr
 
@@ -1420,8 +1443,8 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
             cor_ttr = tensordot(cor_ttr, psi[tr], axes=((2, 3), (0, 3)))
             cor_ttr = cor_ttr.fuse_legs(axes=((0, 1, 3), (2, 4)))
 
-            h1 = (cor_bl, cor_ttl) if implicit_halves else cor_bl @ cor_ttl  # l(bottom) l(top)
-            h2 = (cor_ttr, cor_br) if implicit_halves else cor_ttr @ cor_br  # r(top) r(bottom)
+            h1 = (cor('bl'), cor_ttl) if implicit_halves else cor('bl') @ cor_ttl  # l(bottom) l(top)
+            h2 = (cor_ttr, cor('br')) if implicit_halves else cor_ttr @ cor('br')  # r(top) r(bottom)
         else:
             h1,h2= cor_ll, cor_rr
 
@@ -1522,3 +1545,17 @@ def update_storage_(old, new):
         for k, v in new[site].__dict__.items():
             if v is not None:
                 setattr(old[site], k, v)
+
+
+def _absorb_edge(d, T, A, P0, P1):
+    """Unnormalized new edge tensor of move ``d`` from the old edge ``T``, the site ``A`` and the projectors
+    ``P0, P1`` (l: hlt, hlb; r: hrb, hrt; t: vtl, vtr; b: vbr, vbl)."""
+    if d == 'l':
+        return tensordot(P1, tensordot(A, T @ P0, axes=((0, 1), (2, 1))), axes=((0, 1), (2, 0)))
+    if d == 'r':
+        return tensordot(P1, tensordot(A, T @ P0, axes=((2, 3), (2, 1))), axes=((0, 1), (2, 0)))
+    if d == 't':
+        tmp = tensordot(tensordot(P0, T, axes=(0, 0)), A, axes=((2, 0), (0, 1)))
+    else:
+        tmp = tensordot(tensordot(P0, T, axes=(0, 0)), A, axes=((2, 0), (2, 3)))
+    return tensordot(tmp, P1, axes=((1, 3), (0, 1)))

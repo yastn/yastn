@@ -264,8 +264,61 @@ class CTMOpts:
         Subspace-iteration options; see :class:`SIOpts`. A plain dict is
         accepted and converted.
     checkpoint_move: False | str
-        ``'reentrant'`` or ``'nonreentrant'`` to checkpoint each move on the
-        PyTorch backend; ``False`` disables checkpointing.
+        ``'reentrant'`` or ``'nonreentrant'`` to checkpoint each whole move on the
+        PyTorch backend; ``False`` disables it. A checkpointed move overrides
+        ``halves_checkpoint`` and ``absorb_checkpoint`` (both set to ``False``).
+    halves: 'einsum' | 'default'
+        Contraction of the enlarged corners / halves of the 2x2-corner projectors.
+        ``'default'`` (default) contracts corner by corner. ``'einsum'`` contracts each half (each
+        enlarged corner when the halves stay implicit) as one network with
+        :func:`yastn.contract_with_unroll`, letting opt_einsum choose the order. Sites it does not cover (not a
+        DoublePepsTensor in canonical order with a rank-2 op) fall back to the corner-by-corner
+        contraction.  See ``halves_4x4_lhr``.
+    halves_checkpoint: bool
+        Checkpoint the halves (corners) of either ``halves`` path (PyTorch backend), with
+        ``checkpoint_move=False`` (a checkpointed move overrides it). Per contraction: unsliced, the
+        whole half (corner) is torch-checkpointed, so autograd keeps only its inputs and outputs and
+        recomputes it in the backward; sliced (``halves_slices``), each slice is checkpointed on its
+        own; on a slice worker pool (two or more ``slice_devices``), the workers' forward runs without
+        autograd and every backward recomputes each worker's share. Without checkpointing (and
+        outside a checkpointed move), a pool forward under autograd keeps each worker's graph in the
+        worker's memory until the autograd node is released, and every backward of it (e.g. the
+        repeated VJPs of the fixed-point backward) runs on that graph.
+    halves_slices: int | dict[str, int]
+        ``halves='einsum'`` only: contract each half as one network in slices, each slice
+        separately; with ``halves_checkpoint`` each slice is checkpointed on its own. The serial path
+        and the AD-aware distributed CTM (inside each worker) apply it; the non-AD distributed
+        ``iterate_D_`` ignores it, as it ignores ``absorb_slices`` and ``slice_devices``.
+        An int n cuts the default leg into n slices: the chi bond joining the half's two corners
+        (contracted, so the slices are summed), or, for implicit halves, the outer leg of each
+        corner (reassembled). ``{label: n}`` cuts the named legs of the network instead, labels as in
+        ``_env_contractions`` (corner suffix 1 / 2 in a half, e.g. ``'y1'``, ``'x1'``, ``'kl1'``).
+        0 or 1 = no slicing.
+    slice_devices: tuple[str, ...] | None
+        With ``halves_slices`` / ``absorb_slices``: devices the slices are spread over (one worker
+        process per device, which also runs the slice's backward); ``None`` = the device of the inputs.
+        On the AD-aware distributed CTM each worker runs a pool of its own on these devices, named as
+        on the worker's node.
+    absorb_checkpoint: bool
+        Torch-checkpoint the absorption of each move (distributed pool: new T and C;
+        serial path: each new edge T, from the projectors, the old edge and the site),
+        so autograd keeps only its inputs and outputs and re-contracts it in the
+        backward; the projectors and their SVDs keep their graph (PyTorch backend).
+        With ``checkpoint_move=False`` (a checkpointed move overrides it), per contraction as for
+        ``halves_checkpoint``: unsliced, each new edge; with ``absorb_slices``, each slice; on a
+        slice worker pool, the workers' shares.
+    absorb: 'einsum' | 'default'
+        Contraction of each new edge T from the old edge, the site and the projectors.
+        ``'default'`` (default) contracts it pairwise. ``'einsum'`` contracts it as one network with
+        :func:`yastn.contract_with_unroll`, letting opt_einsum choose the order (the AD-aware
+        distributed CTM: inside each worker; the non-AD ``iterate_D_`` uses the pairwise
+        contraction). Sites it does not cover (as for ``halves``) use the pairwise contraction.
+    absorb_slices: int | dict[str, int]
+        ``absorb='einsum'`` only: contract each new edge T as one network in slices (the AD-aware
+        distributed CTM: inside each worker);
+        with ``absorb_checkpoint`` each slice is checkpointed on its own. An int n cuts the new
+        environment leg into n slices (reassembled); ``{label: n}`` cuts the named legs of the
+        network instead (labels as for ``halves_slices``, no corner suffix). 0 or 1 = no slicing.
     devices: tuple[str, ...] | None
         Devices for explicit distributed CTM paths. Ordinary :class:`EnvCTM`
         serial entry points do not dispatch based on this field. Entries are
@@ -318,7 +371,24 @@ class CTMOpts:
         'help': 'subspace-iteration options; see SIOpts'})
     # --- execution ---
     checkpoint_move: Literal[False, 'reentrant', 'nonreentrant'] = field(
-        default=False, metadata={'help': 'checkpoint each move (PyTorch backend)'})
+        default=False, metadata={'help': 'checkpoint each whole move (PyTorch backend); '
+                                         'overrides halves_checkpoint and absorb_checkpoint'})
+    halves: Literal['einsum', 'default'] = field(default='default', metadata={
+        'help': "corners/halves contraction: 'einsum' (contract_with_unroll) or 'default'"})
+    halves_checkpoint: bool = field(default=False, metadata={
+        'help': "checkpoint the halves of either halves path (serial: each half or slice; "
+                "slice pool: recompute the workers' share in the backward, else keep their graphs)"})
+    halves_slices: int | dict[str, int] = field(default=0, metadata={
+        'help': "einsum halves: number of slices of the corner-corner bond, or {leg label: slices}"})
+    slice_devices: tuple[str, ...] | None = field(default=None, metadata={
+        'help': "devices the halves/absorb slices are spread over"})
+    absorb_checkpoint: bool = field(default=False, metadata={
+        'help': "checkpoint the absorption of each move (serial: each edge or slice; "
+                "slice pool: recompute the workers' share in the backward, else keep their graphs)"})
+    absorb: Literal['einsum', 'default'] = field(default='default', metadata={
+        'help': "new-edge contraction: 'einsum' (contract_with_unroll) or 'default'"})
+    absorb_slices: int | dict[str, int] = field(default=0, metadata={
+        'help': "einsum absorption: number of slices of the new edge leg, or {leg label: slices}"})
     devices: tuple[str, ...] | None = field(default=None, metadata={
         'help': 'devices for the distributed CTM paths'})
     profiling_mode: str | None = field(default=None, metadata={
@@ -364,6 +434,31 @@ class CTMOpts:
             raise YastnError(
                 f"checkpoint_move={self.checkpoint_move!r} not recognized. "
                 "Should be 'reentrant', 'nonreentrant', or False.")
+        if self.checkpoint_move:  # the move's checkpoint replaces the inner ones (no double recompute)
+            st('halves_checkpoint', False)
+            st('absorb_checkpoint', False)
+
+        for name in ('halves', 'absorb'):
+            if getattr(self, name) not in ('einsum', 'default'):
+                raise YastnError(f"{name}={getattr(self, name)!r} not recognized. Should be 'einsum' or 'default'.")
+        for name in ('halves_slices', 'absorb_slices'):  # normalised: 0 = no slicing
+            v = getattr(self, name)
+            if isinstance(v, dict):
+                if not all(isinstance(n, int) and n >= 1 for n in v.values()):
+                    raise YastnError(f"{name}={v!r}: slice counts must be positive integers.")
+                v = {k: n for k, n in v.items() if n > 1}
+            elif not isinstance(v, int) or v < 0:
+                raise YastnError(f"{name}={v!r} must be a non-negative int or a dict {{leg label: slices}}.")
+            st(name, v if v and v != 1 else 0)
+        if self.halves_slices and self.halves != 'einsum':
+            raise YastnError("halves_slices needs halves='einsum'.")
+        if self.absorb_slices and self.absorb != 'einsum':
+            raise YastnError("absorb_slices needs absorb='einsum'.")
+        st('slice_devices', _normalize_devices(self.slice_devices) if self.slice_devices else None)
+        # The slice pool runs one worker per distinct device (one slice share each); a repeated entry
+        # would be merged silently.
+        if self.slice_devices and len(set(self.slice_devices)) < len(self.slice_devices):
+            raise YastnError(f"slice_devices={self.slice_devices!r} has repeated entries; one worker per device.")
 
         # Mirror the dispatch in EnvCTM._update_projectors_ exactly, so that no
         # method string accepted by the code is rejected here.

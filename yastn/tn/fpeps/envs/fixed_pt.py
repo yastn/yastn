@@ -653,7 +653,8 @@ def fp_ctmrg(env: EnvCTM,
     devices: list[str] | None
         Device list controlling CTM dispatch and fixed-point differentiation.
         With ``None``, CTM computation is serial and the backward uses
-        ``torch.func.vjp``. One explicit device keeps CTM computation serial but
+        ``torch.func.vjp``, or ``torch.autograd.grad`` when the gauge-fixing
+        step sets ``slice_devices``. One explicit device keeps CTM computation serial but
         selects the ``torch.autograd.grad`` backward. With two or more devices,
         the forward convergence, fixed-point CTM step, and Neumann backward use
         the AD-aware distributed dispatch on those devices.
@@ -1084,10 +1085,19 @@ class FixedPoint(torch.autograd.Function):
         # torch.autograd.grad avoids applying torch.func.vjp to custom operators
         # registered through torch.library.register_autograd. With two or more
         # devices, ordinary tensors are also required because worker processes
-        # cannot pickle functorch TensorWrappers. With no explicit devices,
-        # retain the serial torch.func.vjp path. retain_graph=True lets regular
-        # autograd reuse the captured graph across the Neumann iterations.
-        _use_autograd_grad = bool(ctx.opts.devices)
+        # cannot pickle functorch TensorWrappers. The gauge-fixing step also
+        # needs regular autograd when it runs on the slice pool (slice_devices;
+        # its autograd Function is rejected by torch.func), and so does a
+        # checkpointed step (torch.func does not run torch checkpoints).
+        # Otherwise retain the serial torch.func.vjp path. retain_graph=True lets
+        # regular autograd reuse the captured graph across the Neumann iterations.
+        fp = ctx.opts.fp
+        _use_autograd_grad = bool(ctx.opts.devices or fp.slice_devices or fp.checkpoint_move
+                                  or fp.halves_checkpoint or fp.absorb_checkpoint)
+        if fp.checkpoint_move == 'reentrant':
+            # A reentrant checkpoint does not support torch.autograd.grad; the non-reentrant one
+            # recomputes the same move and keeps the same tensors.
+            backward_opts = replace(backward_opts, fp=replace(backward_opts.fp, checkpoint_move='nonreentrant'))
         _use_distributed = bool(
             ctx.opts.devices and len(ctx.opts.devices) >= 2)
 
@@ -1128,6 +1138,10 @@ class FixedPoint(torch.autograd.Function):
                     return (dC,), dA
             time1 = time.perf_counter()
             log.info(f"{type(ctx).__name__}.backward t_vjp {time1-time0} [s]")
+            # The step evaluation leaves main's allocator cache on the pool GPUs (projector pairs, SVD blocks);
+            # return it so the slice workers' VJPs can use that memory.
+            if ctx.opts.fp.slice_devices and torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
         # Neumann series for the implicit-function-theorem gradient. It
         # converges only when the spectral radius of df/dC is < 1; we monitor
@@ -1161,7 +1175,9 @@ class FixedPoint(torch.autograd.Function):
         stall = 0
         time0 = time.perf_counter()
         for step in range(neumann_max_iter):
+            _t = time.perf_counter()
             nxt, dA_term = dfdCA_vjp(grads)
+            log.debug(f"Fixed_pt: Neumann VJP {step + 1} {time.perf_counter() - _t:.2f} [s]")
             S = dA_term if S is None else tuple(a + b for a, b in zip(S, dA_term))
             if best_S is None:
                 best_S = S
@@ -1205,6 +1221,11 @@ class FixedPoint(torch.autograd.Function):
                 release_pool_cache()
             except Exception:
                 pass
+        # Slice workers may keep forward graphs (no checkpoint) for this
+        # backward's repeated VJPs; none is reused after it, so free them now.
+        if ctx.opts.fp.slice_devices:
+            from ....tensor._oe_blocksparse_mp import release_slice_pool_cache
+            release_slice_pool_cache()
 
         # with torch.enable_grad():
         #     dA = torch.autograd.grad(FixedPoint.fixed_point_iter(ctx.env, ctx.sigma_dict, ctx.opts_svd, ctx.slices, env_data, psi_data), psi_data, grad_outputs=dA)

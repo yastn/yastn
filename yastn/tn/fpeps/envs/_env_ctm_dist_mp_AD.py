@@ -53,6 +53,16 @@ kernels, not by its GPU; ``'cuda:0*3'`` (also ``'host:port/cuda:0*3'``)
 starts three workers on one GPU, which pays off only with CUDA MPS running
 on that node (``nvidia-cuda-mps-control -d``).
 
+Slices inside a worker
+----------------------
+A worker applies ``halves_slices`` / ``absorb_slices`` as the serial path
+does: it spreads the slices of its halves and new edges over a slice worker
+pool of its own on ``slice_devices`` (spawned by the worker, see
+``_oe_blocksparse_mp``). Device names in ``slice_devices`` and
+``opts_svd['svd_devices']`` are local to the worker's node, so one setting
+serves workers on several nodes (e.g. one site worker per node on that
+node's first GPU, its slice pool on the node's other GPUs).
+
 Scope
 -----
 - Fused Stage 12 and environment-update Stage 3 are implemented in workers
@@ -69,6 +79,7 @@ Scope
 from __future__ import annotations
 
 import atexit
+import collections
 import logging
 import queue
 import threading
@@ -127,6 +138,8 @@ class _DistCTMPool:
         self._next_txn = 0
         self._results = {}
         self._lock = threading.Lock()
+        # (rank, graph ids) queued by _SavedGraphHandle.drop, sent before the next command.
+        self.pending_drops = collections.deque()
 
         # Multiprocess-safe logging: parent owns the only real handler via a
         # QueueListener; workers push records onto self.log_queue. See
@@ -150,6 +163,8 @@ class _DistCTMPool:
         self.n_workers = len(self.devices)
 
     def submit(self, rank, payload):
+        from ....tensor._oe_blocksparse_mp import _flush_pending_drops
+        _flush_pending_drops(self)
         with self._lock:
             self._next_txn += 1
             txn = self._next_txn
@@ -208,16 +223,19 @@ class _DistCTMPool:
             with self._lock:
                 self._results[r_txn] = msg[1:]
 
-    def empty_cache(self, total_timeout=120.0):
+    def empty_cache(self, total_timeout=120.0, host=False):
         """Tell every worker to return its cached-but-unused GPU blocks to the
-        driver; block until all acknowledge.
+        driver; block until all acknowledge. A worker's own slice pools release
+        their kept graphs and GPU cache too; with ``host``, the workers and their
+        slice pools also drop their host-side caches (yastn lru caches,
+        cuTENSOR plans).
 
         Call when the pool is idle (e.g. after a FP backward's stage work and
         its ``drop_graphs`` -- which the worker, processing its cmd_q in FIFO
         order, will have applied before this command). Errors per worker are
         swallowed so a slow/dead worker can't break the optimization loop.
         """
-        txns = [self.submit(rank, ('empty_cache',))
+        txns = [self.submit(rank, ('empty_cache', host))
                 for rank in range(self.n_workers)]
         for txn in txns:
             try:
@@ -298,7 +316,7 @@ class _LocalLink:
         config_desc, sys_path, log_queue, log_level, logger_levels, gpu_share = worker_args
         self.cmd_q, res_q = mctx.Queue(), mctx.Queue()
         self.proc = mctx.Process(
-            target=_worker_main,
+            target=_worker_entry,
             args=(rank, device, config_desc, self.cmd_q, res_q,
                   sys_path, log_queue, log_level, logger_levels, gpu_share),
             daemon=False)
@@ -486,8 +504,8 @@ def _remote_worker_main(conn):
     q = _ConnQueue(conn)
     (rank, device, config_desc, sys_path, forward_logs, log_level,
      logger_levels, gpu_share) = q.get()
-    _worker_main(rank, device, config_desc, q, q, sys_path,
-                 q if forward_logs else None, log_level, logger_levels, gpu_share)
+    _worker_entry(rank, device, config_desc, q, q, sys_path,
+                  q if forward_logs else None, log_level, logger_levels, gpu_share)
 
 
 def get_or_create_pool(devices, config):
@@ -511,9 +529,11 @@ def get_or_create_pool(devices, config):
     return _pool
 
 
-def release_pool_cache():
+def release_pool_cache(host=False):
     """Return the CTM worker pool's cached-but-unused GPU blocks to the CUDA
     driver. No-op when the pool was never created (single-device serial path).
+    Covers the workers' own slice pools; ``host=True`` also drops their
+    host-side caches, e.g. to hand host memory to another process pool.
 
     PyTorch's caching allocator is per-process and never returns freed blocks
     to the driver on its own, so a FP backward's peak stays reserved in each
@@ -523,7 +543,7 @@ def release_pool_cache():
     """
     if _pool is not None:
         try:
-            _pool.empty_cache()
+            _pool.empty_cache(host=host)
         except Exception:
             pass
 
@@ -534,52 +554,6 @@ def _shutdown_pool_on_exit():
     if _pool is not None:
         _pool.shutdown()
         _pool = None
-
-
-# ===========================================================================
-# Saved-graph cleanup
-# ===========================================================================
-
-class _SavedGraphHandle:
-    """Cleanup anchor that releases workers' saved activations when the
-    main-side autograd graph is freed.
-
-    Workers retain (input_leaves, outputs) under graph_ids for the life
-    of the matching main-side autograd graph (so backward can run
-    autograd.grad against the saved graph without re-forwarding). Once
-    the main graph is freed -- typically when the loss tensor and
-    intermediate outputs go out of scope at the end of
-    ``FixedPoint.backward`` -- the worker's copies are dead weight.
-
-    We attach an instance of this class as ``ctx._cleanup_handle`` on
-    the autograd Function ctx. When ctx is garbage-collected (= the
-    backward node is freed), this object's ``__del__`` fires and sends
-    a fire-and-forget ``drop_graphs`` cmd to each rank that holds
-    saved activations for this batch. Without this, ``saved_graphs``
-    grows unboundedly across an optimization and OOMs the workers.
-    """
-
-    def __init__(self, pool, rank_to_graph_ids):
-        self._pool = pool
-        # Copy to dict-of-list-of-int so we don't keep references to
-        # any other transient data alive via this handle.
-        self._rank_to_gids = {r: list(gids)
-                              for r, gids in rank_to_graph_ids.items()
-                              if gids}
-
-    def __del__(self):
-        # Robust against interpreter shutdown / pool already-destroyed:
-        # the worker-side dict is local, and a missing pool / closed
-        # queue is handled by ``pool.drop_graphs`` which itself
-        # swallows exceptions.
-        try:
-            pool = self._pool
-            if pool is None:
-                return
-            for rank, gids in self._rank_to_gids.items():
-                pool.drop_graphs(rank, gids)
-        except Exception:
-            pass
 
 
 # ===========================================================================
@@ -785,6 +759,20 @@ def _mps_thread_limit(device, gpu_share, environ):
     return None
 
 
+def _worker_entry(*args):
+    """Process entry of a worker: :func:`_worker_main`, then the shutdown of the
+    slice pools it started (``CTMOpts.halves_slices`` / ``absorb_slices``). A
+    spawned process joins its non-daemon children before its atexit hooks run,
+    so without this the pools' own atexit hook never runs and the worker never
+    exits."""
+    from ....tensor._oe_blocksparse_mp import _install_parent_death_signal, _shutdown_all_pools
+    _install_parent_death_signal()  # SIGTERM if the parent dies; the slice workers follow through theirs
+    try:
+        _worker_main(*args)
+    finally:
+        _shutdown_all_pools()
+
+
 def _worker_main(rank, device, config_desc, cmd_q, res_q, parent_sys_path,
                  log_queue=None, log_level=logging.INFO, logger_levels=None,
                  gpu_share=1):
@@ -856,11 +844,18 @@ def _worker_main(rank, device, config_desc, cmd_q, res_q, parent_sys_path,
             # work + drop_graphs), so the next step's forward -- which runs in
             # other processes sharing this GPU -- does not OOM against this
             # backward's still-reserved peak. Main waits on the ack.
+            # The worker's own slice pools release too; with ``host`` (args[0])
+            # they and this worker also drop their host-side caches.
             try:
+                host = bool(args and args[0])
+                from ....tensor._oe_blocksparse_mp import release_slice_pool_cache, _release_host_caches
+                release_slice_pool_cache(host)
+                if host:
+                    _release_host_caches()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception:
-                pass
+                log.warning("empty_cache handler failed", exc_info=True)
             res_q.put((txn, 'empty_cache_done'))
             continue
         try:
@@ -917,10 +912,11 @@ def _stage12_compute(args, extra):
     kwargs = extra.get('kwargs', {})
     implicit = opts_si is not None and not kwargs['use_qr']
     move = extra['move']
+    hkw = extra.get('halves', {})
     if any(x in move for x in 'lrh'):
-        h1, h2 = halves_4x4_lhr(args[:16], implicit=implicit)
+        h1, h2 = halves_4x4_lhr(args[:16], implicit=implicit, **hkw)
     else:
-        h1, h2 = halves_4x4_tvb(args[:16], implicit=implicit)
+        h1, h2 = halves_4x4_tvb(args[:16], implicit=implicit, **hkw)
 
     PROJ = {
         'rh': projectors_move_rh, 'lh': projectors_move_lh,
@@ -983,9 +979,26 @@ def _stage3_compute(args, extra):
 
     Returns whatever update_env_dir returns (a tuple of yastn Tensors,
     possibly with None entries for boundary cases).
+
+    With ``extra['absorb'] == 'einsum'`` (``CTMOpts.absorb``), the new edge is contracted
+    as on the serial path (``absorb_edge_einsum``, in ``extra['absorb_slices']`` slices spread over
+    ``extra['slice_devices']``, each slice / worker share checkpointed with
+    ``absorb_checkpoint``); the corners as without slices.
     """
-    from ._env_contractions import update_env_dir
-    return update_env_dir(extra['move'], *args)
+    from ._env_contractions import update_env_dir, absorb_edge_einsum, _einsum_ok
+    import torch
+    import torch.utils.checkpoint
+    move = extra['move']
+    if extra.get('absorb') == 'einsum' and _einsum_ok(args[0]):
+        A, T, P0, P1 = args[:4]  # update_env_fetch_args order; serial: edge(move, T, A, P0, P1)
+        edge = absorb_edge_einsum(move, T, A, P0, P1, checkpoint=bool(extra.get('absorb_checkpoint')),
+                                  slices=extra.get('absorb_slices', 0), devices=extra.get('slice_devices'))
+        corners = update_env_dir(move, None, None, None, None, *args[4:])[1:]
+        return (edge / edge.norm(p='inf'), *corners)
+    if extra.get('absorb_checkpoint') and torch.is_grad_enabled():
+        # keep only the inputs; the absorption is re-contracted in the backward
+        return torch.utils.checkpoint.checkpoint(update_env_dir, move, *args, use_reentrant=False)
+    return update_env_dir(move, *args)
 
 
 _STAGE_COMPUTE = {
@@ -1048,6 +1061,10 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
             out_data_resolved = [None if o is None else resolve_lazy(o._data)
                                  for o in outs]
         saved_graphs[graph_id] = (flat_data, outs, out_data_resolved)
+        if (extra.get('slice_devices') or extra.get('halves', {}).get('devices')) and torch.cuda.is_available():
+            # the transients of the pairs / SVDs stay cached on the slice-pool GPUs otherwise,
+            # where this worker's slice workers need the memory in the backward
+            torch.cuda.empty_cache()
     else:
         flat_data = [_recv_payload(p, device) for p in flat_data_payload]
         yargs = _deserialize_args(skeleton, flat_data, cfg)
@@ -1148,6 +1165,7 @@ def _make_batched_stage_fn(pool, stage):
                 if gid is not None:
                     rank_to_gids.setdefault(sm['rank'], []).append(gid)
             if rank_to_gids:
+                from ....tensor._oe_blocksparse_mp import _SavedGraphHandle
                 ctx._cleanup_handle = _SavedGraphHandle(pool, rank_to_gids)
 
             return tuple(t.to(ctx.out_dev) for t in output_data)
@@ -1435,6 +1453,9 @@ def update_core_AD_(env, opts, move, devices):
         ]
         extra = {'move': move, 'pairs': job_pairs,
                  'opts_svd': opts_svd, 'kwargs': kw_proj}
+        extra['halves'] = {'einsum': opts.halves == 'einsum', 'checkpoint': opts.halves_checkpoint}
+        if opts.halves_slices:  # sliced as on the serial path, over this worker's slice pool
+            extra['halves'].update(slices=opts.halves_slices, devices=opts.slice_devices)
         if opts.partial_svd:
             extra['count_k_capped'] = True
         if predict:
@@ -1483,7 +1504,8 @@ def update_core_AD_(env, opts, move, devices):
     # all dispatches have returned -- so reads/writes don't race.
     sub_moves = 'lr' if move == 'h' else 'tb'
     stage3_meta = [(site, mv) for site in sites_proj for mv in sub_moves]
-    stage3_jobs = [(rank, {'move': mv},
+    stage3_jobs = [(rank, {'move': mv, 'absorb_checkpoint': opts.absorb_checkpoint, 'absorb': opts.absorb,
+                           'absorb_slices': opts.absorb_slices, 'slice_devices': opts.slice_devices},
                     list(update_env_fetch_args(site, env, mv)))
                    for (site, mv), rank in zip(stage3_meta, stage3_ranks)]
     stage3_results = _stage_apply_batched(pool, 'stage3', stage3_jobs)
