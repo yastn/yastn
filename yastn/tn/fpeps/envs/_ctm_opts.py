@@ -527,7 +527,7 @@ class FixedPointOpts:
     and the Neumann series in the backward pass takes its iteration budget from
     ``fp.max_sweeps`` and its gradient tolerance from ``fp.corner_tol``.
     The additional configuration specific to fixed point approach is defined here.
-    
+
     Parameters
     ----------
     fwd: CTMOpts
@@ -539,11 +539,37 @@ class FixedPointOpts:
     neumann_patience: int
         Iterations without improvement before the Neumann series gives up.
         Unlike the budget and tolerance, this has no forward counterpart.
+    backward_solver: str
+        Linear solver of the backward, ``'gmres'`` (default) or ``'neumann'``.
+    gmres_tol: float
+        GMRES target relative residual.
+    gmres_restart: int
+        GMRES Krylov dimension of one restart cycle.
+    gmres_max_iter: int
+        GMRES budget of operator applications (vector-Jacobian products); the solve
+        adds one product for the final gradient.
+    gmres_stagnation: float
+        Stop GMRES when a restart cycle improves the relative residual by less than
+        this fraction, and return the current iterate (default 0.05); 0 disables it.
+    gmres_basis_device: str | None
+        Device holding the GMRES vectors, e.g. ``'cpu'``; ``None`` keeps them on the
+        device of the right-hand side.
+    project_env_gauge: bool
+        Project the env-gauge directions out of the backward's right-hand side
+        (default ``True``).
     devices: tuple[str, ...] | None
         Devices for the distributed fixed-point path. Entries use the same
         normalization as :attr:`CTMOpts.devices`.
     verbosity: int
         Diagnostic verbosity.
+    stuck_block, stuck_window, stuck_factor, stuck_min_sweeps, stuck_max_dC
+        Stall detector of the forward CTM loop, see
+        :meth:`yastn.tn.fpeps.envs.fixed_pt.FixedPoint.get_converged_env`.
+    gauge: EnvGauge | None
+        Precomputed gauge of the fixed point used in place of the gauge eigen-solves
+        (``None``: solve). It is checked after use and solved for if it does not map the
+        CTM step onto the fixed point. A runtime object: left out of :func:`to_dict`
+        and :func:`argspec`.
     """
     fwd: CTMOpts = field(default_factory=CTMOpts, metadata={
         'help': 'options of the forward CTMRG convergence'})
@@ -551,6 +577,26 @@ class FixedPointOpts:
         'help': 'options of the gauge-fixing CTM step; inherits from fwd'})
     neumann_patience: int = field(default=10, metadata={
         'help': 'Neumann iterations without improvement before giving up'})
+    # Backward linear solve (1 - J^T) x = g. 'neumann' sums the series (needs spectral radius < 1);
+    # 'gmres' (restarted, on the REAL view: the CTM step is not holomorphic, so the VJP is only
+    # R-linear) only needs (1 - J^T) invertible.
+    backward_solver: Literal['neumann', 'gmres'] = field(default='gmres', metadata={
+        'help': "backward solve: 'gmres' (default) or 'neumann'"})
+    gmres_tol: float = field(default=1e-8, metadata={
+        'help': 'GMRES relative residual tolerance'})
+    gmres_restart: int = field(default=30, metadata={'help': 'GMRES Krylov dimension before restart'})
+    gmres_max_iter: int = field(default=200, metadata={
+        'help': 'GMRES budget of operator applications (VJPs), plus one for the final gradient'})
+    gmres_stagnation: float = field(default=0.05, metadata={
+        'help': 'stop GMRES when a restart cycle improves the relative residual by less than this '
+                'fraction (e.g. 0.05 = 5%) and return the current iterate; 0 disables it'})
+    gmres_basis_device: str | None = field(default=None, metadata={
+        'help': "device holding the GMRES vectors (Krylov basis, right-hand side, residual, solution), e.g. "
+                "'cpu' for host memory; only the vector entering a VJP and its result visit the device of the "
+                "right-hand side. None keeps them there"})
+    project_env_gauge: bool = field(default=True, metadata={
+        'help': 'project the backward right-hand side (env cotangent) onto the complement of the '
+                'unitary env-bond gauge directions before the fixed-point solve'})
     devices: tuple[str, ...] | None = field(default=None, metadata={
         'help': 'devices for the distributed fixed-point path'})
     verbosity: int = field(default=0, metadata={'help': 'diagnostic verbosity'})
@@ -566,13 +612,18 @@ class FixedPointOpts:
         'help': 'improvement factor the block minimum must beat'})
     stuck_min_sweeps: int = field(default=60, metadata={
         'help': 'sweeps before the stuck detector may fire'})
+    stuck_max_dC: float = field(default=0.0, metadata={
+        'help': 'stagnation counts only while the block-min |delta_C| is above this (0 = always)'})
+    gauge: object = field(default=None, metadata={
+        'help': 'precomputed EnvGauge used by the gauge fixing in place of its eigen-solves (None: solve)',
+        'runtime': True})
 
     @property
     def stuck_kwargs(self) -> dict:
         """The stuck-detector keyword arguments of ``get_converged_env``."""
         return {'stuck_block': self.stuck_block, 'stuck_window': self.stuck_window,
                 'stuck_factor': self.stuck_factor,
-                'stuck_min_sweeps': self.stuck_min_sweeps}
+                'stuck_min_sweeps': self.stuck_min_sweeps, 'stuck_max_dC': self.stuck_max_dC}
 
     def __post_init__(self):
         for name in ('fwd', 'fp'):
@@ -586,6 +637,15 @@ class FixedPointOpts:
         object.__setattr__(self, 'devices', _normalize_devices(self.devices))
         if self.neumann_patience < 0:
             raise YastnError("neumann_patience must be non-negative.")
+        if self.backward_solver not in ('neumann', 'gmres'):
+            raise YastnError(f"backward_solver must be 'neumann' or 'gmres', got {self.backward_solver!r}.")
+        if not 0.0 <= self.gmres_stagnation < 1.0:
+            raise YastnError(f"gmres_stagnation must be in [0, 1), got {self.gmres_stagnation!r}.")
+        for name in ('gmres_restart', 'gmres_max_iter'):
+            if getattr(self, name) < 1:
+                raise YastnError(f"{name} must be positive, got {getattr(self, name)!r}.")
+        if not self.gmres_tol > 0:
+            raise YastnError(f"gmres_tol must be positive, got {self.gmres_tol!r}.")
 
     # ------------------------------------------------------------------
     @property
@@ -607,7 +667,8 @@ class FixedPointOpts:
         ``fwd`` and is then overridden selectively, with ``opts_svd`` merged key
         by key rather than replaced.
 
-        ``neumann_patience`` is lifted out before the rest is handed to
+        ``neumann_patience`` and the backward-solver options are lifted out of
+        either dict (``ctm_opts_fp`` wins) before the rest is handed to
         :func:`make_ctm_opts`. Unknown keys, including the former
         ``fp_devices``, are rejected.
         """
@@ -617,13 +678,19 @@ class FixedPointOpts:
         # Not CTM options: make_ctm_opts would reject them.
         patience = fp_kwargs.pop('neumann_patience',
                                  fwd_kwargs.pop('neumann_patience', 10))
+        solver = {}
+        for k in ('backward_solver', 'gmres_tol', 'gmres_restart', 'gmres_max_iter',
+                  'gmres_stagnation', 'gmres_basis_device', 'project_env_gauge'):
+            for kw in (fwd_kwargs, fp_kwargs):   # fp last: it wins
+                if k in kw:
+                    solver[k] = kw.pop(k)
 
         # Forward-CTM stuck detector: get_converged_env keyword arguments, not CTM
         # options. Taken from fwd (that is the only loop they act on); a copy in fp
         # is accepted and ignored so an inherited dict does not raise.
         stuck = {}
         for _k, _d in (('stuck_block', 0), ('stuck_window', 3),
-                       ('stuck_factor', 2.0), ('stuck_min_sweeps', 60)):
+                       ('stuck_factor', 2.0), ('stuck_min_sweeps', 60), ('stuck_max_dC', 0.0)):
             _v = fwd_kwargs.pop(_k, _d)
             fp_kwargs.pop(_k, None)
             stuck[_k] = _v
@@ -636,7 +703,7 @@ class FixedPointOpts:
         fwd = make_ctm_opts(**fwd_kwargs)
         fp = make_ctm_opts(fwd, **fp_kwargs)  # inherit everything, override selectively
         return cls(fwd=fwd, fp=fp, devices=devices,
-                   neumann_patience=patience, verbosity=verbosity, **stuck)
+                   neumann_patience=patience, verbosity=verbosity, **stuck, **solver)
 
 
 # ----------------------------------------------------------------------
@@ -764,12 +831,14 @@ def to_dict(opts) -> dict:
     Note that a callable option has no serializable form: ``conv_check``, and
     ``mask_f`` inside ``opts_svd``, come out as the objects themselves. They
     round-trip in memory but not through a file, and :func:`from_dict` cannot
-    set them -- code must.
+    set them -- code must. Runtime objects (``FixedPointOpts.gauge``) are left out.
     """
     if not is_dataclass(opts):
         raise YastnError(f"to_dict expects an options dataclass, got {type(opts).__name__}.")
     out = {}
     for f in fields(opts):
+        if f.metadata.get('runtime'):
+            continue
         value = getattr(opts, f.name)
         if is_dataclass(value):
             out[f.name] = to_dict(value)
@@ -884,6 +953,8 @@ def argspec(cls, prefix: str = ''):
         raise YastnError(f"argspec expects an options dataclass, got {cls!r}.")
     hints = get_type_hints(cls)
     for f in fields(cls):
+        if f.metadata.get('runtime'):
+            continue
         hint = hints[f.name]
         name = f'{prefix}{f.name}'
         nested = next((a for a in (get_args(hint) or (hint,))

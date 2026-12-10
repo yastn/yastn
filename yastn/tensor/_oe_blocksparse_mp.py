@@ -548,24 +548,25 @@ def _run_transaction(cmd, args, rank, cfg, graphs):
     keeps its graph (input leaves and partials) in ``graphs`` under its txn id,
     for the backwards of the parent's autograd node; otherwise it runs without
     autograd and every backward recomputes. A failing backward drops the graph
-    it was given."""
+    it was given. ``grad_mask`` (one bool per input) selects the inputs that
+    become autograd leaves; the others enter as plain data and get no gradient."""
     (txn_id, serialized_inputs, ig_list, out_ig, unroll, optimize,
      swap, ncon_kwargs, assigned_indices, per_key_struct, *rest) = args
     if cmd == 'backward':
-        _grad_per_key, _key_meta, graph_id, _checkpoint_loop = rest
+        _grad_per_key, _key_meta, graph_id, _checkpoint_loop, _grad_mask = rest
         try:
             return _backward(rank, cfg, graphs, *args)
         except Exception:
             graphs.pop(graph_id, None)
             raise
 
-    (keep,) = rest
+    keep, grad_mask = rest
     inputs = [_deserialize_yastn(d, cfg) for d in serialized_inputs]
     if keep:
         # Leaves share the parent's per-device input buffer, which the parent keeps until the graph is
         # dropped (``_SavedGraphHandle.inputs``); a leaf rejects in-place writes.
-        for t in inputs:
-            t._data = t._data.detach().requires_grad_(True)
+        for t, m in zip(inputs, grad_mask):
+            t._data = t._data.detach().requires_grad_(m)
     with torch.set_grad_enabled(keep):
         partials = _contract_partials(inputs, ig_list, out_ig, unroll, optimize, swap,
                                       ncon_kwargs, assigned_indices)
@@ -613,18 +614,19 @@ def _outputs_per_key(partials, keys, key_meta, per_key_struct, cfg):
 
 def _backward(rank, cfg, graphs, txn_id, serialized_inputs, ig_list, out_ig, unroll, optimize,
               swap, ncon_kwargs, assigned_indices, per_key_struct, grad_per_key, key_meta, graph_id,
-              checkpoint_loop):
+              checkpoint_loop, grad_mask):
     """Worker backward: input grads for the cotangents ``grad_per_key``, on the
     graph kept by the forward under ``graph_id`` (if any) or on a recomputed
     one. The arguments after ``graphs`` are those of the parent's 'backward'
     message; ``key_meta`` is the forward-time layout of each key's merged
-    output (None = canonical struct)."""
+    output (None = canonical struct). Only the inputs flagged in ``grad_mask``
+    are differentiated; the others get None."""
     from . import Tensor
     saved = graphs.get(graph_id) if graph_id is not None else None
     if saved is None:
         inputs = [_deserialize_yastn(d, cfg) for d in serialized_inputs]
-        for t in inputs:  # the parent holds the inputs until this backward replies
-            t._data = t._data.detach().requires_grad_(True)
+        for t, m in zip(inputs, grad_mask):  # the parent holds the inputs until this backward replies
+            t._data = t._data.detach().requires_grad_(m)
         partials = _contract_partials(inputs, ig_list, out_ig, unroll, optimize, swap,
                                       ncon_kwargs, assigned_indices, checkpoint_loop)
         leaves = [t._data for t in inputs]
@@ -650,12 +652,15 @@ def _backward(rank, cfg, graphs, txn_id, serialized_inputs, ig_list, out_ig, unr
             g = Tensor.from_dict({**fmeta, 'data': g}, config=cfg).consume_transpose()._data
         out_tensors.append(o)
         grad_tensors.append(g)
-    grads = (torch.autograd.grad(out_tensors, leaves, grad_tensors,
+    # A kept graph's leaves follow the forward's mask; the backward's may be narrower.
+    want = [i for i, (m, t) in enumerate(zip(grad_mask, leaves)) if m and t.requires_grad]
+    grads = (torch.autograd.grad(out_tensors, [leaves[i] for i in want], grad_tensors,
                                  retain_graph=saved is not None, allow_unused=True)
-             if out_tensors else [None] * len(leaves))
-    grads = [resolve_lazy(g.detach()) if g is not None else torch.zeros_like(t.detach())
-             for g, t in zip(grads, leaves)]
-    return ('backward_done', rank, txn_id, grads)
+             if out_tensors and want else [None] * len(want))
+    out = [None] * len(leaves)
+    for i, g in zip(want, grads):
+        out[i] = resolve_lazy(g.detach()) if g is not None else torch.zeros_like(leaves[i].detach())
+    return ('backward_done', rank, txn_id, out)
 
 
 class _PersistentWorkerPool:
@@ -878,6 +883,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
         # for the backwards of this node; otherwise every backward recomputes.
         # The graphs are dropped with the node's saved tensors (sentinel below).
         keep = meta['grad'] and meta['keep_graphs'] and not meta['checkpoint_loop']
+        grad_mask = meta['grad_mask']
         active_idxs = [i for i, a in enumerate(worker_assignments) if a]
         # Dispatch forward to workers
         for w_idx in range(pool.n_workers):
@@ -893,7 +899,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
             pool.cmd_qs[w_idx].put((
                 'forward', txn_id, serialized_inputs, ig_list, out_ig,
                 unroll, optimize, swap, worker_kwargs, assigned,
-                per_key_struct, keep,
+                per_key_struct, keep, grad_mask,
             ))
 
         n_active = len(active_idxs)
@@ -1021,6 +1027,8 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
         # after this backward; a parent-side per-device replica would have to stay
         # alive throughout the backward (PyTorch IPC requires the producer to
         # outlive consumers), one extra input-sized buffer per remote device.
+        # Inputs the parent's autograd asks for (fixed when this node was recorded).
+        grad_mask = tuple(bool(m) for m in ctx.needs_input_grad[:n_inputs])
         txn_id = pool.allocate_txn()
         # No graph id once the handle is disarmed: nobody would drop that graph.
         armed = ctx.graph_handle is not None and ctx.graph_handle._pool is not None
@@ -1041,6 +1049,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 'backward', txn_id, serialized_inputs, ig_list, out_ig,
                 unroll, optimize, swap, worker_kwargs, assigned,
                 per_key_struct, grad_per_key, ctx.key_meta, graph_id, meta['checkpoint_loop'],
+                grad_mask,
             ))
 
         n_active = sum(1 for a in worker_assignments if a)
@@ -1071,6 +1080,9 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
         original_device = meta['original_device']
         summed = []
         for k in range(n_inputs):
+            if not grad_mask[k]:
+                summed.append(None)
+                continue
             acc = per_worker_input_grads[0][k]
             if str(acc.device) != str(original_device):
                 acc = acc.to(original_device)
@@ -1179,6 +1191,8 @@ def _contract_with_sliced_unroll_mp(*args, unroll, optimize, checkpoint_loop=Fal
         'pf_trim_per_combo': pf_trim_per_combo,
         'dim_overrides_per_combo': dim_overrides_per_combo,
         'grad': torch.is_grad_enabled() and any(d.requires_grad for d in input_data_tensors),
+        # Inputs the workers differentiate: a keeping forward makes leaves of these only.
+        'grad_mask': tuple(torch.is_grad_enabled() and d.requires_grad for d in input_data_tensors),
     }
 
     out_data = _MultiprocSlicedUnrollFunction.apply(*input_data_tensors, meta)

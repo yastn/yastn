@@ -121,7 +121,7 @@ def _probe_for_slot(config, p, oversample, floor, full=False):
         return p, None
 
     rand_leg = Leg(config, s=thin.s, t=tuple(rand_t), D=tuple(rand_D))
-    G = rand(config, n=p.n, legs=[l0, l1, rand_leg])
+    G = rand(config, n=p.n, legs=[l0, l1, rand_leg], dtype=p.yastn_dtype)  # match p (single-precision env)
     return block({(0,): p, (1,): G}, common_legs=(0, 1)), rand_leg
 
 
@@ -135,7 +135,7 @@ def _pad_partner(p_top, rand_leg):
     if rand_leg is None:
         return p_top
     cfg = p_top.config
-    pad = zeros(cfg, n=p_top.n,
+    pad = zeros(cfg, n=p_top.n, dtype=p_top.yastn_dtype,
                 legs=[p_top.get_legs(0), p_top.get_legs(1),
                       Leg(cfg, s=p_top.get_legs(2).s, t=rand_leg.t, D=rand_leg.D)])
     return block({(0,): p_top, (1,): pad}, common_legs=(0, 1))

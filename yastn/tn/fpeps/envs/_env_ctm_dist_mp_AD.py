@@ -1041,6 +1041,11 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
     (forced by ``_send_payload``); yastn ops sometimes leave the bits
     set, which would cause a sign mismatch in ``autograd.grad``.
 
+    ``grad_mask`` (one bool per input, from ``requires_grad`` in main) selects
+    the inputs marked ``requires_grad``: an input held constant in main (e.g.
+    the site tensors of an env-only linearisation) is recorded as a constant,
+    so neither this graph nor a nested slice pool computes its gradient.
+
     When ``autograd`` is False, runs ``compute_fn`` under
     ``no_grad`` -- inputs are not marked ``requires_grad`` and no
     saved-for-backward graph is built.  Used during CTMRG convergence
@@ -1050,11 +1055,11 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
     import torch
     from ....backend.backend_torch import resolve_lazy
 
-    autograd, extra, skeleton, flat_data_payload = args
+    autograd, extra, skeleton, flat_data_payload, grad_mask = args
 
     if autograd:
-        flat_data = [_recv_payload(p, device).requires_grad_(True)
-                     for p in flat_data_payload]
+        flat_data = [_recv_payload(p, device).requires_grad_(m)
+                     for p, m in zip(flat_data_payload, grad_mask)]
         yargs = _deserialize_args(skeleton, flat_data, cfg)
         with torch.enable_grad():
             outs = compute_fn(yargs, extra)
@@ -1105,17 +1110,22 @@ def _stage_bwd_via_saved(args, saved_graphs, device):
         out_data_pairs.append(out_resolved)
         cot_data.append(_recv_payload(cot_p, device))
 
-    if not out_data_pairs:   # None = no gradient for that input (main skips it)
+    # None = no gradient for that input (main skips it); inputs recorded as constants get none
+    want = [i for i, t in enumerate(flat_data) if t.requires_grad]
+    if not out_data_pairs or not want:
         return [None] * len(flat_data)
 
     grads = torch.autograd.grad(
         outputs=out_data_pairs,
-        inputs=flat_data,
+        inputs=[flat_data[i] for i in want],
         grad_outputs=cot_data,
         retain_graph=True,
         allow_unused=True,
     )
-    return [None if g is None else _send_payload(g) for g in grads]
+    res = [None] * len(flat_data)
+    for i, g in zip(want, grads):
+        res[i] = None if g is None else _send_payload(g)
+    return res
 
 
 # ===========================================================================
@@ -1230,7 +1240,9 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     workers: when main is in ``torch.no_grad()`` (CTMRG convergence
     sweeps), workers also run under ``no_grad``, skip
     ``requires_grad_(True)`` on inputs, and don't stash a graph -- and
-    main skips the ``_BatchedFn.apply`` wrap entirely.
+    main skips the ``_BatchedFn.apply`` wrap entirely. Under autograd, only
+    the inputs that require grad in main are differentiable in the workers
+    (``grad_mask``); the others get no gradient in the backward.
     """
     import torch
     from ....tensor import Tensor
@@ -1242,7 +1254,8 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     for rank, extra, args in jobs:
         skeleton, flat_data = _serialize_args(args)
         payload = (stage + '_fwd', autograd_enabled, extra, skeleton,
-                   _send_payload_tuple(flat_data))
+                   _send_payload_tuple(flat_data),
+                   tuple(autograd_enabled and t.requires_grad for t in flat_data))
         txn = pool.submit(rank, payload)
         submitted.append((rank, extra, args, skeleton, flat_data, txn))
 

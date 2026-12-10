@@ -24,7 +24,7 @@ from dataclasses import replace
 
 from ._ctm_opts import CTMOpts, FixedPointOpts
 from ._env_ctm_c4v import EnvCTM_c4v
-from .fixed_pt import fast_env_T_gauge_multi_sites, NoFixedPointError, _concat_data, _assemble_dict_from_1d, extract_phase
+from .fixed_pt import fast_env_T_gauge_multi_sites, NoFixedPointError, _concat_data, _assemble_dict_from_1d, extract_phase, _layout
 from .rdm import *
 from .._geometry import Lattice
 from ....initialize import zeros, eye
@@ -49,6 +49,19 @@ def env_raw_data_c4v(env):
 
     return torch.cat(data_list), slice_list
 
+def _apply_gauge_c4v(env, sigma, T_phase, C_phase):
+    """Gauge-fix the single site of ``env`` in place: sigma on both env bonds of T and C (sigma^dagger on
+    the first leg), then one U(1) phase each for T and C."""
+    sigma_p = sigma.flip_signature()  # flip signatures but keep the same charge sectors
+    site = env.sites()[0]
+    fixed_t = tensordot(tensordot(sigma, env[site].t, axes=(0, 0), conj=(1, 0)), sigma_p, axes=(2, 0))
+    fixed_t._data = fixed_t._data * torch.exp(1j*T_phase).to(fixed_t._data.dtype)
+    setattr(env[site], "t", fixed_t)
+    fixed_C = tensordot(tensordot(sigma_p, env[site].tl, axes=(0, 0), conj=(1, 0)), sigma, axes=(1, 0))
+    fixed_C._data = fixed_C._data * torch.exp(1j*C_phase).to(fixed_C._data.dtype)
+    setattr(env[site], "tl", fixed_C)
+
+
 def find_gauge_c4v(env_old, env, verbose=False):
     r"""
     Find the gauge transformation matrix sigma that connects env and env_old.
@@ -61,7 +74,7 @@ def find_gauge_c4v(env_old, env, verbose=False):
         env (EnvCTM_c4v): CTM_c4v environment after a single CTMRG step
 
     Returns:
-        Tensor: gauge transformation matrix sigma.
+        (sigma, T_phase, C_phase), or None if no gauge is found.
     """
     site = env.sites()[0]
     T_olds, T_news = [env_old[site].t, env_old[site].t.flip_signature()], [env[site].t, env[site].t.flip_signature()]
@@ -107,8 +120,9 @@ def fp_ctmrg_c4v(env: EnvCTM_c4v,
             opts: FixedPointOpts | None = None):
     r"""
     Compute the fixed-point environment for the given state using CTMRG.
-    First, run CTMRG until convergence then find the gauge transformation guaranteeing element-wise
-    convergence of the environment tensors.
+    The forward runs CTMRG until convergence. The backward performs one more CTM step at the fixed point,
+    finds the gauge transformation under which that step reproduces the environment element-wise, and
+    differentiates through the gauge-fixed step.
     Enables backward differentiation through the fixed-point iteration to compute the gradients of the environment tensors 
     with respect to the state parameters, via `Neumann series expansion
     <https://en.wikipedia.org/wiki/Neumann_series>`_ of the fixed-point iteration.
@@ -123,7 +137,7 @@ def fp_ctmrg_c4v(env: EnvCTM_c4v,
         See :class:`yastn.tn.fpeps.envs.CTMOpts` for the accepted keys.
 
     ctm_opts_fp: dict | None
-        Overrides for the gauge-fixing CTM step, applied on top of
+        Overrides for the fixed-point CTM step of the backward, applied on top of
         ``ctm_opts_fwd`` which it otherwise inherits -- including ``max_sweeps``
         and ``corner_tol``, which the Neumann backward loop then uses as its
         budget and tolerance.
@@ -151,6 +165,7 @@ def fp_ctmrg_c4v(env: EnvCTM_c4v,
 
 class FixedPoint_c4v(torch.autograd.Function):
     ctm_log, t_ctm, t_check = None, None, None
+    step_env_meta = None
 
     @staticmethod
     def compute_rdms(env):
@@ -176,28 +191,10 @@ class FixedPoint_c4v(torch.autograd.Function):
         env_in = EnvCTM_c4v.from_dict(env_dict)
 
         env_in.update_(opts=opts.fp)
-
-
-        sigma_p = sigma.flip_signature() # flip signatures but keep the same charge sectors
-        site = env_in.sites()[0]
-        fixed_t = tensordot(
-            tensordot(sigma, env_in[site].t, axes=(0, 0), conj=(1, 0)),
-            sigma_p,
-            axes=(2, 0),
-        )
-        fixed_t._data = fixed_t._data * torch.exp(1j*T_phase).to(fixed_t._data.dtype)
-        setattr(env_in[site], "t", fixed_t)
-
-        fixed_C = tensordot(
-            tensordot(sigma_p, env_in[site].tl, axes=(0, 0), conj=(1, 0)),
-            sigma,
-            axes=(1, 0),
-        )
-        fixed_C._data = fixed_C._data * torch.exp(1j*C_phase).to(fixed_C._data.dtype)
-        setattr(env_in[site], "tl", fixed_C)
-
-        env_out_dict = env_in.to_dict(level=0)
-        env_t_data, _ = split_data_and_meta(env_out_dict['env'])
+        if sigma is not None:  # FixedPoint_c4v.backward passes None and solves the step's gauge itself
+            _apply_gauge_c4v(env_in, sigma, T_phase, C_phase)
+        # The step's own block structure: the backward checks it against the fixed point's.
+        env_t_data, FixedPoint_c4v.step_env_meta = split_data_and_meta(env_in.to_dict(level=0)['env'])
         return (_concat_data(env_t_data)[0], )
 
     def get_converged_env(env, opts: CTMOpts):
@@ -241,14 +238,13 @@ class FixedPoint_c4v(torch.autograd.Function):
     def forward(ctx, env: EnvCTM_c4v, opts: FixedPointOpts, *state_params):
         r"""
         Compute the fixed-point environment for the given state using CTMRG.
-        First, run CTMRG until convergence then find the gauge transformation guaranteeing element-wise
-        convergence of the environment tensors.
+        Run CTMRG until convergence; the backward solves the gauge of the fixed-point step.
 
         Args:
             env (EnvCTM_c4v): Current environment to converge.
             opts (FixedPointOpts): resolved options. ``opts.fwd`` drives the forward
                 convergence; ``opts.fp`` -- which inherits from it -- drives the
-                gauge-fixing step and the Neumann backward budget.
+                fixed-point step of the backward and its Neumann budget.
             state_params (Sequence[Tensor]): tensors of underlying Peps state
 
         Returns:
@@ -262,65 +258,66 @@ class FixedPoint_c4v(torch.autograd.Function):
         if not converged:
             raise NoFixedPointError(code=1, message="No fixed point found: CTM forward does not converge!")
 
-        # NOTE we need to find the gauge transformation that connects two set of environment tensors
-        # obtained from CTMRG with the desired svd policy chosen for CTMRG fixed-point (differentiated) step
-
-        # opts.fp already inherits from opts.fwd with the fp overrides merged in.
+        # The gauge of the fixed-point step is solved in the backward, from the same evaluation of the step
+        # that it differentiates (a gauge from another evaluation can differ by a discrete choice, e.g. the
+        # phase of a singular vector, and break the gradient).
         ctx.verbosity = opts.verbosity
         # torch.func transforms reject torch_cutensor's ops (torch.library custom ops), so the
-        # backward linearizes the fixed-point step with torch.autograd.grad on that backend
+        # backward differentiates the fixed-point step with torch.autograd.grad on that backend
         ctx.force_autograd = env.config.backend.BACKEND_ID == "torch_cutensor"
-
-        env_converged = ctm_env_out.copy()
-        t0= time.perf_counter()
-        ctm_env_out.update_(opts=opts.fp)
-        t1= time.perf_counter()
-        log.info(f"{type(ctx).__name__}.forward FP CTM step t {t1-t0} [s]")
-
-        t0 = time.perf_counter()
-        sigma, T_phase, C_phase = find_gauge_c4v(env_converged, ctm_env_out, verbose=False)
-        t1 = time.perf_counter()
-        if sigma is None:
-            raise NoFixedPointError(code=1, message="No fixed point found: fail to find the gauge matrix!")
-        log.info(f"{type(ctx).__name__}.forward FP gauge-fixing t {t1-t0} [s]")
-        env_dict = env_converged.to_dict(level=0)
+        env_dict = ctm_env_out.to_dict(level=0)
         env_data, env_meta = split_data_and_meta(env_dict)
-
-        sigma_d = sigma.to_dict(level=0)
-        sigma_data, sigma_meta = split_data_and_meta(sigma_d)
-        ctx.save_for_backward(*env_data, *sigma_data, T_phase, C_phase)
-        ctx.env_meta, ctx.sigma_meta = env_meta, sigma_meta
+        ctx.save_for_backward(*env_data)
+        ctx.env_meta = env_meta
         ctx.opts = opts
 
         env_t_data, env_t_meta = split_data_and_meta(env_dict['env'])
         env_1d, env_slices = _concat_data(env_t_data)
 
-        return env_converged, env_t_meta, env_slices, env_1d
+        return ctm_env_out, env_t_meta, env_slices, env_1d
 
     @staticmethod
     def backward(ctx, none0, none1, none2, *grad_env):
-        verbosity = ctx.verbosity
         grads = grad_env
 
-        env_data= ctx.saved_tensors[:-1]
-        sigma_data, T_phase, C_phase = ctx.saved_tensors[-3], ctx.saved_tensors[-2], ctx.saved_tensors[-1]
-
-        env_dict = combine_data_and_meta(env_data, ctx.env_meta)
-        sigma_d = combine_data_and_meta((sigma_data,), ctx.sigma_meta)
-        sigma = Tensor.from_dict(sigma_d)
-
+        env_dict = combine_data_and_meta(ctx.saved_tensors, ctx.env_meta)
         _env_data, _env_meta = split_data_and_meta(env_dict['env'])
         _env_ts, _env_slices = _concat_data(_env_data)
         _psi_data, _psi_meta = split_data_and_meta(env_dict['psi'])
 
-        # Capture one CTM-step graph, shared by the A and C VJPs.
+        def env_of(data1d):
+            return EnvCTM_c4v.from_dict({**env_dict, 'env': _assemble_dict_from_1d(_env_meta, data1d, _env_slices)})
+
+        def step(x, y):
+            return FixedPoint_c4v.fixed_point_iter(None, None, None, ctx.opts, env_dict, _env_meta, _env_slices, _psi_meta, x, y)
+
+        # One CTM step at the fixed point under autograd; its gauge is solved from this same evaluation.
         with torch.enable_grad():
-            if verbosity > 2 and _env_ts.is_cuda:
-                torch.cuda.memory._dump_snapshot(f"{type(ctx).__name__}_backward_prevjp_CUDAMEM.pickle")
             if ctx.force_autograd:
                 _env_ts_g = _env_ts.detach().requires_grad_(True)
                 _psi_data_g = tuple(p.detach().requires_grad_(True) for p in _psi_data)
-                _out_t, = FixedPoint_c4v.fixed_point_iter(sigma, T_phase, C_phase, ctx.opts, env_dict, _env_meta, _env_slices, _psi_meta, _env_ts_g, _psi_data_g)
+                out_raw, = step(_env_ts_g, _psi_data_g)
+            else:
+                (out_raw,), df_vjp = torch.func.vjp(step, _env_ts, _psi_data)
+            if _layout(FixedPoint_c4v.step_env_meta) != _layout(_env_meta):
+                raise NoFixedPointError(code=1, message="No fixed point found: the symmetry sectors (block "
+                                                        "structure) of the environment change in the fixed-point CTM step!")
+            gauge = find_gauge_c4v(env_of(_env_ts.detach()), env_of(out_raw.detach()))
+            if gauge is None:
+                raise NoFixedPointError(code=1, message="No fixed point found: fail to find the gauge matrix!")
+            sigma, T_phase, C_phase = gauge
+
+            def gauge_fix(x):
+                env = env_of(x)
+                _apply_gauge_c4v(env, sigma, T_phase, C_phase)
+                return _concat_data(split_data_and_meta(env.to_dict(level=0)['env'])[0])[0]
+
+            with torch.no_grad():
+                res0 = float((gauge_fix(out_raw.detach()) - _env_ts).norm() / _env_ts.norm())
+            log.info(f"Fixed_pt_c4v: gauge-fixed step reproduces the fixed point to {res0:.3e} (relative)")
+
+            if ctx.force_autograd:
+                _out_t = gauge_fix(out_raw)
 
                 def dfdCA_vjp(x):
                     # Both leaf sets share one graph traversal per cotangent.
@@ -334,13 +331,11 @@ class FixedPoint_c4v(torch.autograd.Function):
                                for r, t in zip(res[1:], _psi_data_g))
                     return (dC,), dA
             else:
-                _, df_vjp = torch.func.vjp(lambda x,y: FixedPoint_c4v.fixed_point_iter(sigma, T_phase, C_phase, ctx.opts, env_dict, _env_meta, _env_slices, _psi_meta, x, y), _env_ts, _psi_data)
+                _, gauge_fix_vjp = torch.func.vjp(gauge_fix, out_raw.detach())  # linear: sigma and phases are constants
 
                 def dfdCA_vjp(x):
-                    dC, dA = df_vjp(x)
+                    dC, dA = df_vjp((gauge_fix_vjp(x[0])[0],))
                     return (dC,), dA
-            if verbosity > 2 and _env_ts.is_cuda:
-                torch.cuda.memory._dump_snapshot(f"{type(ctx).__name__}_backward_postvjp_CUDAMEM.pickle")
 
         # As in the generic fixed-point backward, apply both Jacobians to the
         # same Neumann term and accumulate the PEPS-space result directly:
