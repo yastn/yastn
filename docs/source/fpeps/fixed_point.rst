@@ -118,22 +118,85 @@ The resolved form of this is :class:`yastn.tn.fpeps.envs.FixedPointOpts`, which 
 directly as ``opts=`` instead of the two dicts. See :doc:`ctm_options`.
 
 
-Running on several devices: single-node multi-gpu
--------------------------------------------------
+Running on several devices
+--------------------------
 
 Passing ``devices=[...]`` with more than one entry routes the forward
-convergence, the extra CTM step and the Neumann iterations through the
+convergence, the extra CTM step and the backward's vector-Jacobian products through the
 distributed CTM workers of :mod:`yastn.tn.fpeps.envs._env_ctm_dist_mp_AD`.
 The ``parallelism`` option controls their scheduling: ``'sites'`` keeps each
 site's work together, ``'intra_site'`` schedules projector branches and
-directions independently, and the default ``'auto'`` first parallelizes sites
-and then uses otherwise-idle workers for intra-site operations.  Thus, a
-single-site cell can use two workers for its projector branches and directional
-updates without a separate device list.
+directions independently, and the default ``'auto'`` deals the jobs evenly over the
+workers and splits a site's projector branches only where that shortens the busiest
+worker.  Thus, a single-site cell can use two workers for its projector branches and
+directional updates without a separate device list.
 Recycled subspace-iteration projectors also use the distributed workers for
 ``'2x2'`` methods with simultaneous ``'h'`` and ``'v'`` moves, preserving the
 ``recycle_grad`` policy across worker boundaries.
 Note that ``devices=['cpu', 'cpu']`` is a legitimate configuration and exercises the full multiprocess path.
+
+A device entry can also name
+
+* several workers on one GPU, ``'cuda:k*W'``: ``W`` worker processes share GPU ``k``.  This pays off
+  only with NVIDIA MPS running on the node; each such worker limits itself to ``100 // W`` percent of the
+  GPU's threads (``CUDA_MPS_ACTIVE_THREAD_PERCENTAGE``) before it initialises CUDA.  A GPU listed more
+  than once, local or remote, gets the largest ``W`` among its entries, so a plain repeat adds no worker;
+  ``'cuda'`` means ``'cuda:0'``, also after ``host:port/``.  Every CPU entry is a separate worker.
+* a worker on another node, ``'host:port/cuda:k'``.  The other node runs
+  ``serve_workers(port)`` of ``yastn.tn.fpeps.envs._env_ctm_dist_mp_AD``, which spawns one worker
+  per connection; both sides share the secret in the environment variable ``YASTN_DIST_CTM_AUTHKEY``.
+  The secret authenticates a connection when it opens; the connection then carries plain pickles,
+  so use this on a trusted network only.
+  Local workers exchange tensors through CUDA IPC, remote ones over the connection.
+
+Example: several nodes
+~~~~~~~~~~~~~~~~~~~~~~
+
+The first node of the allocation runs the script; every other node hosts workers.  A Slurm batch
+script for 3 nodes with 4 GPUs each::
+
+    #!/bin/bash
+    #SBATCH --nodes=3 --ntasks-per-node=1 --gres=gpu:4
+    export YASTN_DIST_CTM_AUTHKEY=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')  # one secret per job
+    PORT=29517
+    nodes=($(scontrol show hostnames "$SLURM_JOB_NODELIST"))
+    export REMOTE=""                                  # 'nid1:29517/cuda:0 ... nid2:29517/cuda:3'
+    for n in "${nodes[@]:1}"; do for g in 0 1 2 3; do REMOTE="$REMOTE $n:$PORT/cuda:$g"; done; done
+
+    # worker servers on nodes 1, 2: one worker process per pool connection, until killed
+    srun -N $((${#nodes[@]} - 1)) -n $((${#nodes[@]} - 1)) --relative=1 python -c \
+        "from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import serve_workers; serve_workers($PORT)" &
+    servers=$!
+
+    srun -N 1 -n 1 --relative=0 python run.py       # main on node 0
+    kill $servers
+
+and in ``run.py`` the device list takes the local GPUs and the remote ones::
+
+    import os
+    from yastn.tn.fpeps.envs.fixed_pt import fp_ctmrg
+
+    def main():
+        ...                                           # config on 'cuda:0', state, options as above
+        devices = ['cuda:1', 'cuda:2', 'cuda:3'] + os.environ['REMOTE'].split()
+        env = fp_ctmrg(env, ctm_opts_fwd=ctm_opts_fwd, ctm_opts_fp=ctm_opts_fp, devices=devices)
+        ...
+
+    if __name__ == '__main__':
+        main()
+
+The pool connects to every remote worker when it is created, retrying for 60 s while a server
+starts.  If the servers take longer (e.g. a container start), wait for them before starting main,
+for instance until each server's log shows a line printed just before ``serve_workers``; a test
+connection without the secret is not a readiness check.  Workers beyond the number of jobs of a
+stage (one projector job per site of the unit cell) idle for part of every move, so size the
+allocation to the unit cell.  The workers use the main process's ``sys.path``; the servers must
+import the same yastn.
+
+With a partial-SVD policy, ``predict_k_block=True`` (default, as on the serial path) gives each projector pair its own number of
+computed singular values, predicted from that pair's previous projectors; a pair whose prediction
+caps a charge sector is recomputed with ``opts_svd``'s own ``k_block``.  The numbers of capped
+sectors and of recomputed pairs are logged per sweep.
 
 
 C4v-symmetric variant

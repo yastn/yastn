@@ -78,33 +78,45 @@ _CTM_ALIASES = {'opts_svd_ctm': 'opts_svd'}
 
 _MOVES = 'hvlrtbd'
 
+# svd policies that compute only k_block values per sector ('krylov' is a global
+# solver: its k is not per sector).
+PARTIAL_SVD_POLICIES = ('lowrank', 'randomized', 'block_arnoldi', 'block_propack')
+
 
 def _normalize_devices(devices):
-    r"""Return a canonical device tuple without importing a tensor backend."""
+    r"""Return a canonical device tuple without importing a tensor backend.
+
+    ``'cuda'`` becomes ``'cuda:0'``, also as the local part of a remote entry ``'host:port/device'``.
+    ``'device*W'`` asks for W worker ranks on one device. A CUDA device (local or remote) gets the
+    largest number of ranks any of its entries asks for, at the position of its first entry, so a
+    plain repeat adds nothing. Every CPU entry is a separate rank.
+    """
     if devices is None:
         return None
     if isinstance(devices, str):
         devices = (devices,)
 
-    out = []
-    seen_cuda = set()
-    for value in devices:
-        device = str(value)
+    def canonical(device):
+        if '/' in device:  # worker on another node, 'host:port/device'
+            address, local = device.split('/', 1)
+            return f"{address}/{canonical(local)}"
         if device == 'cuda':
-            device = 'cuda:0'
+            return 'cuda:0'
+        match = re.fullmatch(r'cuda:([0-9]+)', device)
+        return f"cuda:{int(match.group(1))}" if match is not None else device
+
+    order, ranks = [], {}
+    for value in devices:
+        match = re.fullmatch(r'(.+)\*([0-9]+)', str(value))
+        device, n = (match.group(1), int(match.group(2))) if match is not None else (str(value), 1)
+        device = canonical(device)
+        if re.search(r'(^|/)cuda:[0-9]+$', device):
+            if device not in ranks:
+                order.append(device)
+            ranks[device] = max(ranks.get(device, 0), n)
         else:
-            match = re.fullmatch(r'cuda:([0-9]+)', device)
-            if match is not None:
-                device = f"cuda:{int(match.group(1))}"
-
-        # Repeated CPU entries intentionally represent separate worker ranks.
-        # Repeated CUDA entries would instead target the same physical device.
-        if re.fullmatch(r'cuda:[0-9]+', device):
-            if device in seen_cuda:
-                continue
-            seen_cuda.add(device)
-        out.append(device)
-
+            order.extend([device] * n)
+    out = [d for device in order for d in [device] * ranks.get(device, 1)]
     if not out:
         raise YastnError("devices must be a non-empty sequence, or None.")
     return tuple(out)
@@ -236,6 +248,16 @@ class CTMOpts:
         stored dict as read-only and go through :meth:`svd_kwargs`.
     use_qr: bool
         Whether to include an intermediate QR while calculating projectors.
+    predict_k_block: bool
+        Distributed AD pool only (``_env_ctm_dist_mp_AD``). With a per-sector
+        partial-SVD policy (``'randomized'``, ``'block_arnoldi'``,
+        ``'block_propack'``, ``'lowrank'``), send each projector pair the
+        per-sector ``k_block`` predicted from that pair's previous projectors,
+        ``max(d + 10, int(1.1 d))``, falling back to ``opts_svd['k_block']``
+        (then ``'D_block'``) when the pair has no previous projectors. A pair
+        whose predicted ``k_block`` caps a sector is recomputed with the
+        fallback. Default ``True``, matching the serial path, which ignores
+        this flag and always predicts. ``False`` sends ``opts_svd`` unchanged.
     cutoff: float
         Absolute pseudo-inverse cutoff in projector construction.
     opts_si: SIOpts | None
@@ -249,14 +271,19 @@ class CTMOpts:
         serial entry points do not dispatch based on this field. Entries are
         stringified, bare ``'cuda'`` becomes ``'cuda:0'``, and repeated CUDA
         devices are removed; repeated CPU entries remain separate worker ranks.
+        ``'cuda:0*2'`` deliberately places two worker ranks on one device; it
+        pays off only with CUDA MPS running on the node (without MPS the processes
+        time-slice the GPU and a sweep is slower). Remote workers are named
+        ``'host:port/cuda:0'``, see ``_env_ctm_dist_mp_AD.serve_workers``.
     profiling_mode: str | None
         Profiling instrumentation, e.g. ``'NVTX'``.
     parallelism: 'auto' | 'sites' | 'intra_site'
         Scheduling policy for distributed CTM. ``'sites'`` keeps each site's
         projector and directional jobs on one worker. ``'intra_site'`` treats
         projector branches and directions as independent jobs. ``'auto'``
-        prefers site scheduling and uses otherwise-idle workers for intra-site
-        jobs.
+        deals jobs evenly and splits a site's projector branches only where
+        that shortens the busiest worker; see ``_assign_jobs`` in
+        ``_env_ctm_dist_mp_AD``.
     log_sectors: bool
         Log the environment legs' charge-sector dimensions whenever the
         truncation reallocates them (``CTM SECTORS iter N ...``). Off by
@@ -282,6 +309,9 @@ class CTMOpts:
         'help': 'options forwarded to svd_with_truncation'})
     use_qr: bool = field(default=True, metadata={
         'help': 'intermediate QR while calculating projectors'})
+    predict_k_block: bool = field(default=True, metadata={
+        'help': "distributed pool: per-pair k_block predicted from the previous "
+                "projectors for partial-SVD policies (serial always predicts); False: fixed k_block"})
     cutoff: float = field(default=0.0, metadata={
         'help': 'absolute pseudo-inverse cutoff in projector construction'})
     opts_si: SIOpts | None = field(default=None, metadata={
@@ -356,6 +386,11 @@ class CTMOpts:
     def si_enabled(self) -> bool:
         """Whether SI projectors are active for this sweep."""
         return self.opts_si is not None and self.opts_si.enabled
+
+    @property
+    def partial_svd(self) -> bool:
+        """Whether ``opts_svd['policy']`` is a partial-SVD solver."""
+        return self.opts_svd.get('policy', 'fullrank') in PARTIAL_SVD_POLICIES
 
     def svd_kwargs(self, **overrides) -> dict:
         r"""

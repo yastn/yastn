@@ -37,6 +37,10 @@ def _validate_devices_list(devices: list[str] | None) -> None:
         assert len(devices) > 0, "At least one device must be provided."
     if len(devices) < 2:
         raise YastnError("At least two devices must be provided for distributed CTM.")
+    cuda = [d for d in devices if d.startswith('cuda')]
+    if any('/' in d for d in devices) or len(cuda) != len(set(cuda)):
+        raise YastnError("Remote ('host:port/dev') and shared-GPU ('cuda:k*W') devices "
+                         f"need the AD pool (iterate_AD_); got {devices}.")
 
 
 def iterate_D_(env, opts_svd=None, moves=None, method=None, max_sweeps=None,
@@ -281,10 +285,7 @@ def _update_core_D_(ctmrg_mp_context, env, move: str, opts: CTMOpts):
     # Predicted per-sector rank for the partial-SVD solvers, mirroring the serial
     # path in _env_ctm.update_extended_2x2_projectors_: it feeds 'k_block' (how
     # many triples to solve for) and never 'D_block' (the truncation target).
-    _fallback = opts.opts_svd.get('k_block', opts.opts_svd.get('D_block', float('inf')))
-    svd_predict_spec= lambda s0,p0,s1,p1,sign: _fallback \
-        if env.proj is None or (getattr(env.proj[s0],p0) is None or getattr(env.proj[s1],p1) is None) else \
-        env._partial_svd_predict_spec(getattr(env.proj[s0],p0).get_legs(-1), getattr(env.proj[s1],p1).get_legs(-1), sign)
+    svd_predict_spec = lambda s0, p0, s1, p1, sign: env._predict_pair_k_block(s0, p0, s1, p1, opts, sU=sign)
 
     task_queue, stage1_queue, stage2_queue= ctmrg_mp_context
     for site_group in jobs:

@@ -568,6 +568,22 @@ class EnvCTM():
         l = leg0 if sU == leg0.s else leg1
         return {t: max(d + 10, int(d * 1.1)) for t, d in zip(l.t, l.D)}
 
+    def _predict_pair_k_block(env, site0, name0, site1, name1, opts: CTMOpts, sU=None):
+        """
+        Per-sector ``k_block`` for a projector pair from its previous projectors,
+        see :meth:`_partial_svd_predict_spec`. Without previous projectors, falls back
+        to ``opts_svd['k_block']``, then ``opts_svd['D_block']``, then ``inf``.
+        ``sU`` defaults to the signature of the first projector's spectrum leg,
+        which is the ``sU`` that :func:`proj_corners` uses.
+        """
+        psh = env.proj
+        p0 = None if psh is None else getattr(psh[site0], name0)
+        p1 = None if psh is None else getattr(psh[site1], name1)
+        if p0 is None or p1 is None:
+            return opts.opts_svd.get('k_block', opts.opts_svd.get('D_block', float('inf')))
+        leg0 = p0.get_legs(-1)
+        return env._partial_svd_predict_spec(leg0, p1.get_legs(-1), leg0.s if sU is None else sU)
+
     def update_(env, opts_svd=None, moves=None, method=None, *, opts=None, **kwargs):
         r"""
         Perform one step of CTMRG update. Environment tensors are updated in place.
@@ -624,12 +640,14 @@ class EnvCTM():
         use_reentrant = (checkpoint_move == 'reentrant')
         # Corners are rewritten by every move, to compare elemwise diff between the sweep we persist them here
         corners = env._corner_snapshot()
+        env.k_capped = 0  # partial-SVD sectors cut at the solver's k this sweep, see linalg._count_k_capped
 
         for d in opts.moves:
             if checkpoint_move:
                 def f_update_core_(move_d, loc_im, *inputs_t):
                     loc_env = type(env).from_dict(combine_data_and_meta(inputs_t, loc_im))
                     loc_env._update_core_(move_d, opts)
+                    env.k_capped += getattr(loc_env, 'k_capped', 0)
                     out_data, out_meta = split_data_and_meta(loc_env.to_dict(level=0))
                     return out_meta, *out_data
 
@@ -652,6 +670,8 @@ class EnvCTM():
         
         # update elemwise difference of corners between the sweep
         update_storage_(env.elem_diff, norm_diff(corners, env, ('tl', 'tr', 'bl', 'br')))
+        if opts.partial_svd and not opts.si_enabled:
+            logger.info(f"CTM k-capped sectors {env.k_capped}")
         return env
 
     
@@ -767,7 +787,11 @@ class EnvCTM():
         """
         svd_kwargs = opts.svd_kwargs() if k_block is None else opts.svd_kwargs(k_block=k_block)
         if not opts.si_enabled:
-            p0, p1 = proj_corners(r0, r1, svd_kwargs, cutoff=opts.cutoff)
+            kcap = [] if opts.partial_svd else None
+            p0, p1 = proj_corners(r0, r1, svd_kwargs if kcap is None else dict(svd_kwargs, kcap_out=kcap),
+                                  cutoff=opts.cutoff)
+            if kcap:
+                env.k_capped = getattr(env, 'k_capped', 0) + sum(kcap)
             setattr(env.proj[site0], name0, p0)
             setattr(env.proj[site1], name1, p1)
             return
@@ -1277,14 +1301,10 @@ def update_extended_2x2_projectors_(env, tl: Tensor, tr: Tensor, bl: Tensor, br:
     psi = env.psi
     use_qr = opts.use_qr
     implicit_halves = opts.si_enabled and not use_qr
-    psh = env.proj
     # Predicted per-sector rank for the partial-SVD solvers. Returned to the
     # caller rather than written into opts_svd, so one pair's prediction can
     # neither reach the next pair nor survive into the next sweep.
-    _fallback = opts.opts_svd.get('k_block', opts.opts_svd.get('D_block', float('inf')))
-    svd_predict_spec= lambda s0,p0,s1,p1,sign: _fallback \
-        if psh is None or (getattr(psh[s0],p0) is None or getattr(psh[s1],p1) is None) else \
-        env._partial_svd_predict_spec(getattr(psh[s0],p0).get_legs(-1), getattr(psh[s1],p1).get_legs(-1), sign)
+    svd_predict_spec = lambda s0, p0, s1, p1, sign: env._predict_pair_k_block(s0, p0, s1, p1, opts, sU=sign)
 
     cor_tl = corner2x2('tl', env[tl].l, env[tl].tl, env[tl].t, psi[tl])
     cor_bl = corner2x2('bl', env[bl].b, env[bl].bl, env[bl].l, psi[bl])

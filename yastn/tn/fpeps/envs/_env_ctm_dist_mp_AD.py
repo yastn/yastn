@@ -39,6 +39,20 @@ Pattern (same for both dispatched stages)
 Worker stays alive across CTM calls (and across the Neumann loop in
 ``FixedPoint.backward``), so spawn cost is paid once per optimization.
 
+Workers on other nodes
+----------------------
+A device ``'host:port/cuda:k'`` names a worker on another node, hosted by
+:func:`serve_workers` running there. It runs the same ``_worker_main``;
+only the channel differs (an authenticated ``multiprocessing.connection``
+instead of ``mp.Queue``, tensors as numpy bytes instead of CUDA IPC).
+The main process still holds the environment, so every stage input and
+output crosses the network once per move.
+
+A worker is limited by its CPU thread launching many small block-sparse
+kernels, not by its GPU; ``'cuda:0*3'`` (also ``'host:port/cuda:0*3'``)
+starts three workers on one GPU, which pays off only with CUDA MPS running
+on that node (``nvidia-cuda-mps-control -d``).
+
 Scope
 -----
 - Fused Stage 12 and environment-update Stage 3 are implemented in workers
@@ -87,9 +101,16 @@ def _config_descriptor(config):
 
 
 class _DistCTMPool:
-    """Persistent spawn-mode worker pool, one worker per device."""
+    """Persistent worker pool, one worker per device.
 
-    # res_q poll interval (seconds): how often wait() wakes up to probe
+    A device is either local (``'cuda:1'``, ``'cpu'``) -- a spawned process
+    on this node, see :class:`_LocalLink` -- or remote
+    (``'host:port/cuda:1'``) -- a worker started on ``host`` by
+    :func:`serve_workers`, see :class:`_RemoteLink`. Both run
+    ``_worker_main``; their replies are collected in one inbox.
+    """
+
+    # inbox poll interval (seconds): how often wait() wakes up to probe
     # worker liveness. Short enough that a dead worker is detected within
     # a few seconds, long enough that a healthy wait pays negligible CPU.
     _POLL_INTERVAL = 5.0
@@ -102,9 +123,7 @@ class _DistCTMPool:
 
         mctx = _mp.get_context('spawn')
         self.devices = list(devices)
-        self.cmd_qs = []
-        self.res_q = mctx.Queue()
-        self.procs = []
+        self.inbox = queue.Queue()
         self._next_txn = 0
         self._results = {}
         self._lock = threading.Lock()
@@ -113,45 +132,45 @@ class _DistCTMPool:
         # QueueListener; workers push records onto self.log_queue. See
         # yastn._mp_logging.
         self.log_queue, self.log_listener = start_parent_log_listener(mctx)
-        log_level = parent_log_level()
-        logger_levels = snapshot_logger_levels()
-        parent_sys_path = list(sys.path)
-        for rank, dev in enumerate(self.devices):
-            cmd_q = mctx.Queue()
-            p = mctx.Process(
-                target=_worker_main,
-                args=(rank, dev, config_desc, cmd_q, self.res_q,
-                      parent_sys_path, self.log_queue, log_level,
-                      logger_levels),
-                daemon=False,
-            )
-            p.start()
-            self.cmd_qs.append(cmd_q)
-            self.procs.append(p)
+        worker_args = (config_desc, list(sys.path), self.log_queue,
+                       parent_log_level(), snapshot_logger_levels())
+        self.links = []
+        try:
+            for rank, dev in enumerate(self.devices):
+                address, local_dev = _parse_device(dev)
+                share = self.devices.count(dev)  # workers on this GPU ('cuda:k*W' gives W equal entries)
+                if address is None:
+                    link = _LocalLink(mctx, rank, local_dev, worker_args + (share,), self.inbox)
+                else:
+                    link = _RemoteLink(address, rank, local_dev, worker_args + (share,), self.inbox)
+                self.links.append(link)
+        except BaseException:  # do not orphan the workers already started (non-daemon: they block exit)
+            self.shutdown()
+            raise
         self.n_workers = len(self.devices)
 
     def submit(self, rank, payload):
         with self._lock:
             self._next_txn += 1
             txn = self._next_txn
-        self.cmd_qs[rank].put((txn, *payload))
+        self.links[rank].put((txn, *payload))
         return txn
 
     def drop_graphs(self, rank, graph_ids):
         """Fire-and-forget: tell a worker to release its saved_graphs
-        entries. Worker does NOT respond on res_q (would otherwise leak
+        entries. Worker does NOT reply (would otherwise leak
         stranded entries we never wait on). Safe at interpreter shutdown
         -- swallow any exception from a closed queue.
         """
         try:
-            self.cmd_qs[rank].put((0, 'drop_graphs', list(graph_ids)))
+            self.links[rank].put((0, 'drop_graphs', list(graph_ids)))
         except Exception:
             pass
 
     def wait(self, txn, total_timeout=None):
         """Block until worker returns ``txn``.
 
-        Polls ``res_q`` with a finite timeout so we can probe worker
+        Polls the inbox with a finite timeout so we can probe worker
         liveness in between -- a dead worker won't ever produce a
         result, so without this we'd hang forever. Out-of-order results
         are stashed for later wait() calls. Optional ``total_timeout``
@@ -165,21 +184,25 @@ class _DistCTMPool:
                     else time.monotonic() + total_timeout)
         while True:
             try:
-                msg = self.res_q.get(timeout=self._POLL_INTERVAL)
+                msg = self.inbox.get(timeout=self._POLL_INTERVAL)
             except queue.Empty:
-                dead = [r for r, p in enumerate(self.procs)
-                        if not p.is_alive()]
+                dead = [r for r, link in enumerate(self.links)
+                        if not link.alive()]
                 if dead:
-                    exitcodes = [self.procs[r].exitcode for r in dead]
                     raise RuntimeError(
                         f"dist_ctm_AD worker(s) died: ranks={dead} "
-                        f"exitcodes={exitcodes}; check stderr for trace")
+                        f"devices={[self.devices[r] for r in dead]} "
+                        f"exitcodes={[getattr(getattr(self.links[r], 'proc', None), 'exitcode', None) for r in dead]}; "
+                        f"check stderr for trace")
                 if deadline is not None and time.monotonic() > deadline:
                     raise TimeoutError(
                         f"dist_ctm_AD wait txn={txn} timed out after "
                         f"{total_timeout}s")
                 continue
             r_txn = msg[0]
+            if r_txn is None:  # a reader thread failed, see _start_reader
+                self.inbox.put(msg)  # sticky: the lost reply would leave any later wait hanging
+                raise RuntimeError(f"dist_ctm_AD reply channel failed:\n{msg[1]}")
             if r_txn == txn:
                 return msg[1:]
             with self._lock:
@@ -203,23 +226,268 @@ class _DistCTMPool:
                 pass
 
     def shutdown(self):
-        for q in self.cmd_qs:
+        for link in self.links:
             try:
-                q.put((0, 'shutdown'))
+                link.put((0, 'shutdown'))
             except Exception:
                 pass
-        for p in self.procs:
-            p.join(timeout=10)
-            if p.is_alive():
-                p.terminate()
-                # A terminated non-daemon child must still be reaped. Leaving
-                # it unjoined makes multiprocessing's interpreter-exit hook
-                # wait on the worker after our own shutdown has returned.
-                p.join(timeout=10)
+        for link in self.links:
+            link.close()
         # Stop the listener only after workers are joined, so any record they
         # emitted has been enqueued before the listener drains and stops.
         from ...._mp_logging import stop_parent_log_listener
         stop_parent_log_listener(self.log_listener)
+
+
+# ===========================================================================
+# Worker links: how the pool reaches one worker
+# ===========================================================================
+
+def _parse_device(device):
+    """``'host:port/cuda:1'`` -> ``(('host', port), 'cuda:1')``;
+    a local device -> ``(None, device)``."""
+    if '/' not in device:
+        return None, device
+    address, local = device.split('/', 1)
+    host, port = address.rsplit(':', 1)
+    return (host, int(port)), local
+
+
+def _authkey():
+    """Shared secret of the pool and :func:`serve_workers` (connections
+    carry pickles, so they must be authenticated)."""
+    import os
+    key = os.environ.get('YASTN_DIST_CTM_AUTHKEY')
+    if not key:
+        raise YastnError("Remote CTM workers need the same secret in "
+                         "YASTN_DIST_CTM_AUTHKEY on all nodes.")
+    return key.encode()
+
+
+def _start_reader(get, inbox, log_queue):
+    """Daemon thread moving one worker's replies into the pool inbox, and
+    its log records to the log listener. Ends when the channel closes or
+    on a ``None`` message (see ``_LocalLink.close``)."""
+    def loop():
+        while True:
+            try:
+                msg = get()
+            except (EOFError, OSError):
+                return
+            except Exception:  # e.g. a CUDA IPC rebuild error: the reply is lost, so fail the waiter
+                import traceback
+                inbox.put((None, traceback.format_exc()))
+                return
+            if msg is None:
+                return
+            if isinstance(msg, logging.LogRecord):
+                if log_queue is not None:
+                    log_queue.put(msg)
+            else:
+                inbox.put(msg)
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return thread
+
+
+class _LocalLink:
+    """Worker spawned on this node; tensors cross through mp.Queues by CUDA
+    IPC (``_send_payload``)."""
+
+    def __init__(self, mctx, rank, device, worker_args, inbox):
+        config_desc, sys_path, log_queue, log_level, logger_levels, gpu_share = worker_args
+        self.cmd_q, res_q = mctx.Queue(), mctx.Queue()
+        self.proc = mctx.Process(
+            target=_worker_main,
+            args=(rank, device, config_desc, self.cmd_q, res_q,
+                  sys_path, log_queue, log_level, logger_levels, gpu_share),
+            daemon=False)
+        self.proc.start()
+        self.res_q = res_q
+        self.reader = _start_reader(res_q.get, inbox, None)
+        self.put = self.cmd_q.put
+
+    def alive(self):
+        # a reader that ended on a broken channel loses every later reply
+        return self.proc.is_alive() and self.reader.is_alive()
+
+    def close(self):
+        self.proc.join(timeout=10)
+        if self.proc.is_alive():
+            self.proc.terminate()
+            # A terminated non-daemon child must still be reaped. Leaving
+            # it unjoined makes multiprocessing's interpreter-exit hook
+            # wait on the worker after our own shutdown has returned.
+            self.proc.join(timeout=10)
+        try:
+            self.res_q.put(None)  # ends the reader thread
+        except Exception:
+            pass
+        self.reader.join(timeout=10)
+
+
+class _RemoteLink:
+    """Worker on another node, started by :func:`serve_workers` there; one
+    authenticated connection carries commands, replies and log records."""
+
+    def __init__(self, address, rank, device, worker_args, inbox):
+        from multiprocessing.connection import Client
+        config_desc, sys_path, log_queue, log_level, logger_levels, gpu_share = worker_args
+        for _ in range(60):  # serve_workers may still be starting
+            try:
+                conn = Client(address, authkey=_authkey())
+                break
+            except ConnectionRefusedError:
+                time.sleep(1)
+        else:
+            raise YastnError(f"No CTM worker server at {address}.")
+        _keepalive(conn)
+        self.q = _ConnQueue(conn)
+        self.q.put((rank, device, config_desc, sys_path,
+                    log_queue is not None, log_level, logger_levels, gpu_share))
+        self.reader = _start_reader(self.q.get, inbox, log_queue)
+        self.put = self.q.put
+
+    def alive(self):
+        return self.reader.is_alive()
+
+    def close(self):
+        # The worker closes its end after 'shutdown'; the reader then ends.
+        self.reader.join(timeout=10)
+        self.q.conn.close()
+
+
+class _ConnQueue:
+    """Queue interface (``put``/``get``) over a ``Connection`` to another
+    node. Like ``mp.Queue``, ``put`` returns at once and a feeder thread
+    pickles and sends. Tensors are pickled as numpy arrays: CUDA IPC
+    handles are meaningless on another node. A message is a list of frame
+    sizes followed by the frames (see :func:`_dumps_portable`), received
+    into preallocated buffers, so tensor bytes are never copied by pickle."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self._out = queue.Queue()
+        threading.Thread(target=self._feed, daemon=True).start()
+
+    def put(self, obj):
+        self._out.put(obj)
+
+    put_nowait = put  # logging.handlers.QueueHandler
+
+    def get(self):
+        import pickle
+        frames = [bytearray(n) for n in self.conn.recv()]
+        for frame in frames:
+            self.conn.recv_bytes_into(frame)
+        return pickle.loads(frames[0], buffers=frames[1:])
+
+    def _feed(self):
+        try:
+            while True:
+                frames = _dumps_portable(self._out.get())
+                self.conn.send([frame.nbytes for frame in frames])
+                for frame in frames:
+                    self.conn.send_bytes(frame)
+        except OSError:
+            return
+        except Exception:
+            # The message is lost: shut the socket down so both this side's
+            # get() and the peer see EOF instead of waiting forever.
+            import socket
+            import traceback
+            traceback.print_exc()
+            with _socket_of(self.conn) as s:
+                s.shutdown(socket.SHUT_RDWR)
+
+
+def _socket_of(conn):
+    """A ``socket.socket`` on a duplicate of the descriptor of ``conn``
+    (options and shutdown act on the shared connection)."""
+    import os
+    import socket
+    return socket.socket(fileno=os.dup(conn.fileno()))
+
+
+def _keepalive(conn):
+    """TCP keepalive on a connection to another node, so that a peer that
+    disappears without closing the connection ends the blocked reader
+    (and the pool reports the worker as dead) instead of hanging."""
+    import socket
+    with _socket_of(conn) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for opt, val in (('TCP_KEEPIDLE', 60), ('TCP_KEEPINTVL', 10), ('TCP_KEEPCNT', 6)):
+            if hasattr(socket, opt):
+                s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+
+
+def _dumps_portable(obj):
+    """Pickle ``obj`` with every torch.Tensor stored as a numpy array whose
+    bytes stay out of band (pickle protocol 5). Returns the frames: the
+    pickle stream, then one buffer per array."""
+    import copyreg
+    import io
+    import pickle
+    import torch
+    buf, buffers = io.BytesIO(), []
+    pickler = pickle.Pickler(buf, protocol=5, buffer_callback=buffers.append)
+    pickler.dispatch_table = copyreg.dispatch_table.copy()
+    pickler.dispatch_table[torch.Tensor] = lambda t: (
+        torch.from_numpy, (_send_payload(t.cpu()),))
+    pickler.dump(obj)
+    return [buf.getbuffer(), *(b.raw() for b in buffers)]
+
+
+def serve_workers(port, host='0.0.0.0'):
+    """Host remote CTM workers on this node, until killed.
+
+    Each pool connection (device ``'<this host>:<port>/cuda:k'``) gets its
+    own spawned ``_worker_main``. Run one per node, e.g. in a Slurm job::
+
+        srun -N 1 --relative=1 python -c "from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD \\
+            import serve_workers; serve_workers(29517)" &
+
+    with the same ``YASTN_DIST_CTM_AUTHKEY`` as the main process. ``host`` is
+    the address to listen on. A connection is authenticated with that key
+    when it opens; afterwards it carries plain pickles, so run this on a
+    trusted network only. A connection that fails or stalls the
+    authentication is dropped without affecting the others.
+    """
+    import threading
+    import torch.multiprocessing as _mp
+    from multiprocessing.connection import (
+        AuthenticationError, Listener, answer_challenge, deliver_challenge)
+    mctx = _mp.get_context('spawn')
+    key = _authkey()
+
+    def start(conn):  # in its own thread: a stalled handshake blocks only this connection
+        try:
+            deliver_challenge(conn, key)
+            answer_challenge(conn, key)
+        except (AuthenticationError, EOFError, OSError) as e:
+            log.warning("serve_workers: dropped a connection that failed to authenticate (%r)", e)
+            conn.close()
+            return
+        _keepalive(conn)
+        mctx.Process(target=_remote_worker_main, args=(conn,), daemon=False).start()
+        conn.close()  # the child holds its own duplicate
+
+    with Listener((host, port)) as listener:  # authenticated in start(), same protocol as authkey=
+        while True:
+            try:
+                conn = listener.accept()
+            except OSError:
+                continue
+            threading.Thread(target=start, args=(conn,), daemon=True).start()
+
+
+def _remote_worker_main(conn):
+    """Entry of a worker spawned by :func:`serve_workers`."""
+    q = _ConnQueue(conn)
+    (rank, device, config_desc, sys_path, forward_logs, log_level,
+     logger_levels, gpu_share) = q.get()
+    _worker_main(rank, device, config_desc, q, q, sys_path,
+                 q if forward_logs else None, log_level, logger_levels, gpu_share)
 
 
 def get_or_create_pool(devices, config):
@@ -505,9 +773,23 @@ def _recv_payload(p, device=None):
 # Worker entrypoint
 # ===========================================================================
 
+def _mps_thread_limit(device, gpu_share, environ):
+    """CUDA_MPS_ACTIVE_THREAD_PERCENTAGE for a worker that shares its GPU with
+    ``gpu_share - 1`` others ('cuda:k*W'), or None (no sharing, not a GPU, or set
+    by the user): an equal share of the GPU's threads for each worker under CUDA MPS."""
+    if gpu_share > 1 and str(device).startswith('cuda') and 'CUDA_MPS_ACTIVE_THREAD_PERCENTAGE' not in environ:
+        return str(100 // gpu_share)
+    return None
+
+
 def _worker_main(rank, device, config_desc, cmd_q, res_q, parent_sys_path,
-                 log_queue=None, log_level=logging.INFO, logger_levels=None):
-    import os, sys, torch
+                 log_queue=None, log_level=logging.INFO, logger_levels=None,
+                 gpu_share=1):
+    import os
+    limit = _mps_thread_limit(device, gpu_share, os.environ)
+    if limit is not None:  # before CUDA is initialised in this process
+        os.environ['CUDA_MPS_ACTIVE_THREAD_PERCENTAGE'] = limit
+    import sys, torch
 
     for p in reversed(parent_sys_path):
         if p and p not in sys.path:
@@ -650,19 +932,46 @@ def _stage12_compute(args, extra):
 
     outs = []
     states = []
+    k_blocks = extra.get('k_blocks')
+    kcap = [] if extra.get('count_k_capped') and opts_si is None else None
+    n_fallback = 0
     for k, pair in enumerate(extra['pairs']):
+        osvd = opts_svd if k_blocks is None else {**opts_svd, 'k_block': k_blocks[k]}
         if opts_si is None:
-            outs.extend(PROJ[pair](h1, h2, opts_svd, **kwargs))
+            if kcap is None:
+                outs.extend(PROJ[pair](h1, h2, osvd, **kwargs))
+                continue
+            kc = []
+            res = PROJ[pair](h1, h2, {**osvd, 'kcap_out': kc}, **kwargs)
+            if k_blocks is not None and isinstance(k_blocks[k], dict) and sum(kc):
+                # the predicted k cut a sector short: redo this pair at the fixed k
+                # (a pair without previous projectors already ran at the fixed k)
+                n_fallback += 1
+                kc = []
+                res = PROJ[pair](h1, h2, {**_fallback_svd(opts_svd), 'kcap_out': kc}, **kwargs)
+            kcap.extend(kc)
+            outs.extend(res)
             continue
         reverse = pair in ('lh', 'bv')
         r0, r1 = oriented(h1, reverse), oriented(h2, not reverse)
         p0, p1, X, Y, state = _si_projector_pair(
-            r0, r1, opts_svd, opts_si, extra['si_states'][k],
+            r0, r1, osvd, opts_si, extra['si_states'][k],
             args[16 + 2 * k], args[17 + 2 * k], kwargs['cutoff'])
         outs.extend((p0, p1, X, Y))
         states.append(state)
     extra['si_states_out'] = states if opts_si is not None else None
+    extra['kcap_out'] = None if kcap is None else sum(kcap)
+    extra['kfallback_out'] = n_fallback
     return tuple(outs)
+
+
+def _fallback_svd(opts_svd):
+    """opts_svd for a pair whose predicted k_block was capped: the fixed
+    ``k_block`` (svd reads ``D_block`` when it is absent), else a full SVD."""
+    fixed = [opts_svd.get(key) for key in ('k_block', 'D_block')]
+    if any(k not in (None, float('inf')) for k in fixed):
+        return opts_svd
+    return {**opts_svd, 'policy': 'fullrank'}
 
 
 def _stage3_compute(args, extra):
@@ -740,7 +1049,8 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
         yargs = _deserialize_args(skeleton, flat_data, cfg)
         with torch.no_grad():
             outs = compute_fn(yargs, extra)
-    return (*_serialize_outputs(outs), extra.get('si_states_out'))
+    return (*_serialize_outputs(outs), extra.get('si_states_out'), extra.get('kcap_out'),
+            extra.get('kfallback_out'))
 
 
 # ===========================================================================
@@ -766,15 +1076,16 @@ def _stage_bwd_via_saved(args, saved_graphs, device):
 
     out_data_pairs = []
     cot_data = []
-    for out, out_resolved, (cot_p, out_meta) in zip(
-            outs, out_data_resolved, cot_payload):
-        if out is None or out_meta is None or not out_resolved.requires_grad:
+    # main sends cotangents for the live (not None) outputs only
+    live = [(o, r) for o, r in zip(outs, out_data_resolved) if o is not None]
+    for (out, out_resolved), (cot_p, out_meta) in zip(live, cot_payload):
+        if out_meta is None or not out_resolved.requires_grad:
             continue
         out_data_pairs.append(out_resolved)
         cot_data.append(_recv_payload(cot_p, device))
 
-    if not out_data_pairs:
-        return [_send_payload(torch.zeros_like(t)) for t in flat_data]
+    if not out_data_pairs:   # None = no gradient for that input (main skips it)
+        return [None] * len(flat_data)
 
     grads = torch.autograd.grad(
         outputs=out_data_pairs,
@@ -783,11 +1094,7 @@ def _stage_bwd_via_saved(args, saved_graphs, device):
         retain_graph=True,
         allow_unused=True,
     )
-    grads_out = []
-    for g, t in zip(grads, flat_data):
-        gt = g if g is not None else torch.zeros_like(t)
-        grads_out.append(_send_payload(gt))
-    return grads_out
+    return [None if g is None else _send_payload(g) for g in grads]
 
 
 # ===========================================================================
@@ -861,18 +1168,22 @@ def _make_batched_stage_fn(pool, stage):
                 payload = (stage + '_bwd', sm['graph_id'], cot_payload)
                 txns.append(pool.submit(sm['rank'], payload))
 
-            # Phase 2: collect and accumulate per-input grads.
+            # Phase 2: collect and accumulate per-input grads. Inputs are
+            # deduplicated, so a tensor shared by several jobs gets ONE buffer
+            # that each job's contribution is added into as it arrives.
             for sm, txn in zip(ctx.batch_meta, txns):
                 msg = pool.wait(txn)
                 if msg[0] != stage + '_bwd_done':
                     raise RuntimeError(f"{stage} bwd failed: {msg}")
                 grads_payload = msg[1]
-                for local_i, gi in enumerate(range(*sm['input_range'])):
+                for local_i, gi in enumerate(sm['input_index']):
+                    if grads_payload[local_i] is None:
+                        continue
                     g = _recv_payload(grads_payload[local_i], out_dev)
                     if flat_grads[gi] is None:
-                        flat_grads[gi] = g
+                        flat_grads[gi] = g   # a fresh copy owned here: safe to add into
                     else:
-                        flat_grads[gi] = flat_grads[gi] + g
+                        flat_grads[gi].add_(g)
 
             return (None, None) + tuple(flat_grads)
 
@@ -884,7 +1195,8 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
 
     ``jobs``: list of (rank, extra, args) tuples. Returns a list of
     yastn-output lists (one per job, preserving order).
-    With ``return_info=True``, also returns per-job SI diagnostics.
+    With ``return_info=True``, also returns per-job SI diagnostics and
+    per-job k-capped sector counts (None when not counted).
 
     Forward phase: submit all per-site fwd tasks concurrently, wait
     for all results. Backward parallelism is unlocked by bundling all
@@ -921,7 +1233,9 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     job_live_global_idx = []     # per-job: live-output-position -> global idx (or None)
     job_args = []
     job_info = []
+    job_kcap = []
 
+    input_slot = {}   # id(data tensor) -> index in all_input_data; inputs stay alive in `submitted`
     for rank, extra, args, skeleton, flat_data, txn in submitted:
         msg = pool.wait(txn)
         if msg[0] != stage + '_fwd_done':
@@ -929,13 +1243,18 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
         output_payload = msg[1]
         output_metas = msg[2]
         job_info.append(msg[3])
+        job_kcap.append((msg[4], msg[5]))
         output_data = [None if a is None else _recv_payload(a)
                        for a in output_payload]
 
-        # Register this job's inputs in the global flat list.
-        in_start = len(all_input_data)
-        all_input_data.extend(flat_data)
-        in_end = len(all_input_data)
+        # Register this job's inputs in the global flat list, each distinct
+        # tensor once (neighbouring jobs share env and site tensors).
+        input_index = []
+        for t in flat_data:
+            if id(t) not in input_slot:
+                input_slot[id(t)] = len(all_input_data)
+                all_input_data.append(t)
+            input_index.append(input_slot[id(t)])
 
         # Register live outputs globally; remember positions.
         live_global = []          # one per output position; None for boundary
@@ -953,7 +1272,7 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
 
         batch_meta.append({
             'rank': rank,
-            'input_range': (in_start, in_end),
+            'input_index': input_index,   # job input position -> index in all_input_data
             'output_metas': live_metas_only,
             'output_global_indices': live_global_indices,
             # graph_id == forward dispatch's txn. Worker saved its
@@ -999,7 +1318,7 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
             out_yastn.append(Tensor.from_dict(d, config=ref_config))
         out_lists.append(out_yastn)
 
-    return (out_lists, job_info) if return_info else out_lists
+    return (out_lists, job_info, job_kcap) if return_info else out_lists
 
 
 # ===========================================================================
@@ -1023,6 +1342,43 @@ def _si_state_slot(env, site, name):
     return env._si_age, (env.site2index(site), name)
 
 
+def _assign_jobs(n_sites, n_ranks, parallelism):
+    """Deterministic job-to-worker assignment for one CTM move.
+
+    A Stage-12 job of a site computes its fused halves and both projector
+    pairs. Splitting it into one job per pair spreads the work over more
+    workers but computes the halves twice, so a pair job costs well over half
+    of a site job. Stage-3 jobs, two per site,
+    are independent and of equal cost.
+
+    ``'sites'``
+        no split; every job of site ``i`` on rank ``i % n_ranks``.
+    ``'intra_site'``
+        every site split; jobs dealt round-robin.
+    ``'auto'``
+        jobs dealt round-robin; only the ``n_sites % n_ranks`` leftover
+        sites are split, and only when their pair jobs fit one per rank.
+        The busiest worker then runs ``q`` site jobs and one pair job
+        instead of ``q + 1`` site jobs. When they do not fit, no split
+        can shorten the busiest worker, so none is made.
+
+    Returns ``(stage12, stage3)``: ``stage12`` lists ``(site, pair, rank)``
+    with ``pair`` None for a whole-site job, else the index (0 or 1) of the
+    pair a split job computes; ``stage3`` gives the rank of each
+    ``(site, sub-move)`` job, site-major.
+    """
+    if parallelism == 'sites' or n_ranks == 1:
+        return ([(i, None, i % n_ranks) for i in range(n_sites)],
+                [i // 2 % n_ranks for i in range(2 * n_sites)])
+    leftover = n_sites % n_ranks
+    n_split = (n_sites if parallelism == 'intra_site' else
+               leftover if 2 * leftover <= n_ranks else 0)
+    jobs = ([(i, None) for i in range(n_sites - n_split)] +
+            [(i, p) for i in range(n_sites - n_split, n_sites) for p in (0, 1)])
+    return ([(i, p, k % n_ranks) for k, (i, p) in enumerate(jobs)],
+            [k % n_ranks for k in range(2 * n_sites)])
+
+
 def update_core_AD_(env, opts, move, devices):
     """One CTM move, AD-aware distributed.
 
@@ -1031,8 +1387,7 @@ def update_core_AD_(env, opts, move, devices):
     have ``_data`` carrying autograd tracking, so backward through
     ``env``'s output env tensors flows to the original input tensors.
 
-    ``parallelism`` selects site-affine scheduling, independent intra-site
-    jobs, or automatic use of workers left idle by site parallelism.
+    Jobs are placed on workers by :func:`_assign_jobs` (``opts.parallelism``).
     """
     from ._env_contractions import (
         update_env_fetch_args,
@@ -1047,63 +1402,41 @@ def update_core_AD_(env, opts, move, devices):
 
     # 'h'/'v' moves use one site group containing all sites.
     sites_proj = list(env.sites())
-
-    parallelism = opts.parallelism
-
-    # Device normalization has already removed duplicate CUDA devices while
-    # preserving deliberately repeated CPU entries. Every pool worker is
-    # therefore active and participates in the same scheduling policy.
-    active_ranks = list(range(pool.n_workers))
-
-    use_intra_jobs = len(active_ranks) >= 2 and (
-        parallelism == 'intra_site' or
-        (parallelism == 'auto' and len(sites_proj) < len(active_ranks))
-    )
-
-    # Round-robin over workers per site (deterministic given env.sites() order).
-    site_to_rank = {}
-
-    def _rank_for(site):
-        if site not in site_to_rank:
-            site_to_rank[site] = active_ranks[
-                len(site_to_rank) % len(active_ranks)]
-        return site_to_rank[site]
+    stage12_ranks, stage3_ranks = _assign_jobs(
+        len(sites_proj), pool.n_workers, opts.parallelism)
 
     # What the worker-side projector path reads. opts_svd carries the full
     # truncation contract of svd_with_truncation (policy, svds_thresh,
     # fix_signs, verbosity, ...); use_qr and cutoff are CTM-level.
     opts_svd = opts.svd_kwargs()
+    predict = opts.predict_k_block and opts.partial_svd
     kw_proj = {'use_qr': opts.use_qr, 'cutoff': opts.cutoff,
                'profiling_mode': opts.profiling_mode}
 
-    # ----- Fused halves + projectors per site. Site scheduling keeps both
-    # projector pairs in one job and one autograd graph. Intra-site scheduling
-    # emits one job per pair; this duplicates the halves computation but lets
-    # the two independent projector SVDs run concurrently. Auto scheduling
-    # splits only enough sites to occupy workers left idle by the site jobs.
-    # 'h' move -> pairs (rh, lh); 'v' move -> (tv, bv).
+    # ----- Fused halves + projectors: one job per site, or per projector
+    # pair for a split site. 'h' move -> pairs (rh, lh); 'v' move -> (tv, bv).
     pairs = ('rh', 'lh') if move == 'h' else ('tv', 'bv')
     stage12_jobs = []
     stage12_meta = []
-    projector_ranks = {}
-    stage12_rank_load = {rank: 0 for rank in active_ranks}
-    auto_split_sites = set()
-    if parallelism == 'auto':
-        spare_ranks = max(0, len(active_ranks) - len(sites_proj))
-        auto_split_sites.update(sites_proj[:spare_ranks])
-
-    def _least_loaded_stage12_rank(preferred=None):
-        min_load = min(stage12_rank_load.values())
-        candidates = [rank for rank in active_ranks
-                      if stage12_rank_load[rank] == min_load]
-        rank = preferred if preferred in candidates else candidates[0]
-        stage12_rank_load[rank] += 1
-        return rank
-
-    def stage12_job(rank, site, job_pairs, ts_args):
+    for i, p, rank in stage12_ranks:
+        site = sites_proj[i]
+        job_pairs = pairs if p is None else (pairs[p],)
+        tl, tr, bl, br = (env.nn_site(site, d=d)
+                          for d in ((0, 0), (0, 1), (1, 0), (1, 1)))
+        args = [
+            env[tl].l, env[tl].tl, env[tl].t, env.psi[tl],
+            env[bl].b, env[bl].bl, env[bl].l, env.psi[bl],
+            env[tr].t, env[tr].tr, env[tr].r, env.psi[tr],
+            env[br].r, env[br].br, env[br].b, env.psi[br],
+        ]
         extra = {'move': move, 'pairs': job_pairs,
                  'opts_svd': opts_svd, 'kwargs': kw_proj}
-        args = list(ts_args)
+        if opts.partial_svd:
+            extra['count_k_capped'] = True
+        if predict:
+            # previous projectors live in main; same rule and fallback as the serial path
+            extra['k_blocks'] = [env._predict_pair_k_block(*_projector_pair_sites(env, site, pair), opts)
+                                 for pair in job_pairs]
         if opts.si_enabled:
             from ._env_ctm_SI_projectors import SI_state
             extra['opts_si'] = opts.opts_si
@@ -1116,29 +1449,11 @@ def update_core_AD_(env, opts, move, devices):
                              getattr(env.si_Y[s0], name0)))
         stage12_jobs.append((rank, extra, args))
         stage12_meta.append((site, job_pairs))
-        for pair in job_pairs:
-            projector_ranks[(site, pair)] = rank
-
-    for site in sites_proj:
-        tl, tr, bl, br = (env.nn_site(site, d=d)
-                          for d in ((0, 0), (0, 1), (1, 0), (1, 1)))
-        ts_args = [
-            env[tl].l, env[tl].tl, env[tl].t, env.psi[tl],
-            env[bl].b, env[bl].bl, env[bl].l, env.psi[bl],
-            env[tr].t, env[tr].tr, env[tr].r, env.psi[tr],
-            env[br].r, env[br].br, env[br].b, env.psi[br],
-        ]
-        split_projectors = use_intra_jobs and (
-            parallelism == 'intra_site' or site in auto_split_sites)
-        if split_projectors:
-            for pair in pairs:
-                rank = _least_loaded_stage12_rank()
-                stage12_job(rank, site, (pair,), ts_args)
-        else:
-            rank = _least_loaded_stage12_rank(_rank_for(site))
-            stage12_job(rank, site, pairs, ts_args)
-    stage12_results, stage12_info = _stage_apply_batched(
+    stage12_results, stage12_info, stage12_kcap = _stage_apply_batched(
         pool, 'stage12', stage12_jobs, return_info=True)
+    if opts.partial_svd:
+        env.k_capped = getattr(env, 'k_capped', 0) + sum(c or 0 for c, _ in stage12_kcap)
+        env.k_fallback = getattr(env, 'k_fallback', 0) + sum(f or 0 for _, f in stage12_kcap)
 
     for (site, job_pairs), outs, info in zip(
             stage12_meta, stage12_results, stage12_info):
@@ -1163,29 +1478,10 @@ def update_core_AD_(env, opts, move, devices):
     # env tensors, and writes only happen in the assignment loop after
     # all dispatches have returned -- so reads/writes don't race.
     sub_moves = 'lr' if move == 'h' else 'tb'
-    stage3_jobs = []
-    stage3_meta = []
-    stage3_rank_load = {rank: 0 for rank in active_ranks}
-    for site in sites_proj:
-        for mv in sub_moves:
-            args = list(update_env_fetch_args(site, env, mv))
-            if use_intra_jobs:
-                projector_pair = {
-                    'l': 'lh', 'r': 'rh', 't': 'tv', 'b': 'bv'
-                }[mv]
-                producer_rank = projector_ranks[(site, projector_pair)]
-                min_load = min(stage3_rank_load.values())
-                least_loaded = [
-                    rank for rank in active_ranks
-                    if stage3_rank_load[rank] == min_load
-                ]
-                rank = (producer_rank if producer_rank in least_loaded
-                        else least_loaded[0])
-                stage3_rank_load[rank] += 1
-            else:
-                rank = _rank_for(site)
-            stage3_jobs.append((rank, {'move': mv}, args))
-            stage3_meta.append((site, mv))
+    stage3_meta = [(site, mv) for site in sites_proj for mv in sub_moves]
+    stage3_jobs = [(rank, {'move': mv},
+                    list(update_env_fetch_args(site, env, mv)))
+                   for (site, mv), rank in zip(stage3_meta, stage3_ranks)]
     stage3_results = _stage_apply_batched(pool, 'stage3', stage3_jobs)
     for (site, mv), outs in zip(stage3_meta, stage3_results):
         _assign_stage3_outs(env, site, mv, outs)
@@ -1260,8 +1556,14 @@ def update_AD_(env, opts_svd=None, moves=None, method=None, devices=None,
     devices = list(opts.devices) if opts.devices else None
     if devices is None:
         raise YastnError("update_AD_ requires a non-empty devices list.")
+    env.k_capped = 0  # partial-SVD sectors cut at the solver's k this sweep, see linalg._count_k_capped
+    env.k_fallback = 0  # pairs redone at the fixed k because the predicted k was capped
     for mv in opts.moves:
         update_core_AD_(env, opts, mv, devices)
+    if opts.partial_svd and not opts.si_enabled:
+        log.info("CTM k-capped sectors %d", env.k_capped)
+        if opts.predict_k_block:
+            log.info("CTM k_block fallback pairs %d", env.k_fallback)
     return env
 
 
