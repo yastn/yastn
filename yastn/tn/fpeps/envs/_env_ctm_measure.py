@@ -223,7 +223,7 @@ def _nn_half(env, side, slicing):
     return contract
 
 
-def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
+def measure_2x2(self, *operators, sites=None, slicing=None, contraction_order='pairs') -> float:
     r"""
     Calculate expectation value of a product of local operators
     in a :math:`2 \times 2` window within the CTM environment.
@@ -240,17 +240,23 @@ def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
     slicing: int | None
         If positive, partition each of the left and right CTM boundary bonds
         into slices of at most this many multiplicities, summed across sectors.
-        Whole irreps are retained for non-Abelian symmetries. Contract each
-        pair of slices separately and sum the numerator and denominator before
-        taking their ratio. This reduces intermediate storage at the cost of
-        repeated contractions. Numerator and denominator share unchanged corners;
-        a local right-corner cache retains at most 64 MiB of tensor data.
+        Whole irreps are retained for non-Abelian symmetries.
         The default, None, contracts the window with full boundaries.
         Autograd is supported, but its saved intermediates can limit memory savings.
+
+    contraction_order: str
+        With slicing, ``'pairs'`` closes every left/right slice pair and caches
+        up to 64 MiB of right corners. ``'halves'`` sums left slices into one
+        tensor with two full open legs, then closes it against each right slice.
+        The norm and operator layers are evaluated separately. Reducing the
+        slice width limits corner storage, but does not shrink the left half.
+        With full boundaries, the two orders join rows or columns, respectively.
     """
     if sites is None or len(operators) != len(sites):
         raise YastnError("Number of operators and sites should match.")
     _validate_slicing_width(slicing)
+    if contraction_order not in ('pairs', 'halves'):
+        raise YastnError("contraction_order must be 'pairs' or 'halves'.")
 
     # unpack operators if operators provided as a Lattice or dict
     operators = [op[site] if not isinstance(op, Tensor) else op for op, site in zip(operators, sites)]
@@ -283,7 +289,7 @@ def measure_2x2(self, *operators, sites=None, slicing=None) -> float:
             decorated[site] = copy(ten)
             decorated[site].swaps = dict(ten.swaps)
     sign = insert_operator_product_(decorated, operators, sites, tl, self.f_ordered)
-    val_no, val_op = _contract_2x2(self, tens, decorated, window, slicing)
+    val_no, val_op = _contract_2x2(self, tens, decorated, window, slicing, contraction_order)
     return sign * val_op / val_no
 
 
@@ -312,7 +318,7 @@ def _boundary_slices(a, b, axes, width):
 _2X2_CORNER_CACHE_BYTES = 64 << 20
 
 
-def _contract_2x2(env, tens, decorated, window, slicing):
+def _contract_2x2(env, tens, decorated, window, slicing, contraction_order):
     """Contract the norm and operator layers of the same four-corner window."""
     tl, tr, br, bl = window
     top_left = env[tl].tl @ env[tl].t
@@ -339,6 +345,8 @@ def _contract_2x2(env, tens, decorated, window, slicing):
         return tensordot(vec, layer[site], axes=axes).fuse_legs(axes=fusion)
 
     def close(tl, tr, br, bl):
+        if contraction_order == 'halves':
+            return tensordot(bl @ tl, tr @ br, axes=((0, 1), (1, 0))).to_number()
         return vdot(tl @ tr, tensordot(bl, br, axes=(0, 1)), conj=(0, 0))
 
     if slicing is None:
@@ -362,6 +370,35 @@ def _contract_2x2(env, tens, decorated, window, slicing):
 
     left_starts, left_edges = _boundary_slices(env[tl].l, env[bl].l, (0, 2), slicing)
     right_starts, right_edges = _boundary_slices(env[tr].r, env[br].r, (2, 0), slicing)
+    if contraction_order == 'halves':
+        def close_layer(layer):
+            left = None
+            for start in left_starts:
+                edges = left_edges(start)
+                if all(edge.size for edge in edges):
+                    top, bottom = (corner(name, vec, layer) for name, vec in left_vectors(*edges))
+                    left = _accumulate_tensordot(left, bottom, top, axes=(1, 0))
+                    del top, bottom
+            if left is None:
+                return 0
+            result = 0
+            for start in right_starts:
+                edges = right_edges(start)
+                if all(edge.size for edge in edges):
+                    vectors = right_vectors(*edges)
+                    name, vec = next(vectors)
+                    top = corner(name, vec, layer)
+                    # Left exposes (bottom, top). Close the top before building the bottom.
+                    partial = _accumulate_tensordot(None, left, top, axes=(1, 0))
+                    del top, vec
+                    name, vec = next(vectors)
+                    bottom = corner(name, vec, layer)
+                    result = result + tensordot(partial, bottom, axes=((0, 1), (1, 0))).to_number()
+                    del partial, bottom, vec, vectors
+            return result
+
+        return close_layer(tens), close_layer(decorated)
+
     result, result_op = 0, 0
     cache, cache_bytes = {}, 0
     for left_start in left_starts:

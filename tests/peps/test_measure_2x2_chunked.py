@@ -34,7 +34,8 @@ def _random_env(config_kwargs, sym='dense', single_layer=False):
 
 
 @pytest.mark.parametrize('sym', ['dense', 'U1', 'SU2', 'SU2xU1'])
-def test_measure_2x2_chunked(config_kwargs, sym):
+@pytest.mark.parametrize('order', ['pairs', 'halves'])
+def test_measure_2x2_chunked(config_kwargs, sym, order):
     env, ops, tensor = _random_env(config_kwargs, sym)
     original = tensor.clone()
     if sym == 'dense':
@@ -49,17 +50,18 @@ def test_measure_2x2_chunked(config_kwargs, sym):
     for sites in (((0, 0), (1, 1)), ((1, 1), (0, 0)), ((0, 1), (0, 1))):
         reference = env.measure_2x2(*operators, sites=sites)
         assert abs(reference.item()) > 1e-10
-        for slicing in (1, 2, 10):
-            actual = env.measure_2x2(*operators, sites=sites, slicing=slicing)
+        for slicing in (None, 1, 2, 10):
+            actual = env.measure_2x2(*operators, sites=sites, slicing=slicing, contraction_order=order)
             assert actual.item() == pytest.approx(reference.item(), rel=2e-10, abs=2e-11)
             checked += 1
-    assert checked == 9
+    assert checked == 12
     assert (tensor - original).norm().item() == 0
 
 
 @pytest.mark.parametrize('single_layer', [False, True])
 @pytest.mark.parametrize('sym', ['dense', 'SU2'])
-def test_measure_2x2_chunked_fused_boundary(config_kwargs, single_layer, sym):
+@pytest.mark.parametrize('order', ['pairs', 'halves'])
+def test_measure_2x2_chunked_fused_boundary(config_kwargs, single_layer, sym, order):
     env, ops, tensor = _random_env(config_kwargs, sym, single_layer=single_layer)
     env.reset_(init='dl')
     assert env[0, 0].l.get_legs(0).is_fused()
@@ -67,7 +69,7 @@ def test_measure_2x2_chunked_fused_boundary(config_kwargs, single_layer, sym):
     local = ops.S() if sym == 'SU2' else ops.sz()
     operators = (tensor * 0.7, tensor * 1.3) if single_layer else (local, local)
     reference = env.measure_2x2(*operators, sites=sites)
-    actual = env.measure_2x2(*operators, sites=sites, slicing=2)
+    actual = env.measure_2x2(*operators, sites=sites, slicing=2, contraction_order=order)
     assert actual.item() == pytest.approx(reference.item(), rel=2e-10, abs=2e-11)
 
 
@@ -117,8 +119,15 @@ def test_measure_2x2_invalid_chunk_size(config_kwargs, slicing):
         env.measure_2x2(ops.sz(), sites=((0, 0),), slicing=slicing)
 
 
+def test_measure_2x2_invalid_order(config_kwargs):
+    env, ops, _ = _random_env(config_kwargs)
+    with pytest.raises(yastn.YastnError, match='contraction_order'):
+        env.measure_2x2(ops.sz(), sites=((0, 0),), slicing=1, contraction_order='unknown')
+
+
 @pytest.mark.parametrize('sym', ['dense', 'SU2'])
-def test_measure_2x2_chunked_gradient(config_kwargs, sym):
+@pytest.mark.parametrize('order', ['pairs', 'halves'])
+def test_measure_2x2_chunked_gradient(config_kwargs, sym, order):
     if config_kwargs['backend'] not in ('torch', 'torch_cutensor'):
         pytest.skip('Torch autograd test.')
     import torch
@@ -130,7 +139,7 @@ def test_measure_2x2_chunked_gradient(config_kwargs, sym):
     local = ops.S() if sym == 'SU2' else ops.sz()
     reference = env.measure_2x2(local, local, sites=sites)
     ref_grad = torch.autograd.grad(reference.real, (tensor._data, edge._data))
-    actual = env.measure_2x2(local, local, sites=sites, slicing=2)
+    actual = env.measure_2x2(local, local, sites=sites, slicing=2, contraction_order=order)
     gradients = torch.autograd.grad(actual.real, (tensor._data, edge._data))
     assert actual.item() == pytest.approx(reference.item(), rel=1e-11)
     for found, expected in zip(gradients, ref_grad):
@@ -161,3 +170,34 @@ def test_measure_2x2_reuses_corners(config_kwargs, monkeypatch, cache_bytes):
     # Three chunks per side; only tl and br carry an operator.
     assert len(contractions) == (18 if cache_bytes else 36)
     assert sum(bool(c) for c in contractions) == (6 if cache_bytes else 12)
+
+
+def test_halves_closes_each_right_slice_once_per_layer(config_kwargs, monkeypatch):
+    env, ops, _ = _random_env(config_kwargs, sym='SU2')
+    raw = []
+    corners = 0
+    original_contract = measure._contract_2x2
+    original_dot = measure.tensordot
+
+    def record_layers(*args):
+        result = original_contract(*args)
+        raw.append(tuple(x.item() for x in result))
+        return result
+
+    def record_dot(a, b, axes, **kwargs):
+        nonlocal corners
+        if isinstance(b, fpeps.DoublePepsTensor):
+            corners += 1
+        return original_dot(a, b, axes=axes, **kwargs)
+
+    monkeypatch.setattr(measure, '_contract_2x2', record_layers)
+    monkeypatch.setattr(measure, 'tensordot', record_dot)
+    local = ops.S()
+    sites = ((0, 0), (1, 1))
+    env.measure_2x2(local, local, sites=sites)
+    corners = 0
+    env.measure_2x2(local, local, sites=sites, slicing=1, contraction_order='halves')
+    # Three slices per side, two corners per slice, one pass for each layer.
+    assert corners == 24
+    assert all(abs(x) > 1e-10 for x in raw[0])
+    assert raw[1] == pytest.approx(raw[0], rel=2e-10, abs=2e-11)
