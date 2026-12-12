@@ -51,6 +51,27 @@ def test_symmetrized_svd_normalization(config_kwargs, normalize):
     assert ((N0 @ N1) * factor - expected.diag()).norm().item() < 1e-12
 
 
+@pytest.mark.parametrize('which', ['NN', 'BP'])
+def test_metric_initialization_sector_minimum(config_kwargs, which):
+    """Keep the weak spin-1 multiplet through metric truncation and the bond SVD."""
+    ops = yastn.operators.Spin12(sym='SU2', **config_kwargs)
+    geometry = fpeps.SquareLattice(dims=(2, 2), boundary='obc')
+    psi = fpeps.product_peps(geometry, ops.I())
+    env = fpeps.EnvNTU(psi, which='NN') if which == 'NN' else fpeps.EnvBP(psi, which='BP')
+    bond = geometry.bonds(dirn='h')[0]
+    gate = fpeps.gates.gate_nn_Heisenberg(1., 0.001, ops.I(), ops.S())._replace(sites=bond)
+    target = {(0,): 1, (2,): 1}
+    opts = {'D_total': 4, 'D_block': target, 'D_block_min': target}
+    if which == 'NN':
+        with pytest.raises(yastn.YastnError, match='ZMT bond elimination does not support D_block_min'):
+            fpeps.evolution_step_(env, [gate], opts_svd=[opts], initialization='ZMT3eat')
+    info, = fpeps.evolution_step_(env, [gate], opts_svd=opts, initialization='EAT',
+                                  pinv_cutoffs=(0.01,), max_iter=1)
+    assert 0 <= info.truncation_error < 0.01
+    leg = psi[bond[0]].get_legs(axes=3)
+    assert dict(zip(leg.t, leg.D)) == target
+
+
 def test_evolution(config_kwargs):
     """ Simulate purification of a small finite system to test evolution options and outputed info. """
     #

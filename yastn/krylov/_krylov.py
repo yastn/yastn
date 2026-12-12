@@ -373,6 +373,9 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
             D_block: int = float('inf')
                 largest number of singular values to keep in a single block. Default is to keep all.
 
+            D_block_min: int | dict = 0
+                Minimum reduced states per sector among the computed singular triples.
+
             largest_gap: bool
                 If ``True``, enlarge the truncation range specified by other arguments by shifting
                 the cut to the largest gap between to-be-truncated singular values across all blocks.
@@ -497,9 +500,12 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
         return np.rint(overlap_diag)
 
     # Relate dense singular vectors to charge sectors. Traverse singular vectors in descending order of magnitude.
+    minimum = kwargs.get('D_block_min', 0)
+    has_minimum = any(minimum.values()) if isinstance(minimum, dict) else bool(minimum)
+    early_reltol = 0 if has_minimum and kwargs.get('mask_f') is None else kwargs.get('reltol', 0)
     isvals = iter(range(len(S)-1,-1,-1))
     for i in isvals:
-        if S[i] < kwargs.get('reltol', 0) * S[-1]:
+        if S[i] < early_reltol * S[-1]:
             break # For finite reltol, this eliminates the kernel of A and its degeneracy
         # look-ahead at the dimension d of the degenerate subspace
         d = sum(S[i] - S[:i+1] < eps_multiplet)
@@ -606,6 +612,7 @@ def svds(A : Tensor, axes=(0, 1), k=1, ncv=None, tol=0, which='LM', v0=None, max
     Smask = truncation_mask(symS,
                             tol=kwargs.get('reltol', float('-inf')), tol_block=kwargs.get('reltol_block', float('-inf')),
                             D_total=kwargs.get('D_total', k), D_block=kwargs.get('D_block', float('inf')),
+                            D_block_min=minimum,
                             largest_gap=kwargs.get('largest_gap', False),
                             eps_multiplet=kwargs.get('eps_multiplet', None),
                             hermitian=kwargs.get('hermitian', False),

@@ -647,7 +647,9 @@ def test_conjugate_u1_sectors_and_boundary_degeneracy(config_kwargs):
     ('U1', {(-1,): (9., 7.), (0,): (10.,), (1,): (8., 6.)},
      {'D_total': 4, 'hermitian': True},
      {(-1,): 1, (0,): 1, (1,): 1}),
-], ids=('eps_multiplet', 'hermitian'))
+    ('U1', {(-1,): (1.,), (0,): (10., 8.), (1,): (6.,)},
+     {'D_total': 2, 'D_block_min': {(-1,): 1}}, {(-1,): 1, (0,): 1}),
+], ids=('eps_multiplet', 'hermitian', 'sector_minimum'))
 def test_si_truncation_policies_match_full_svd(
         config_kwargs, sym, spectra, policy, expected):
     """AI-generated test: SI honors symmetry-aware truncation policies."""

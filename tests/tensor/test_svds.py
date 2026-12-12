@@ -38,6 +38,17 @@ def test_svds_SU2xU1(config_kwargs):
     _run_svds_nonabelian(config_kwargs, 'SU2xU1')
 
 
+def test_svds_sector_minimum(config_kwargs):
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=(0, 1), D=(3, 3))
+    spectrum = yastn.zeros(config, legs=(leg.conj(), leg), isdiag=True)
+    spectrum.set_block(ts=(0, 0), val=[10., 2., 1.])
+    spectrum.set_block(ts=(1, 1), val=[4., 3., 0.5])
+    _, s, _ = yastn.svds(spectrum.diag(), D_total=2, reltol=0.5, D_block_min={(1,): 1})
+    assert dict(s.get_legs(0).tD) == {(0,): 1, (1,): 1}
+    assert s[1, 1].item() == pytest.approx(4.)
+
+
 def test_svds_zero_block(config_kwargs):
     """Partial SVD excludes a structurally present but zero-valued sector."""
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)

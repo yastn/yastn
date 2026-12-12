@@ -51,7 +51,7 @@ DEFAULT_FIX_SIGNS = True
 
 # Truncation keys the SI projector path forwards to ``truncation_mask``.
 # Narrower than the full opts_svd since SI path always uses full-rank SVD.
-SI_TRUNCATION_KEYS = ('tol', 'tol_block', 'D_block', 'D_total', 'largest_gap',
+SI_TRUNCATION_KEYS = ('tol', 'tol_block', 'D_block', 'D_block_min', 'D_total', 'largest_gap',
                       'eps_multiplet', 'hermitian', 'mask_f')
 
 # Keys that are meaningful to CTM but are not svd_with_truncation arguments,

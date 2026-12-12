@@ -115,7 +115,7 @@ def evolution_step_(env, gates, opts_svd, method='mpo', fix_metric=0,
             * ``pinv_cutoffs`` dict with optimal pinv_cutoffs for methods where pinv appears.
             * ``normalization_factor`` largest retained singular value removed by the final bond normalization, as a Python float; 1.0 for bipartite truncation, which does not perform this normalization. Excludes rescaling in environment hooks and is not the norm of the full PEPS. Also accessible as ``norm_S``.
     """
-    _validate_metric_options(env, fix_metric, initialization, max_iter)
+    _validate_metric_options(env, fix_metric, initialization, max_iter, opts_svd)
     psi = env.psi
     if isinstance(psi, Peps2Layers):
         psi = psi.ket
@@ -215,7 +215,7 @@ def truncate_(env, opts_svd, bond=None,
             * ``pinv_cutoffs`` dict with optimal pinv_cutoffs for methods where pinv appears.
             * ``normalization_factor`` largest retained singular value removed by the final bond normalization, as a Python float; 1.0 for bipartite truncation, which does not perform this normalization. Excludes rescaling in environment hooks and is not the norm of the full PEPS. Also accessible as ``norm_S``.
     """
-    _validate_metric_options(env, fix_metric, initialization, max_iter)
+    _validate_metric_options(env, fix_metric, initialization, max_iter, opts_svd)
     psi = env.psi
     if isinstance(psi, Peps2Layers):
         psi = psi.ket  # to make it work with EnvCTM and EnvBP
@@ -554,7 +554,12 @@ def initial_truncation_ZMT3(R0, R1, fgf, opts_svd:dict, fRR, RRgRR, pinv_cutoffs
     return (MA, MB), error2, loopiness
 
 
-def _validate_metric_options(env, fix_metric, initialization, max_iter):
+def _validate_metric_options(env, fix_metric, initialization, max_iter, opts_svd):
+    if 'ZMT' in initialization:
+        for opts in (opts_svd,) if isinstance(opts_svd, dict) else opts_svd:
+            minimum = opts.get('D_block_min', 0)
+            if opts.get('mask_f') is None and (any(minimum.values()) if isinstance(minimum, dict) else minimum):
+                raise YastnError('ZMT bond elimination does not support D_block_min. Use EAT or SVD initialization.')
     if getattr(env, 'metric_slicing', None) is not None:
         if fix_metric is not None:
             raise YastnError('Streamed NTU metrics require fix_metric=None; full metric eigh is unavailable.')
@@ -691,6 +696,17 @@ def truncate_optimize_(g, R0, R1, opts_svd, fix_metric, pinv_cutoffs, max_iter, 
     return M0, M1, info
 
 
+def _eigh_bond_metric_factor(F, cutoff, opts_svd):
+    """Keep the requested bond sectors available to the weighted SVD."""
+    minimum = opts_svd.get('D_block_min', 0)
+    if not minimum or opts_svd.get('mask_f') is not None:
+        return F.eigh_with_truncation(axes=(0, 1), tol=cutoff)
+    # Match the charge convention of the bond SVD for non-self-dual sectors.
+    S, U = F.eigh_with_truncation(axes=(0, 1), sU=F.s[1], tol=cutoff, D_block_min=minimum)
+    # A sector minimum can retain null or negative metric eigenvalues.
+    return S.clip(a_min=0), U
+
+
 def truncate_bipartite_(g, R0, R1, opts_svd, pinv_cutoffs, info):
     #
     E0, E1 = g.gL, g.gR
@@ -705,8 +721,8 @@ def truncate_bipartite_(g, R0, R1, opts_svd, pinv_cutoffs, info):
     F1 = R1 @ E1 @ R1.H
     #
     min_pinv_cutoff = min(pinv_cutoffs)
-    S0, U0 = F0.eigh_with_truncation(axes=(0, 1), tol=min_pinv_cutoff)
-    S1, U1 = F1.eigh_with_truncation(axes=(0, 1), tol=min_pinv_cutoff)
+    S0, U0 = _eigh_bond_metric_factor(F0, min_pinv_cutoff, opts_svd)
+    S1, U1 = _eigh_bond_metric_factor(F1, min_pinv_cutoff, opts_svd)
     #
     (W0, W1), _ = symmetrized_svd(S0.sqrt() @ U0.H, U1 @ S1.sqrt(), opts_svd, normalize=False)
     p0, p1 = R0 @ U0, U1.H @ R1
@@ -830,8 +846,8 @@ def initial_truncation_EAT(R0, R1, fgf, fRR, RRgRR, opts_svd, pinv_cutoffs):
     F1 = R1 @ G1 @ R1.H
     #
     min_pinv_cutoff = min(pinv_cutoffs)
-    S0, U0 = F0.eigh_with_truncation(axes=(0, 1), tol=min_pinv_cutoff)
-    S1, U1 = F1.eigh_with_truncation(axes=(0, 1), tol=min_pinv_cutoff)
+    S0, U0 = _eigh_bond_metric_factor(F0, min_pinv_cutoff, opts_svd)
+    S1, U1 = _eigh_bond_metric_factor(F1, min_pinv_cutoff, opts_svd)
     #
     (W0, W1), _ = symmetrized_svd(S0.sqrt() @ U0.H, U1 @ S1.sqrt(), opts_svd, normalize=False)
     p0, p1 = R0 @ U0, U1.H @ R1
