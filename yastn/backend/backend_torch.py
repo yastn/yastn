@@ -441,7 +441,7 @@ def fix_svd_signs(Udata, Vhdata, meta):
         Utemp = Udata[slU].reshape(DU)
         Vtemp = Vhdata[slV].reshape(DV)
         Utemp_amp = Uamp[slU].reshape(DU)
-        ii = torch.argmax(Utemp_amp, dim=0, keepdims=True)
+        ii = torch.argmax(Utemp_amp, dim=0, keepdim=True)
         phase = torch.take_along_dim(Utemp, ii, dim=0)
         phase = phase / abs(phase)
         Ud[slU].reshape(DU)[:] = Utemp * phase.conj().reshape(1, -1)
