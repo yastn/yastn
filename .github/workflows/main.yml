@@ -50,7 +50,7 @@ jobs:
       - name: setup deps
         run: |
             pip install ".[test]";
-            pip install flake8 "pylint~=3.3";
+            pip install flake8 "pylint~=4.2";
 
       - name: static analysis flake8
         # rules are configured in .flake8
@@ -91,7 +91,7 @@ jobs:
 
       - name: setup deps
         run: |
-          pip install flake8 "pylint~=3.3";
+          pip install flake8 "pylint~=4.2";
           pip install numpy scipy
           pip install .[test]
 

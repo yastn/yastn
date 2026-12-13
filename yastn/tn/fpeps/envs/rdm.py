@@ -98,7 +98,8 @@ def _append_vec_bl_open(Ac, A, vecbl):
 
 
 # utility functions to regularize RDMs and log warnings in case of unphysical RDMs
-def _normalize_and_regularize_rdm(rdm, order : str="interleaved", pos_def=False, who=None, verbosity=0, **kwargs):
+def _normalize_and_regularize_rdm(rdm, order : str="interleaved", pos_def=False, who=None, verbosity=0,
+                                  conj_swap=None, **kwargs):
     r"""
     Regularize reduced density matrix (RDM).
 
@@ -106,29 +107,31 @@ def _normalize_and_regularize_rdm(rdm, order : str="interleaved", pos_def=False,
         order: Index convention of RDM. `"interleaved"` for `[s0, s0', s1, s1', ...]`
         where s_i,s_i' is bra,ket pair. `"braket"` for `[s0,s1,...,s0',s1',...]` with all "bra" indices first
         followed by "ket" indices.
+        verbosity: If positive, log the trace, the norm, and the norm of the anti-Hermitian part of the RDM
+        before normalization.
+        conj_swap: Axes of swap gates relating the fermionic RDM to its conjugate transpose, if its sign convention
+        requires them. Used only for logging.
     """
     assert rdm.ndim % 2 == 0, "invalid rank of RDM"
     nsites = rdm.ndim // 2
 
     if order=="interleaved":
         trace_order= (tuple(2*i for i in range(nsites)),tuple(2*i+1 for i in range(nsites)))
+        conj_order = sum(zip(trace_order[1], trace_order[0]), ())
     elif order=="braket":
         trace_order= (tuple(i for i in range(nsites)),tuple(i+nsites for i in range(nsites)))
+        conj_order = trace_order[1] + trace_order[0]
     else:
         raise ValueError(f"order {order} not implemented.")
 
     rdm_norm= rdm.trace(axes=trace_order).to_number()
-    # turn RDM into a matrix
-    # rdm_asym = 0.5 * (rdm - rdm.conj().transpose(axes=conj_order))
-    # rdm = 0.5 * (rdm + rdm.conj().transpose(axes=conj_order))
-
-    # # given enforced symmetry of rdm, the trace has to be real
-    # rdm_norm= rdm.trace(axes=trace_order).to_number().real
-    # if verbosity > 0:
-    #     log.info(f"{who} trace(rdm_sym) {rdm_norm} 2-norm(rdm_sym) {rdm.norm()} 2-norm(rdm_asym) {rdm_asym.norm()}")
-    # if pos_def:
-    #     # shift spectrum such that RDM is non-negative
-    #     raise NotImplementedError()
+    if verbosity > 0:
+        rdm_d = rdm.detach()
+        rdm_conj = rdm_d.conj().transpose(axes=conj_order)
+        if conj_swap is not None:
+            rdm_conj = rdm_conj.swap_gate(axes=conj_swap)
+        rdm_asym = 0.5 * (rdm_d - rdm_conj)
+        log.info(f"{who} trace(rdm) {rdm_norm} 2-norm(rdm) {rdm_d.norm()} 2-norm(rdm_asym) {rdm_asym.norm()}")
 
     rdm = rdm/rdm_norm
     return rdm, rdm_norm
@@ -235,7 +238,7 @@ def rdm1x1(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple[Tensor, Scala
     rdm = trace_aux(rdm, 0, swap=False)
 
     # assert rdm.ndim == 2
-    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm1x1.__name__)
+    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm1x1.__name__, verbosity=kwargs.get('verbosity', 0))
 
     return rdm, rdm_norm
 
@@ -292,7 +295,7 @@ def rdm1x2(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple[Tensor, Scala
     # left or top site needs to be swapped with the physical legs
     rdm = trace_aux(rdm, 0, swap=True)
     rdm = trace_aux(rdm, 2, swap=False)
-    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm1x2.__name__)
+    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm1x2.__name__, verbosity=kwargs.get('verbosity', 0))
 
     return rdm, rdm_norm
 
@@ -353,7 +356,7 @@ def rdm2x1(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple[Tensor, Scala
     rdm = res.unfuse_legs(axes=(0, 1))  # s0 s0' s1 s1'
     rdm = trace_aux(rdm, 0, swap=True)
     rdm = trace_aux(rdm, 2, swap=False)
-    rdm, rdm_norm= _normalize_and_regularize_rdm(rdm, who=rdm2x1.__name__)
+    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm2x1.__name__, verbosity=kwargs.get('verbosity', 0))
 
     return rdm, rdm_norm
 
@@ -532,7 +535,10 @@ def rdm2x2(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple[Tensor, Scala
     rdm = trace_aux(rdm, 6, swap=False)
 
     rdm = rdm.transpose(axes=(0, 1, 4, 5, 2, 3, 6, 7)) # s0 s0' s1 s1' s2 s2' s3 s3'
-    rdm, rdm_norm= _normalize_and_regularize_rdm(rdm, who=rdm2x2.__name__)
+    # in the sign convention used here, conjugation of a fermionic rdm gives swap gates
+    # [s0 s0'] X [s1 s1'] and [s2 s2'] X [s3 s3']
+    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm2x2.__name__, verbosity=kwargs.get('verbosity', 0),
+                                                  conj_swap=((0, 1), (2, 3), (4, 5), (6, 7)))
     return rdm, rdm_norm
 
 def rdm2x2_diagonal(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple[Tensor, Scalar]:
@@ -606,7 +612,7 @@ def rdm2x2_diagonal(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple[Tens
     rdm = res.unfuse_legs(axes=(0, 1))  # s0 s0' s3 s3'
     rdm = trace_aux(rdm, 0, swap=True)
     rdm = trace_aux(rdm, 2, swap=False)
-    rdm, rdm_norm= _normalize_and_regularize_rdm(rdm, who=rdm2x2_diagonal.__name__)
+    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm2x2_diagonal.__name__, verbosity=kwargs.get('verbosity', 0))
 
     return rdm, rdm_norm
 
@@ -681,7 +687,7 @@ def rdm2x2_anti_diagonal(s0 : Site, psi : Peps, env : EnvCTM, **kwargs) -> tuple
     rdm = trace_aux(rdm, 2, swap=True)
 
     rdm = rdm.transpose(axes=(2, 3, 0, 1)) # s1 s1' s2 s2'
-    rdm, rdm_norm= _normalize_and_regularize_rdm(rdm, who=rdm2x2_anti_diagonal.__name__)
+    rdm, rdm_norm = _normalize_and_regularize_rdm(rdm, who=rdm2x2_anti_diagonal.__name__, verbosity=kwargs.get('verbosity', 0))
 
     return rdm, rdm_norm
 
