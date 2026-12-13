@@ -254,5 +254,34 @@ def test_env_precompute_cache(config_kwargs, tol=1e-12):
         assert (env.F[key] - ref_env.F[key]).norm() < tol * ref_env.F[key].norm()
 
 
+def test_env_precompute_Heff(config_kwargs, tol=1e-12):
+    """
+    With precompute=True, Heff1 and Heff2 accept tensors with legs fused by pre_1site and pre_2site, or not fused;
+    the result has the same legs as the input, and agrees with precompute=False.
+    """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 6
+    I, _, H = fermions_nn_hopping(ops, N, t=-1.0, mu=-0.3)
+    H = 0.7 * H  # non-trivial factor
+    bra = mps.random_mps(I, n=3, D_total=6)
+    ket = mps.random_mps(I, n=3, D_total=5)
+    env = mps.Env(bra, [H, ket], precompute=True).setup_(to='first').setup_(to='last')
+    ref_env = mps.Env(bra, [H, ket]).setup_(to='first').setup_(to='last')
+    #
+    for n in range(N):
+        ref = ref_env.Heff1(ket[n], n)
+        assert (env.Heff1(ket[n], n) - ref).norm() < tol * ref.norm()
+        out = env.Heff1(ket.pre_1site(n, precompute=True), n)
+        assert (out - ref.fuse_legs(axes=(0, (1, 2)))).norm() < tol * ref.norm()
+    #
+    for bd in ket.sweep(to='last', dl=1):
+        bd = (bd, bd + 1)
+        AA = ket.pre_2site(bd)
+        ref = ref_env.Heff2(AA, bd)
+        assert (env.Heff2(AA, bd) - ref).norm() < tol * ref.norm()
+        out = env.Heff2(ket.pre_2site(bd, precompute=True), bd)
+        assert (out - ref.fuse_legs(axes=((0, 1), (2, 3)))).norm() < tol * ref.norm()
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

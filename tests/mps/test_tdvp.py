@@ -430,13 +430,16 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
         vref = exact_evolution(Hd, vpsi / np.linalg.norm(vpsi), T)
         assert np.linalg.norm(dense_state(phi, leg) - vref) < 1e-4
     #
-    # new Schmidt values would be below tol: no 2-site update, so 12site reproduces 1site
-    phi1 = psi2.copy()
-    list(mps.tdvp_(phi1, H2, **{**opts, 'method': '1site'}))
-    phi = psi2.copy()
-    list(mps.tdvp_(phi, H2, opts_svd={'tol': 1.0, 'D_total': 8}, **opts))
-    assert phi.get_bond_dimensions() == psi2.get_bond_dimensions()
-    assert (phi - phi1).norm() < tol
+    # new Schmidt values would be below tol: no 2-site update, so 12site reproduces 1site;
+    # for MPO (purification), it is decided by the current Schmidt values being below tol
+    rho2 = mps.random_mpo(I2, D_total=2).canonize_(to='first')
+    for psi in (psi2, rho2):
+        phi1 = psi.copy()
+        list(mps.tdvp_(phi1, H2, **{**opts, 'method': '1site'}))
+        phi = psi.copy()
+        list(mps.tdvp_(phi, H2, opts_svd={'tol': 1.0, 'D_total': 8}, **opts))
+        assert phi.get_bond_dimensions() == psi.get_bond_dimensions()
+        assert (phi - phi1).norm() < tol
 
 
 def test_tdvp_12site_growth(config_kwargs):
