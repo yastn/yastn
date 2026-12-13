@@ -71,6 +71,7 @@ from __future__ import annotations
 import atexit
 import logging
 import queue
+import socket
 import threading
 import time
 
@@ -354,7 +355,9 @@ class _RemoteLink:
     def close(self):
         # The worker closes its end after 'shutdown'; the reader then ends.
         self.reader.join(timeout=10)
-        self.q.conn.close()
+        self.q.close()
+        if self.reader.is_alive():
+            self.reader.join(timeout=10)
 
 
 class _ConnQueue:
@@ -368,7 +371,20 @@ class _ConnQueue:
     def __init__(self, conn):
         self.conn = conn
         self._out = queue.Queue()
-        threading.Thread(target=self._feed, daemon=True).start()
+        self.sender = threading.Thread(target=self._feed, daemon=True)
+        self.sender.start()
+
+    _STOP = object()
+
+    def close(self):
+        if self.conn.closed:
+            return
+        # Let queued replies drain, then interrupt any blocked send or read.
+        self._out.put(self._STOP)
+        self.sender.join(timeout=1)
+        _shutdown_socket(self.conn)
+        self.sender.join(timeout=1)
+        self.conn.close()
 
     def put(self, obj):
         self._out.put(obj)
@@ -384,28 +400,38 @@ class _ConnQueue:
 
     def _feed(self):
         try:
-            while True:
-                frames = _dumps_portable(self._out.get())
-                self.conn.send([frame.nbytes for frame in frames])
-                for frame in frames:
-                    self.conn.send_bytes(frame)
+            while (obj := self._out.get()) is not self._STOP:
+                self._send(obj)
+                del obj  # release tensors before blocking for the next job
         except OSError:
-            return
+            _shutdown_socket(self.conn)
         except Exception:
             # The message is lost: shut the socket down so both this side's
             # get() and the peer see EOF instead of waiting forever.
-            import socket
             import traceback
             traceback.print_exc()
-            with _socket_of(self.conn) as s:
-                s.shutdown(socket.SHUT_RDWR)
+            _shutdown_socket(self.conn)
+
+    def _send(self, obj):
+        frames = _dumps_portable(obj)
+        self.conn.send([frame.nbytes for frame in frames])
+        for frame in frames:
+            self.conn.send_bytes(frame)
+
+
+def _shutdown_socket(conn):
+    """Wake blocked connection I/O, including reads of partial frames."""
+    try:
+        with _socket_of(conn) as s:
+            s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already disconnected
 
 
 def _socket_of(conn):
     """A ``socket.socket`` on a duplicate of the descriptor of ``conn``
     (options and shutdown act on the shared connection)."""
     import os
-    import socket
     return socket.socket(fileno=os.dup(conn.fileno()))
 
 
@@ -413,7 +439,6 @@ def _keepalive(conn):
     """TCP keepalive on a connection to another node, so that a peer that
     disappears without closing the connection ends the blocked reader
     (and the pool reports the worker as dead) instead of hanging."""
-    import socket
     with _socket_of(conn) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         for opt, val in (('TCP_KEEPIDLE', 60), ('TCP_KEEPINTVL', 10), ('TCP_KEEPCNT', 6)):
@@ -438,7 +463,7 @@ def _dumps_portable(obj):
     return [buf.getbuffer(), *(b.raw() for b in buffers)]
 
 
-def serve_workers(port, host='0.0.0.0'):
+def serve_workers(port, host='0.0.0.0', *, auth_timeout=30.0):
     """Host remote CTM workers on this node, until killed.
 
     Each pool connection (device ``'<this host>:<port>/cuda:k'``) gets its
@@ -451,9 +476,9 @@ def serve_workers(port, host='0.0.0.0'):
     the address to listen on. A connection is authenticated with that key
     when it opens; afterwards it carries plain pickles, so run this on a
     trusted network only. A connection that fails or stalls the
-    authentication is dropped without affecting the others.
+    authentication is dropped without affecting the others. The entire
+    handshake has a deadline of ``auth_timeout`` seconds (default 30).
     """
-    import threading
     import torch.multiprocessing as _mp
     from multiprocessing.connection import (
         AuthenticationError, Listener, answer_challenge, deliver_challenge)
@@ -461,16 +486,21 @@ def serve_workers(port, host='0.0.0.0'):
     key = _authkey()
 
     def start(conn):  # in its own thread: a stalled handshake blocks only this connection
-        try:
-            deliver_challenge(conn, key)
-            answer_challenge(conn, key)
-        except (AuthenticationError, EOFError, OSError) as e:
-            log.warning("serve_workers: dropped a connection that failed to authenticate (%r)", e)
-            conn.close()
-            return
-        _keepalive(conn)
-        mctx.Process(target=_remote_worker_main, args=(conn,), daemon=False).start()
-        conn.close()  # the child holds its own duplicate
+        # A poll before recv cannot bound a partially delivered challenge.
+        with conn:
+            timer = threading.Timer(auth_timeout, _shutdown_socket, args=(conn,))
+            timer.start()
+            try:
+                deliver_challenge(conn, key)
+                answer_challenge(conn, key)
+            except (AuthenticationError, EOFError, OSError) as e:
+                log.warning("serve_workers: authentication failed or timed out (%r)", e)
+                return
+            finally:
+                timer.cancel()
+                timer.join()  # never let a timer touch a handed-off connection
+            _keepalive(conn)
+            mctx.Process(target=_remote_worker_main, args=(conn,), daemon=False).start()
 
     with Listener((host, port)) as listener:  # authenticated in start(), same protocol as authkey=
         while True:
@@ -484,10 +514,13 @@ def serve_workers(port, host='0.0.0.0'):
 def _remote_worker_main(conn):
     """Entry of a worker spawned by :func:`serve_workers`."""
     q = _ConnQueue(conn)
-    (rank, device, config_desc, sys_path, forward_logs, log_level,
-     logger_levels, gpu_share) = q.get()
-    _worker_main(rank, device, config_desc, q, q, sys_path,
-                 q if forward_logs else None, log_level, logger_levels, gpu_share)
+    try:
+        (rank, device, config_desc, sys_path, forward_logs, log_level,
+         logger_levels, gpu_share) = q.get()
+        _worker_main(rank, device, config_desc, q, q, sys_path,
+                     q if forward_logs else None, log_level, logger_levels, gpu_share)
+    finally:
+        q.close()
 
 
 def get_or_create_pool(devices, config):

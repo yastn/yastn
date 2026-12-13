@@ -234,13 +234,28 @@ def test_assign_jobs_balances_load(n_sites, n_ranks, n_split):
 
 
 def test_device_multiplier_keeps_repeated_workers():
-    """'dev*k' asks for k workers on one device; a CUDA device, local or remote, gets the largest count
-    any of its entries asks for (plain repeats add nothing); CPU entries are separate ranks."""
+    """Multipliers expand in place and every entry contributes a rank."""
     from yastn.tn.fpeps.envs._ctm_opts import _normalize_devices
     assert _normalize_devices(["cuda*2", "cuda:1", "cuda:1", "h:1/cuda:0*2", "h:1/cuda"]) == (
-        "cuda:0", "cuda:0", "cuda:1", "h:1/cuda:0", "h:1/cuda:0")
-    assert _normalize_devices(["cuda:0", "cuda:0*2", "cuda:00"]) == ("cuda:0", "cuda:0")
-    assert _normalize_devices(["cpu", "cpu*2", "h:1/cuda", "h:1/cuda:0"]) == ("cpu", "cpu", "cpu", "h:1/cuda:0")
+        "cuda:0", "cuda:0", "cuda:1", "cuda:1", "h:1/cuda:0", "h:1/cuda:0", "h:1/cuda:0")
+    assert _normalize_devices(["cuda:0", "cuda:0*2", "cuda:00"]) == ("cuda:0",) * 4
+    assert _normalize_devices(["cpu", "cpu*2", "h:1/cuda", "h:1/cuda:0"]) == ("cpu",) * 3 + ("h:1/cuda:0",) * 2
+    with pytest.raises(yastn.YastnError, match="positive"):
+        _normalize_devices(["cpu", "cuda:0*0"])
+
+
+@pytest.mark.parametrize("dev", ["cuda:0", "h:1/cuda:0"])
+def test_shared_gpu_survives_fixed_point_dispatch(monkeypatch, dev):
+    from types import SimpleNamespace
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    from yastn.tn.fpeps.envs._ctm_opts import make_ctm_opts, make_fixed_point_opts
+    opts = make_ctm_opts(devices=[dev + "*2"])
+    assert make_ctm_opts(opts, max_sweeps=5).devices == (dev, dev)
+    fp = make_fixed_point_opts(devices=[dev, "cuda:1", dev])
+    seen = []
+    monkeypatch.setattr(dist, "update_core_AD_", lambda env, opts, move, devices: seen.append(tuple(devices)))
+    dist.fp_update_(SimpleNamespace(), fp.fp, devices=list(fp.devices))
+    assert seen == [(dev, "cuda:1", dev)] * len(fp.fp.moves)
 
 
 def test_non_ad_dist_rejects_remote_and_shared_gpu_devices():
@@ -284,10 +299,29 @@ def test_channel_failures_are_loud(monkeypatch):
         with pytest.raises(RuntimeError, match="ZeroDivisionError"):
             pool.wait(1)
     a, b = Pipe()
-    dist._ConnQueue(a).put(lambda: 0)  # not picklable
-    assert b.poll(30)
-    with pytest.raises(EOFError):
-        b.recv()
+    q = dist._ConnQueue(a)
+    try:
+        q.put(lambda: 0)  # not picklable
+        assert b.poll(30)
+        with pytest.raises(EOFError):
+            b.recv()
+    finally:
+        q.close()
+        b.close()
+
+
+def test_remote_queue_close_unblocks_sender():
+    from multiprocessing import Pipe
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    for size in (0, 8 * 1024 ** 2):
+        a, b = Pipe()
+        with b:
+            q = dist._ConnQueue(a)
+            if size:
+                q.put(bytes(size))  # peer never drains the socket
+            q.close()
+            assert not q.sender.is_alive()
+            assert a.closed
 
 
 def test_workers_sharing_a_gpu_get_an_mps_thread_limit(monkeypatch):
@@ -325,7 +359,7 @@ def test_remote_workers_match_local_forward_and_backward(monkeypatch):
         s.bind(("", 0))
         port = s.getsockname()[1]
     server = multiprocessing.get_context("spawn").Process(
-        target=dist.serve_workers, args=(port,))
+        target=dist.serve_workers, args=(port,), kwargs={"auth_timeout": 2})
     server.start()
     silent = None
     try:
@@ -338,6 +372,10 @@ def test_remote_workers_match_local_forward_and_backward(monkeypatch):
         socket.create_connection(("localhost", port)).close()
         with pytest.raises((AuthenticationError, EOFError, ConnectionError)):
             Client(("localhost", port), authkey=b"wrong")
+        silent.settimeout(6)
+        assert silent.recv(4096)  # server challenge
+        while silent.recv(4096):  # deadline must close even a silent client
+            pass
         base_env = _make_env(n_sites=2)
         outputs_ref, gradients_ref, _ = _run_update(
             base_env, move="h", parallelism="sites")
@@ -346,6 +384,10 @@ def test_remote_workers_match_local_forward_and_backward(monkeypatch):
             base_env, move="h", parallelism="sites",
             devices=("cpu", f"localhost:{port}/cpu"))
         assert {rank for rank, _ in jobs["stage12"]} == {0, 1}
+        remote = dist._pool.links[1]
+        dist._shutdown_pool_on_exit()
+        assert not remote.reader.is_alive()
+        assert not remote.q.sender.is_alive()
         for actual, expected in zip(outputs + gradients,
                                     outputs_ref + gradients_ref):
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)

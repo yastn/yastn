@@ -87,9 +87,8 @@ def _normalize_devices(devices):
     r"""Return a canonical device tuple without importing a tensor backend.
 
     ``'cuda'`` becomes ``'cuda:0'``, also as the local part of a remote entry ``'host:port/device'``.
-    ``'device*W'`` asks for W worker ranks on one device. A CUDA device (local or remote) gets the
-    largest number of ranks any of its entries asks for, at the position of its first entry, so a
-    plain repeat adds nothing. Every CPU entry is a separate rank.
+    Each entry is a rank. Expand ``'device*W'`` in place so normalizing an
+    expanded tuple again preserves both rank order and multiplicity.
     """
     if devices is None:
         return None
@@ -105,18 +104,13 @@ def _normalize_devices(devices):
         match = re.fullmatch(r'cuda:([0-9]+)', device)
         return f"cuda:{int(match.group(1))}" if match is not None else device
 
-    order, ranks = [], {}
+    out = []
     for value in devices:
         match = re.fullmatch(r'(.+)\*([0-9]+)', str(value))
         device, n = (match.group(1), int(match.group(2))) if match is not None else (str(value), 1)
-        device = canonical(device)
-        if re.search(r'(^|/)cuda:[0-9]+$', device):
-            if device not in ranks:
-                order.append(device)
-            ranks[device] = max(ranks.get(device, 0), n)
-        else:
-            order.extend([device] * n)
-    out = [d for device in order for d in [device] * ranks.get(device, 1)]
+        if n == 0:
+            raise YastnError("devices must have positive worker counts.")
+        out.extend([canonical(device)] * n)
     if not out:
         raise YastnError("devices must be a non-empty sequence, or None.")
     return tuple(out)
@@ -269,9 +263,9 @@ class CTMOpts:
     devices: tuple[str, ...] | None
         Devices for explicit distributed CTM paths. Ordinary :class:`EnvCTM`
         serial entry points do not dispatch based on this field. Entries are
-        stringified, bare ``'cuda'`` becomes ``'cuda:0'``, and repeated CUDA
-        devices are removed; repeated CPU entries remain separate worker ranks.
-        ``'cuda:0*2'`` deliberately places two worker ranks on one device; it
+        stringified and bare ``'cuda'`` becomes ``'cuda:0'``. Each entry is a
+        separate worker rank. In the AD pool, ``'cuda:0*2'`` is shorthand
+        for two consecutive ``'cuda:0'`` entries. Sharing a GPU
         pays off only with CUDA MPS running on the node (without MPS the processes
         time-slice the GPU and a sweep is slower). Remote workers are named
         ``'host:port/cuda:0'``, see ``_env_ctm_dist_mp_AD.serve_workers``.

@@ -121,7 +121,7 @@ directly as ``opts=`` instead of the two dicts. See :doc:`ctm_options`.
 Running on several devices
 --------------------------
 
-Passing ``devices=[...]`` with more than one entry routes the forward
+Requesting more than one worker through ``devices`` routes the forward
 convergence, the extra CTM step and the backward's vector-Jacobian products through the
 distributed CTM workers of :mod:`yastn.tn.fpeps.envs._env_ctm_dist_mp_AD`.
 The ``parallelism`` option controls their scheduling: ``'sites'`` keeps each
@@ -139,12 +139,16 @@ A device entry can also name
 
 * several workers on one GPU, ``'cuda:k*W'``: ``W`` worker processes share GPU ``k``.  This pays off
   only with NVIDIA MPS running on the node; each such worker limits itself to ``100 // W`` percent of the
-  GPU's threads (``CUDA_MPS_ACTIVE_THREAD_PERCENTAGE``) before it initialises CUDA.  A GPU listed more
-  than once, local or remote, gets the largest ``W`` among its entries, so a plain repeat adds no worker;
-  ``'cuda'`` means ``'cuda:0'``, also after ``host:port/``.  Every CPU entry is a separate worker.
+  GPU's threads (``CUDA_MPS_ACTIVE_THREAD_PERCENTAGE``) before it initialises CUDA.
+  Each entry counts as a worker, including repeated GPU names that earlier versions
+  deduplicated. For example, ``['cuda', 'cuda:0']`` and ``['cuda:0*2']`` both request
+  two workers on GPU 0. Counts add in list order for local and remote devices.
+  The non-AD pool rejects shared GPUs.
 * a worker on another node, ``'host:port/cuda:k'``.  The other node runs
   ``serve_workers(port)`` of ``yastn.tn.fpeps.envs._env_ctm_dist_mp_AD``, which spawns one worker
   per connection; both sides share the secret in the environment variable ``YASTN_DIST_CTM_AUTHKEY``.
+  The server closes connections that fail to authenticate within 30 seconds.
+  Set ``serve_workers(port, auth_timeout=...)`` to change this deadline in seconds.
   The secret authenticates a connection when it opens; the connection then carries plain pickles,
   so use this on a trusted network only.
   Local workers exchange tensors through CUDA IPC, remote ones over the connection.
