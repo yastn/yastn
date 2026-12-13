@@ -45,8 +45,8 @@ def is_site(site):
 
 class Bond(NamedTuple):
     """ A bond between two lattice sites. """
-    site0 : Site = None
-    site1 : Site = None
+    site0 : Site
+    site1 : Site
 
     def __str__(self):
         return f"Bond(({self.site0[0]}, {self.site0[1]}), ({self.site1[0]}, {self.site1[1]}))"
@@ -127,7 +127,7 @@ class SquareLattice():
 
     def __eq__(self, other):
         return isinstance(other, SquareLattice) and \
-               type(self) == type(other) and \
+               type(self) is type(other) and \
                self._periodic == other._periodic and \
                self._dims == other._dims and \
                self._sites == other._sites and \
