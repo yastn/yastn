@@ -1,3 +1,8 @@
+13-12-2026
+- new `yastn.tn.mps.rdm_1site` and `yastn.tn.mps.rdm_2site` calculating reduced density matrices for many sites
+  or pairs of sites, reusing environments.
+- `yastn.tn.mps.rdm` is normalized to unit trace, also when `psi` is not normalized.
+
 02-12-2026
 - new `yastn.tn.mps.tdvp_Kraus_` combining 1-site or 2-site TDVP with local Kraus maps to simulate open-system dynamics of a purification.
 

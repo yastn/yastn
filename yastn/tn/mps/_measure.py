@@ -494,12 +494,14 @@ def rdm(psi, *sites) -> Tensor:
     Reduced density matrix of MPS ``psi`` supported on selected sites.
 
     For an MPO ``psi`` (e.g., a purification), its bra (ancilla) legs are traced out as well.
-    The result is not divided by the norm of ``psi``.
+    The result is normalized to unit trace, also when ``psi`` is not normalized.
+    To obtain reduced density matrices for many sites or pairs of sites, it is more efficient to use
+    :meth:`yastn.tn.mps.rdm_1site` and :meth:`yastn.tn.mps.rdm_2site`.
 
     Parameters
     ----------
     psi : yastn.tn.mps.MpsMpoOBC
-        An MPS or MPO.
+        An MPS or MPO. It does not have to be normalized or canonical.
     sites : int
         Distinct sites to keep, given as consecutive arguments, in any order.
 
@@ -508,8 +510,9 @@ def rdm(psi, *sites) -> Tensor:
     yastn.Tensor
         Tensor with ``2 * len(sites)`` legs: a pair (ket, bra) for each site, in the order of ``sites``.
         For fermionic operators, the order of ``sites`` fixes the operator ordering, so that, e.g.,
-        :math:`\textrm{Tr}(\rho\, O_i P_j) = \langle O_i P_j \rangle`, as in :meth:`yastn.tn.mps.measure_2site`,
-        for ``rho = rdm(psi, i, j)``; the needed fermionic signs are applied with swap gates.
+        :math:`\textrm{Tr}(\rho\, O_i P_j) = \langle \psi | O_i P_j | \psi \rangle / \langle \psi | \psi \rangle`
+        for ``rho = rdm(psi, i, j)``, with the numerator as in :meth:`yastn.tn.mps.measure_2site`;
+        the needed fermionic signs are applied with swap gates.
     """
     ni, nf = min(sites), max(sites)
     if len(sites) != len(set(sites)) or ni < psi.first or nf > psi.last:
@@ -539,10 +542,155 @@ def rdm(psi, *sites) -> Tensor:
     rho = tensordot(FL, FR, axes=((ii, ii + 1), (1, 0)))
 
     for ii, st in enumerate(sites):
-        nd = sum(st > i for i in sites[ii+1:])
+        nd = sum(1 for i in sites[ii+1:] if st > i)
         axes_sw = (2 * (ii + nd), tuple(2 * i for i in range(ii, ii + nd)),
                    2 * (ii + nd) + 1, tuple(2 * i + 1 for i in range(ii, ii + nd)))
         rho = rho.swap_gate(axes=axes_sw)
         rho = rho.moveaxis(source=(2 * (ii + nd), 2 * (ii + nd) + 1), destination=(2 * ii, 2 * ii + 1))
 
-    return rho
+    axes = (tuple(range(0, rho.ndim, 2)), tuple(range(1, rho.ndim, 2)))
+    return rho / rho.trace(axes=axes).to_number()
+
+
+def rdm_1site(psi, sites=None) -> dict[int, Tensor] | Tensor:
+    r"""
+    Reduced density matrices of MPS ``psi`` for single sites.
+
+    Equivalent to :meth:`yastn.tn.mps.rdm` for each site, but environments are calculated only once.
+    For an MPO ``psi`` (e.g., a purification), its bra (ancilla) legs are traced out as well.
+    The results are normalized to unit trace, also when ``psi`` is not normalized.
+
+    Parameters
+    ----------
+    psi : yastn.tn.mps.MpsMpoOBC
+        An MPS or MPO. It does not have to be normalized or canonical.
+    sites : int | Sequence[int] | None
+        Sites for which to calculate reduced density matrices.
+        If *int* is provided here, return a single tensor for this site.
+        In other cases, a dictionary {site: tensor} is returned.
+        The default is None, in which case the calculation is done for all sites.
+
+    Returns
+    -------
+    dict[int, yastn.Tensor] | yastn.Tensor
+        Reduced density matrices {site: rho}, or a single one if ``sites`` is an int.
+        Each has two legs (ket, bra), so that
+        :math:`\textrm{Tr}(\rho\, O_i) = \langle \psi | O_i | \psi \rangle / \langle \psi | \psi \rangle`,
+        with the numerator as in :meth:`yastn.tn.mps.measure_1site`.
+    """
+    return_tensor = False
+    if sites is None:
+        sites = list(range(psi.N))
+    elif isinstance(sites, Integral):  # single site
+        sites = [sites]
+        return_tensor = True
+    else:
+        sites = sorted(set(sites))
+    outside = [n for n in sites if not 0 <= n < psi.N]
+    if outside:
+        raise YastnError(f"rdm_1site: sites {outside} are outside of the MPS.")
+
+    env = Env2(psi, psi)
+    env.setup_(to='first').setup_(to='last')
+
+    results = {}
+    for n in sites:
+        tmp = tensordot(env.F[n - 1, n], psi[n], axes=(1, 0))
+        tmp = tensordot(tmp, env.F[n + 1, n], axes=(2, 0))
+        axes = ((0, 2), (0, 2)) if psi.nr_phys == 1 else ((0, 3, 2), (0, 2, 3))
+        rho = tensordot(tmp, psi[n].conj(), axes=axes)
+        results[n] = rho / rho.trace(axes=(0, 1)).to_number()
+
+    return results.popitem()[1] if return_tensor else results
+
+
+def rdm_2site(psi, bonds='<') -> dict[tuple[int, int], Tensor] | Tensor:
+    r"""
+    Reduced density matrices of MPS ``psi`` for pairs of sites :math:`i, j`.
+
+    Equivalent to :meth:`yastn.tn.mps.rdm` for each pair, but reuses environments between the pairs,
+    similarly to :meth:`yastn.tn.mps.measure_2site`.
+    For an MPO ``psi`` (e.g., a purification), its bra (ancilla) legs are traced out as well.
+    The results are normalized to unit trace, also when ``psi`` is not normalized.
+
+    Parameters
+    ----------
+    psi : yastn.tn.mps.MpsMpoOBC
+        An MPS or MPO. It does not have to be normalized or canonical.
+    bonds : tuple[int, int] | Sequence[tuple[int, int]] | str
+        Pairs of distinct sites for which to calculate reduced density matrices.
+        For a single bond, tuple[int, int], return a single tensor. Otherwise, return dict[bond, tensor].
+        It is possible to provide a string to build a list of bonds as:
+
+        * '<' for all i < j.
+        * '>' for all i > j.
+        * '<>' for all i != j.
+        * 'rx' for all i, i+x with OBC, e.g. "r1" for nearest-neighbours; x can be negative.
+        * 'p' to include PBC terms in 'rx'.
+
+        The default is '<'.
+
+    Returns
+    -------
+    dict[tuple[int, int], yastn.Tensor] | yastn.Tensor
+        Reduced density matrices {(i, j): rho}, or a single one if ``bonds`` is a single bond.
+        Each has four legs: a pair (ket, bra) for site i, followed by a pair (ket, bra) for site j.
+        For fermionic operators, the order of sites in the bond fixes the operator ordering, so that
+        :math:`\textrm{Tr}(\rho\, O_i P_j) = \langle \psi | O_i P_j | \psi \rangle / \langle \psi | \psi \rangle`,
+        with the numerator as in :meth:`yastn.tn.mps.measure_2site`.
+    """
+    return_tensor = False
+    if isinstance(bonds, str):
+        pairs = _parse_2site_bonds(bonds, psi.N)
+    elif isinstance(bonds[0], Integral):  # single bond
+        pairs = [tuple(bonds)]
+        return_tensor = True
+    else:
+        pairs = [tuple(pair) for pair in bonds]
+    outside = [pair for pair in pairs if any(not 0 <= n < psi.N for n in pair)]
+    if outside:
+        raise YastnError(f"rdm_2site: bonds {outside} are outside of the MPS.")
+    if any(n0 == n1 for n0, n1 in pairs):
+        raise YastnError("rdm_2site: bonds should consist of two different sites.")
+
+    pairs = set(pairs)
+    s0s1 = sorted(set((min(pair), max(pair)) for pair in pairs))  # (j, i) follows from (i, j)
+
+    env = Env2(psi, psi)
+    env.setup_(to='first').setup_(to='last')
+
+    # string on the ancilla leg
+    As = {n: psi[n] if psi.nr_phys == 1 else psi[n].swap_gate(axes=(0, 3)) for n in psi.sweep(to='last')}
+
+    # right environments including site n1, with its physical legs open
+    FRs = {}
+    for n1 in set(pair[1] for pair in s0s1):
+        An = As[n1].swap_gate(axes=(1, 2))
+        tmp = tensordot(An, env.F[n1 + 1, n1], axes=(2, 0))
+        axes = (2, 2) if psi.nr_phys == 1 else ((3, 2), (2, 3))
+        FRs[n1] = tensordot(tmp, An.conj(), axes=axes)  # ket, s1, bra, s1'
+
+    results = {}
+    for n0, n01s in groupby(s0s1, key=lambda x: x[0]):
+        # left environment including site n0, with its physical legs open
+        tmp = tensordot(env.F[n0 - 1, n0], As[n0], axes=(1, 0))
+        axes = (0, 0) if psi.nr_phys == 1 else ((0, 3), (0, 3))
+        FL = tensordot(tmp, As[n0].conj(), axes=axes)  # s0, ket, s0', bra
+        FL = FL.swap_gate(axes=((0, 2), 1))
+        n = n0
+        for _, n1 in n01s:
+            while n + 1 < n1:
+                n += 1
+                tmp = tensordot(FL, As[n], axes=(1, 0))  # s0, s0', bra, sn, ket (, ancilla)
+                axes = ((2, 3), (0, 1)) if psi.nr_phys == 1 else ((2, 3, 5), (0, 1, 3))
+                FL = tensordot(tmp, As[n].conj(), axes=axes)  # s0, s0', ket, bra
+                FL = FL.transpose(axes=(0, 2, 1, 3))
+            rho = tensordot(FL, FRs[n1], axes=((1, 3), (0, 2)))  # s0, s0', s1, s1'
+            rho = rho.swap_gate(axes=((0, 1), 2))
+            rho = rho / rho.trace(axes=((0, 2), (1, 3))).to_number()
+            if (n0, n1) in pairs:
+                results[(n0, n1)] = rho
+            if (n1, n0) in pairs:
+                results[(n1, n0)] = rho.swap_gate(axes=(0, 2, 1, 3)).transpose(axes=(2, 3, 0, 1))
+
+    return results.popitem()[1] if return_tensor else results

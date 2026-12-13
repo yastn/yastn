@@ -471,10 +471,101 @@ def test_rdm(config_kwargs, nr_phys, tol=1e-12):
             ref = mps.vdot(psi, O, psi)
             assert abs(res - ref) < 1e-12
     #
+    # rdm is normalized also when psi is not
+    #
+    phi = 2 * psi
+    phi[4] = 3 * phi[4]
+    assert abs(mps.vdot(phi, phi) - 36) < 1e-10
+    for sites in [(4,), (5, 3), (7, 5, 3, 9)]:
+        assert (mps.rdm(phi, *sites) - mps.rdm(psi, *sites)).norm() < tol
+    #
     for sites in [(3, 3), (2, N), (-1, 4)]:
         with pytest.raises(yastn.YastnError):
             mps.rdm(psi, *sites)
             # rdm: repeated site or some sites outside of psi.
+
+
+@pytest.mark.parametrize("nr_phys", [1, 2])
+@pytest.mark.parametrize("sym", ["U1", "U1xU1xZ2"])
+def test_rdm_1site_2site(config_kwargs, sym, nr_phys, tol=1e-12):
+    """
+    All 1-site and 2-site reduced density matrices of a state that is neither normalized nor canonical.
+    """
+    N = 5
+    if sym == "U1":
+        ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
+        opn, n = [(ops.n(),)], 2
+        opc = [(ops.c(), ops.cp()), (ops.cp(), ops.c()), (ops.n(), ops.n())]
+    else:
+        ops = yastn.operators.SpinfulFermions(sym=sym, **config_kwargs)
+        opn, n = [(ops.n('u'),), (ops.n('d'),)], (2, 3, 1)
+        opc = [(ops.c('u'), ops.cp('u')), (ops.cp('d'), ops.c('d')), (ops.n('u'), ops.n('d'))]
+    I = mps.product_mpo(ops.I(), N)
+    if nr_phys == 1:
+        psi = mps.random_mps(I, n=n, D_total=8, dtype='complex128')
+    else:
+        psi = mps.random_mpo(I, D_total=8, dtype='complex128')
+    psi = 3 * psi
+    norm2 = mps.vdot(psi, psi)
+    assert abs(psi.factor - 3) < tol and abs(norm2 - 1) > 0.1
+    #
+    rho1 = mps.rdm_1site(psi)
+    assert list(rho1) == list(range(N))
+    for i, rho in rho1.items():
+        assert rho.is_consistent()
+        assert abs(yastn.einsum('aa', rho).item() - 1) < tol
+        assert (rho - mps.rdm(psi, i)).norm() < tol
+    for O, in opn:
+        ref = mps.measure_1site(psi, O, psi)
+        for i, rho in rho1.items():
+            assert abs(yastn.einsum('ab,ba', rho, O).item() - ref[i] / norm2) < tol
+    #
+    rho2 = mps.rdm_2site(psi, bonds='<>')
+    assert set(rho2) == {(i, j) for i in range(N) for j in range(N) if i != j}
+    for (i, j), rho in rho2.items():
+        assert rho.is_consistent()
+        assert abs(yastn.einsum('aabb', rho).item() - 1) < tol
+        assert (rho - mps.rdm(psi, i, j)).norm() < tol
+    for O, P in opc:
+        ref = mps.measure_2site(psi, O, P, psi, bonds='<>')
+        OP = yastn.fkron(O, P)
+        for bond, rho in rho2.items():
+            assert abs(yastn.einsum('abcd,badc', rho, OP).item() - ref[bond] / norm2) < tol
+
+
+def test_rdm_1site_2site_syntax_raises(config_kwargs, tol=1e-12):
+    """ Selecting sites and bonds in rdm_1site and rdm_2site. """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 4
+    psi = mps.random_mps(mps.product_mpo(ops.I(), N), n=2, D_total=4)
+    #
+    assert set(mps.rdm_1site(psi, sites=[2, 0, 2])) == {0, 2}  # repeated sites are dropped
+    assert len(mps.rdm_1site(psi, sites=[])) == 0
+    for site in (1, np.int64(1)):  # a single site gives a tensor
+        assert (mps.rdm_1site(psi, sites=site) - mps.rdm(psi, 1)).norm() < tol
+    #
+    for bonds, ref in [('<', {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)}),
+                       ('>', {(1, 0), (2, 0), (3, 0), (2, 1), (3, 1), (3, 2)}),
+                       ('r1', {(0, 1), (1, 2), (2, 3)}),
+                       ('r1p', {(0, 1), (1, 2), (2, 3), (3, 0)}),
+                       ('r-2', {(2, 0), (3, 1)}),
+                       ([(0, 2), (3, 1), (2, 0)], {(0, 2), (3, 1), (2, 0)})]:
+        rho2 = mps.rdm_2site(psi, bonds=bonds)
+        assert set(rho2) == ref
+        assert all((rho - mps.rdm(psi, *bond)).norm() < tol for bond, rho in rho2.items())
+    assert set(mps.rdm_2site(psi)) == set(mps.rdm_2site(psi, bonds='<'))  # default
+    for bond in [(0, 2), (2, 0), (np.int64(2), np.int64(0))]:  # a single bond gives a tensor
+        assert (mps.rdm_2site(psi, bonds=bond) - mps.rdm(psi, *bond)).norm() < tol
+    #
+    for sites in (4, -1, [0, 4]):
+        with pytest.raises(yastn.YastnError, match="rdm_1site: sites .* outside of the MPS"):
+            mps.rdm_1site(psi, sites=sites)
+    for bonds in ((0, 4), [(0, 1), (-1, 2)]):
+        with pytest.raises(yastn.YastnError, match="rdm_2site: bonds .* outside of the MPS"):
+            mps.rdm_2site(psi, bonds=bonds)
+    for bonds in ((1, 1), [(0, 1), (2, 2)], '=', 'a'):
+        with pytest.raises(yastn.YastnError, match="rdm_2site: .* two different sites"):
+            mps.rdm_2site(psi, bonds=bonds)
 
 
 if __name__ == '__main__':

@@ -60,6 +60,8 @@ Reduced density matrix
 ----------------------
 
 .. autofunction:: yastn.tn.mps.rdm
+.. autofunction:: yastn.tn.mps.rdm_1site
+.. autofunction:: yastn.tn.mps.rdm_2site
 
 Sampling
 --------
