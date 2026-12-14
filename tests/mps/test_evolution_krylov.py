@@ -236,7 +236,7 @@ def test_krylov_eigenstate(config_kwargs):
     phi = psi.copy()
     out = list(mps.tdvp_(phi, H, times=(0, 0.3), dt=0.1, method='krylov', opts_svd=opts_exact, normalize=False))[-1]
     assert all(info['ncv'] == [1] and info['err'] == [0.] for info in out.info)
-    assert abs(mps.vdot(psi, phi) - np.exp(-0.3j * E)) < tol
+    assert abs(mps.vdot(psi, phi) - np.exp(-0.3j * E.item())) < tol
 
 
 def test_krylov_default_tol(config_kwargs):

@@ -543,7 +543,7 @@ def test_tdvp_12site_transport(config_kwargs, tol=1e-4):
     for method in ('2site', '12site'):
         psis[method] = psi1.copy()
         list(mps.tdvp_(psis[method], H, times=(0.1, T), dt=0.2, method=method, opts_svd=opts_svd, opts_expmv=opts_expmv))
-        n_mps = np.array([mps.measure_1site(psis[method], ops.n(), psis[method], sites=[i])[i] for i in range(N)]).real
+        n_mps = np.array([mps.measure_1site(psis[method], ops.n(), psis[method], sites=[i])[i].item() for i in range(N)]).real
         assert np.max(np.abs(n_mps - n_exact)) < tol
     #
     bds = psis['12site'].get_bond_dimensions()
