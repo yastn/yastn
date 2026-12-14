@@ -594,6 +594,11 @@ def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, pr
     key = bd[::-1]  # different from the key bd of the central block on the same bond
     AA = _expmv_cached(env, key, lambda x: env.Heff2(x, bd), AA, du, opts, normalize, subtract_E)
     env.bra.post_2site_(AA, bd, opts_svd)
+    if normalize:  # truncation lowers the norm of the central block
+        nC = env.bra.A[bd].norm()
+        if nC:
+            env.bra.A[bd] = env.bra.A[bd] / nC
+        env.bra.factor = 1
 
 
 def _update_A_Kraus(env, n, K, opts_svd_kraus):

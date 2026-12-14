@@ -616,5 +616,21 @@ def test_tdvp_time_dependent(config_kwargs, tol=1e-8):
     assert np.linalg.norm(dense_state(phi0, leg) - vref) < tol
 
 
+@pytest.mark.parametrize('method', ['1site', '2site', '12site', 'krylov'])
+def test_tdvp_normalize(config_kwargs, method, tol=1e-10):
+    """ Argument normalize, for psi with a norm different from 1 and with truncation of bond dimensions. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I, _, H = ising_transverse(ops, N=6, g=0.5)
+    opts = {'times': 0.1, 'dt': 0.1, 'method': method, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    psi = 3 * mps.random_mps(I, n=0, D_total=8).canonize_(to='first')  # canonical, with the norm in psi.factor
+    for D_total in (1, 8):
+        phi = psi.shallow_copy()
+        next(mps.tdvp_(phi, H, opts_svd={'D_total': D_total}, **opts))
+        assert abs(phi.norm() - 1) < tol
+    phi = psi.shallow_copy()
+    next(mps.tdvp_(phi, H, opts_svd={'D_total': 8}, normalize=False, **opts))  # without truncation, the norm is conserved
+    assert abs(phi.norm() - 3) < 1e-8
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

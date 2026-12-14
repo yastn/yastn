@@ -151,5 +151,19 @@ def test_tdvp_Kraus_raise(config_kwargs):
     assert step.method == '1site'
 
 
+@pytest.mark.parametrize("method", ['1site', '2site'])
+def test_tdvp_Kraus_normalization(config_kwargs, method, tol=1e-10):
+    """ The output purification is normalized, also for psi with a norm different from 1 and with truncation. """
+    N = 4
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N)
+    H = mps.generate_mpo(I, [mps.Hterm(-1, [i, i + 1], [ops.x(), ops.x()]) for i in range(N - 1)])
+    K = lambda n, t, dt: amplitude_damping_channel(dt, 0.1, ops)
+    for D_total in (1, 8):
+        psi = 3 * purification_from_mps(mps.random_mps(I, D_total=4)).canonize_(to='first')
+        next(mps.tdvp_Kraus_(psi, H, K, method=method, opts_svd={'D_total': D_total}, opts_svd_kraus={'D_total': 2}))
+        assert abs(psi.norm() - 1) < tol
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

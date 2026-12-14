@@ -135,6 +135,7 @@ def _dmrg_(psi, H: MpsMpoOBC | Sequence[MpsMpoOBC], project, method,
 
     if not psi.is_canonical(to='first'):
         psi.canonize_(to='first', normalize=True)
+    psi.factor = 1  # also for psi provided in the canonical form; energy is measured in a normalized state
 
     env_H = Env(psi, [H, psi], precompute=precompute)  # energy is measured without the penalty terms of project
     env = env_H
@@ -246,6 +247,9 @@ def _dmrg_sweep_2site_(env, opts_eigs=None, opts_svd=None, Schmidt=None, precomp
             _, (AA,) = eigs(lambda v: env.Heff2(v, bd), AA, k=1, **opts_eigs)
             _disc_weight_bd = psi.post_2site_(AA, bd, opts_svd)
             max_disc_weight = max(max_disc_weight, _disc_weight_bd)
+            pCnorm = psi.A[psi.pC].norm()
+            if pCnorm:  # truncation lowers the norm of the central block
+                psi.A[psi.pC] = psi.A[psi.pC] / pCnorm
             if Schmidt is not None and to == 'first':
                 Schmidt[psi.pC] = psi[psi.pC]
             psi.absorb_central_(to=to)

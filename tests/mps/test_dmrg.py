@@ -348,5 +348,20 @@ def test_dmrg_raise(config_kwargs):
             next(gen)
 
 
+@pytest.mark.parametrize("method", ['1site', '2site'])
+def test_dmrg_normalization(config_kwargs, method, tol=1e-10):
+    """ Energy and the output state are normalized, also for psi with a norm different from 1 and with truncation. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I, _, H = ising_transverse(ops, N=6, g=0.5)
+    for D_total in (2, 8):
+        psi = 3 * mps.random_mps(I, n=0, D_total=8).canonize_(to='first')  # canonical, with the norm in psi.factor
+        E0 = mps.measure_mpo(psi, H, psi).item() / 9
+        for out in mps.dmrg_(psi, H, method=method, max_sweeps=2, iterator=True, opts_svd={'D_total': D_total}):
+            assert abs(psi.norm() - 1) < tol
+            assert abs(out.energy - mps.measure_mpo(psi, H, psi).item()) < tol
+            assert abs(out.denergy - abs(out.energy - E0)) < tol
+            E0 = out.energy
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
