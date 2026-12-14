@@ -40,6 +40,11 @@ def test_entropy(config_kwargs):
     b = yastn.Tensor(config=config_U1, s=(1, -1), isdiag=True)
     assert yastn.entropy(b) == 0
 
+    # negative values, e.g., from finite precision of eigh, are discarded
+    a = yastn.Tensor(config=config_U1, s=(1, -1), isdiag=True)
+    a.set_block(ts=0, Ds=3, val=[0.5, 0.5, -1e-8])
+    for alpha in (1, 2):
+        assert abs(yastn.entropy(a, alpha=alpha).item() - 1) < 1e-7
 
     with pytest.raises(yastn.YastnError):
         Pnondiag = P.diag()

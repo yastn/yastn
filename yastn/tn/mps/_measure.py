@@ -24,7 +24,7 @@ import numpy as np
 from ._env import Env, Env2
 from ._mps_obc import MpsMpoOBC
 from ...initialize import eye
-from ...tensor import YastnError, Tensor, qr, swap_charges, sign_canonical_order, tensordot
+from ...tensor import YastnError, Tensor, eigh, entropy, qr, swap_charges, sign_canonical_order, tensordot
 
 
 def vdot(*args) -> Number:
@@ -694,3 +694,41 @@ def rdm_2site(psi, bonds='<') -> dict[tuple[int, int], Tensor] | Tensor:
                 results[(n1, n0)] = rho.swap_gate(axes=(0, 2, 1, 3)).transpose(axes=(2, 3, 0, 1))
 
     return results.popitem()[1] if return_tensor else results
+
+
+def mutual_information_2site(psi, bonds='<') -> dict[tuple[int, int], Number] | Number:
+    r"""
+    Mutual information between pairs of sites :math:`i, j` of MPS ``psi``.
+
+    Calculates :math:`I_{ij} = S(\rho_i) + S(\rho_j) - S(\rho_{ij})`, where :math:`S(\rho) = -{\rm Tr}(\rho \log_2 \rho)`
+    is von Neumann entropy, and the reduced density matrices follow from :meth:`yastn.tn.mps.rdm_1site`
+    and :meth:`yastn.tn.mps.rdm_2site`. Base-2 logarithms are used.
+    For an MPO ``psi`` (e.g., a purification), its bra (ancilla) legs are traced out.
+
+    Parameters
+    ----------
+    psi : yastn.tn.mps.MpsMpoOBC
+        An MPS or MPO. It does not have to be normalized or canonical.
+    bonds : tuple[int, int] | Sequence[tuple[int, int]] | str
+        Pairs of distinct sites, in the same format as in :meth:`yastn.tn.mps.rdm_2site`.
+        For a single bond, tuple[int, int], return a single number. Otherwise, return dict[bond, number].
+        Mutual information is symmetric in :math:`i, j`, so the default '<' covers all pairs.
+
+    Returns
+    -------
+    dict[tuple[int, int], Number] | Number
+        Mutual information {(i, j): value}, or a single value if ``bonds`` is a single bond.
+    """
+    rho2 = rdm_2site(psi, bonds=bonds)
+    return_number = isinstance(rho2, Tensor)  # single bond
+    if return_number:
+        rho2 = {tuple(bonds): rho2}
+    rho1 = rdm_1site(psi, sites=[n for bond in rho2 for n in bond])
+
+    S1 = {n: entropy(eigh(rho, axes=(0, 1))[0]) for n, rho in rho1.items()}
+    results = {}
+    for (i, j), rho in rho2.items():
+        S2 = entropy(eigh(rho, axes=((0, 2), (1, 3)))[0])
+        results[(i, j)] = S1[i] + S1[j] - S2
+
+    return results.popitem()[1] if return_number else results

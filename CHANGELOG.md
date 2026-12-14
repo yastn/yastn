@@ -1,3 +1,6 @@
+14-12-2026
+- new `yastn.tn.mps.mutual_information_2site` calculating mutual information between pairs of sites.
+
 13-12-2026
 - new `yastn.tn.mps.rdm_1site` and `yastn.tn.mps.rdm_2site` calculating reduced density matrices for many sites
   or pairs of sites, reusing environments.

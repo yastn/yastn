@@ -568,5 +568,53 @@ def test_rdm_1site_2site_syntax_raises(config_kwargs, tol=1e-12):
             mps.rdm_2site(psi, bonds=bonds)
 
 
+@pytest.mark.parametrize("sym", ["U1", "U1xU1xZ2"])
+def test_mutual_information_2site(config_kwargs, sym, tol=1e-10):
+    """ Mutual information between pairs of sites. """
+    if sym == "U1":
+        ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
+        v0, v1, n = ops.vec_n(0), ops.vec_n(1), 2
+    else:
+        ops = yastn.operators.SpinfulFermions(sym=sym, **config_kwargs)
+        v0, v1, n = ops.vec_n((1, 0)), ops.vec_n((0, 1)), (2, 2, 0)
+    #
+    # product state has no correlations; maximally entangled pair has 2 bits
+    MI = mps.mutual_information_2site(mps.product_mps([v0, v1, v1, v0]))
+    assert set(MI) == {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)}
+    assert all(abs(x) < tol for x in MI.values())
+    pair = mps.product_mps([v0, v1]) + mps.product_mps([v1, v0])
+    assert abs(mps.mutual_information_2site(pair, bonds=(0, 1)) - 2) < tol
+    #
+    # pure state of 4 sites, neither normalized nor canonical; for complementary pairs S_ij = S_kl
+    I = mps.product_mpo(ops.I(), 4)
+    psi = 3 * mps.random_mps(I, n=n, D_total=16, dtype='complex128')
+    MI = mps.mutual_information_2site(psi, bonds='<>')
+    assert len(MI) == 12
+    S1 = {i: yastn.entropy(yastn.eigh(rho, axes=(0, 1))[0]) for i, rho in mps.rdm_1site(psi).items()}
+    for (i, j), (k, l) in [((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))]:
+        assert abs((S1[i] + S1[j] - MI[i, j]) - (S1[k] + S1[l] - MI[k, l])) < tol
+    for (i, j), x in MI.items():
+        assert -tol < x < 2 * min(S1[i], S1[j]) + tol
+        assert abs(x - MI[j, i]) < tol
+        assert abs(x - mps.mutual_information_2site(psi, bonds=(i, j))) < tol  # a single bond gives a number
+    # across the middle bond, S_01 is the entanglement entropy
+    assert abs(S1[0] + S1[1] - MI[0, 1] - psi.get_entropy()[2]) < tol
+    #
+    # purification of the maximally mixed state; ancillas are traced out
+    MI = mps.mutual_information_2site(I, bonds='r1')
+    assert set(MI) == {(0, 1), (1, 2), (2, 3)}
+    assert all(abs(x) < tol for x in MI.values())
+    #
+    # ancillas carrying correlations: mutual information follows from rdm
+    phi = mps.random_mpo(I, D_total=8, dtype='complex128')
+    for (i, j), x in mps.mutual_information_2site(phi, bonds=[(0, 2), (3, 1)]).items():
+        S = [yastn.entropy(yastn.eigh(mps.rdm(phi, *s), axes=ax)[0])
+             for s, ax in [((i,), (0, 1)), ((j,), (0, 1)), ((i, j), ((0, 2), (1, 3)))]]
+        assert abs(x - (S[0] + S[1] - S[2])) < tol
+    #
+    with pytest.raises(yastn.YastnError, match="rdm_2site: bonds .* outside of the MPS"):
+        mps.mutual_information_2site(psi, bonds=(0, 4))
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
