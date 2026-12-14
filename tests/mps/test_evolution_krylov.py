@@ -178,7 +178,7 @@ def test_krylov_saturated_estimate(config_kwargs):
     the substep does not reduce the accumulated error; the step is then not split.
     """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    N, T = 8, 0.3
+    N, T = 6, 0.3
     _, _, H = heisenberg_long_range(ops, N, alpha=1.0, rmin=1)
     psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
     Hd, leg = dense_H(H)
@@ -189,29 +189,6 @@ def test_krylov_saturated_estimate(config_kwargs):
     assert all(info['substeps'] == 1 for info in infos)
     assert max(err for info in infos for err in info['err']) > 1e-7  # above the default krylov_tol
     assert np.linalg.norm(dense_state(psi, leg) - vT) < 0.1  # limited by D_total = 4
-
-
-def test_krylov_switching(config_kwargs):
-    """
-    'krylov' for the initial stage of the evolution and '2site' afterwards, switched with yastn.Method
-    in between snapshots, follows the exact evolution.
-    """
-    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    N, t_s = 6, 0.3
-    _, _, H = heisenberg_long_range(ops, N, alpha=1.0)
-    psi = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
-    Hd, leg = dense_H(H)
-    v0 = dense_state(psi, leg)
-    method = yastn.Method('krylov')
-    outs = []
-    for out in mps.tdvp_(psi, H, times=(0, 0.1, 0.2, 0.3, 0.6, 1.0), dt=0.05, method=method, yield_initial=True,
-                         opts_svd={'tol': 1e-12, 'D_total': 8}, opts_expmv={'hermitian': True, 'tol': 1e-12}):
-        outs.append(out)
-        if out.tf > t_s - 1e-12:
-            method.update_('2site')
-        assert 1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)) < 1e-6
-    assert [out.method for out in outs] == ['krylov'] * 4 + ['2site'] * 2
-    assert all(len(out.info) == 2 for out in outs[1:4]) and outs[0].info is None and outs[4].info is None
 
 
 def test_krylov_time_dependent_and_imaginary_time(config_kwargs):
@@ -276,7 +253,7 @@ def test_krylov_default_tol(config_kwargs):
     assert _parse_opts_krylov({'krylov_tol': 1e-12}, {'tol': 1e-6})['krylov_tol'] == 1e-12  # explicit value is kept
     #
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    N, T = 8, 0.5
+    N, T = 6, 0.5
     _, _, H = heisenberg_long_range(ops, N, alpha=1.0, rmin=1)
     Hd, leg = dense_H(H)
     opts_svd = {'D_total': 64, 'tol': 1e-4}

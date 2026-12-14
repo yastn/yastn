@@ -440,6 +440,12 @@ def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
         list(mps.tdvp_(phi, H2, opts_svd={'tol': 1.0, 'D_total': 8}, **opts))
         assert phi.get_bond_dimensions() == psi.get_bond_dimensions()
         assert (phi - phi1).norm() < tol
+    #
+    # for MPO (purification), bonds grow only if tol is given
+    for opts_svd, grows in [({'D_total': 8}, False), ({'D_total': 8, 'tol': 1e-12}, True)]:
+        phi = rho2.copy()
+        list(mps.tdvp_(phi, H2, opts_svd=opts_svd, **opts))
+        assert (max(phi.get_bond_dimensions()) > max(rho2.get_bond_dimensions())) == grows
 
 
 def test_tdvp_12site_growth(config_kwargs):

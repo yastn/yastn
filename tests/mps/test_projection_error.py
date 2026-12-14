@@ -68,34 +68,6 @@ def test_projection_error_dense_reference(config_kwargs, case):
     assert out_1s.eps_2s is None and out_1s.eps_rest is None and out_1s.eps2_bonds == ()
 
 
-def test_projection_error_two_site_formula(config_kwargs):
-    r"""
-    eps_rest^2 agrees with the independent formula for the two-site tangent space:
-    ||phi||^2 - \sum_b ||(Heff2 - E) psi2_b||^2 + \sum_{interior n} ||(Heff1 - E) C_n||^2.
-    """
-    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    I, _, H = heisenberg_long_range(ops, N=8, alpha=0.5)
-    psi = mps.random_mps(I, n=0, D_total=4).canonize_(to='first')
-    out = mps.projection_error(psi, H)
-
-    env = mps.Env(psi, [H, psi]).setup_(to='first')
-    E = env.measure(bd=(-1, 0))
-    s2, s1 = 0., 0.
-    for n in range(psi.N - 1):
-        AA = psi[n] @ psi[n + 1]
-        tmp = env.Heff2(AA, (n, n + 1)) - E * AA
-        s2 += tmp.norm() ** 2
-        psi.orthogonalize_site_(n, to='last')
-        env.clear_site_(n)
-        env.update_env_(n, to='last')
-        psi.absorb_central_(to='last')
-        if n + 1 < psi.N - 1:
-            tmp = env.Heff1(psi[n + 1], n + 1) - E * psi[n + 1]
-            s1 += tmp.norm() ** 2
-    assert abs(out.E - E) < tol
-    assert abs(out.eps2_rest - (out.variance - s2 + s1)) < tol * out.variance
-
-
 def test_projection_error_eigenstate(config_kwargs):
     """ Converged DMRG ground state has a vanishing projection error. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)

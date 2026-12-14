@@ -214,6 +214,8 @@ def test_env_raise(config_kwargs):
     with pytest.raises(yastn.YastnError, match="Env: to should be 'first' or 'last'"):
         mps.Env(psi12, psi12).setup_(to='right')
     env = mps.Env(psi12, psi12).setup_(to='first')
+    with pytest.raises(NotImplementedError, match="hole is not implemented in"):
+        env.hole(0)
     with pytest.raises(yastn.YastnError, match="Env: to should be 'first' or 'last'"):
         env.update_env_op_(0, ops.n(spin='u'), to='right')
         # Env: to should be 'first' or 'last'.

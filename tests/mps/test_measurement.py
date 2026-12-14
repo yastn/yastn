@@ -407,6 +407,8 @@ def test_measure_syntax_raises(config_kwargs):
     with pytest.raises(yastn.YastnError,
                        match="measure_2site: all operators in P .*same charge"):
         mps.measure_2site(psi3, ops.cp(), {1: ops.n(), 2: ops.c()}, psi3)
+    with pytest.raises(yastn.YastnError, match="measure_2site: .* should not be an empty dict"):
+        mps.measure_2site(psi3, {}, ops.c(), psi3)
     with pytest.raises(yastn.YastnError,
                        match="measure_1site: O has no operator at site 2"):
         mps.measure_1site(psi3, {1: ops.n()}, psi3, sites=2)
