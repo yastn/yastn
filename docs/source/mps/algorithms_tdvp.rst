@@ -2,7 +2,7 @@ Time-dependent variational principle (TDVP)
 ===========================================
 
 TDVP algorithm is suitable to perform exponentiation of some operator :math:`\hat H` acting on a state :math:`\Psi(t_0)`,
-producing :math:`\Psi(t)=T e^{-u\int^{t_1}_{t_0} \hat H(w) dw} \Psi(t_0)`, with :math:`T` indicating time ordering.
+producing :math:`\Psi(t)=T e^{-u\int^{t}_{t_0} \hat H(w) dw} \Psi(t_0)`, with :math:`T` indicating time ordering.
 The algorithm allows to use MPO operator :code:`H`, which can be either hermitian or non-hermitian, and possibly time-dependent.
 The state :code:`psi` is given as MPS or MPO.
 

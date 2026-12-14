@@ -67,6 +67,8 @@ def add(*states, amplitudes=None) -> MpsMpoOBC:
     states : Sequence[yastn.tn.mps.MpsMpoOBC]
         MPSs, or MPOs, to add, given as consecutive arguments.
         They should have the same number of sites and no central blocks.
+        They should also have the same total charge, which is not checked; otherwise, the first virtual leg of the sum
+        has a separate sector for each charge, instead of dimension 1.
     amplitudes : Sequence[Number] | None
         If ``None``, all amplitudes are set to :math:`1`.
 
@@ -260,7 +262,7 @@ class MpsMpoOBC(_MpsMpoParent):
         Performs QR (or RQ) decomposition of on-site tensor at ``n``-th site.
         Two modes of usage are:
 
-            * ``to='last'`` - Advance left canonical form: Assuming first `n-1` sites are already
+            * ``to='last'`` - Advance left canonical form: Assuming all sites `m < n` are already
               in the left canonical form, brings n-th site to left canonical form,
               i.e., extends left canonical form by one site towards the ``'last'`` site::
 
@@ -286,8 +288,8 @@ class MpsMpoOBC(_MpsMpoParent):
         to : str
             A choice of canonical form: ``'last'`` or ``'first'``.
         normalize : bool
-            Whether to keep track of the norm by accumulating it in self.factor;
-            The default is ``True``, i.e., sets the norm to :math:`1`.
+            If ``True`` (the default), the norm is set to :math:`1`, i.e., ``self.factor = 1``.
+            If ``False``, keeps track of the norm by accumulating it in ``self.factor``.
             The central block at the end of the procedure is normalized to unity.
         """
         if self.pC is not None:
@@ -326,8 +328,8 @@ class MpsMpoOBC(_MpsMpoParent):
             Options passed to :meth:`yastn.linalg.svd_with_truncation`.
             It includes information on how to truncate the Schmidt values.
         normalize : bool
-            Whether to keep track of the norm of retained Schmidt values by accumulating it in self.factor.
-            The default is ``True``, i.e., sets the norm to :math:`1`.
+            If ``True`` (the default), the norm is set to :math:`1`, i.e., ``self.factor = 1``.
+            If ``False``, keeps track of the norm of retained Schmidt values by accumulating it in ``self.factor``.
             The truncated Schmidt values (central block) at the end of the procedure are normalized to unity.
 
         Returns
@@ -412,8 +414,8 @@ class MpsMpoOBC(_MpsMpoParent):
         to : str
             ``'first'`` (the default) or ``'last'``.
         normalize : bool
-            Whether to keep track of the norm of the state by accumulating it in self.factor;
-            The default is ``True``, i.e., sets the norm to :math:`1`.
+            If ``True`` (the default), the norm is set to :math:`1`, i.e., ``self.factor = 1``.
+            If ``False``, keeps track of the norm of the state by accumulating it in ``self.factor``.
             The individual tensors at the end of the procedure are in a proper canonical form.
 
         Returns
@@ -492,8 +494,9 @@ class MpsMpoOBC(_MpsMpoParent):
             Options passed to :meth:`yastn.linalg.svd_with_truncation`,
             including options governing truncation. Required.
         normalize : bool
-            Whether to keep in self.factor the norm of the initial state projected on the direction of the truncated state.
-            The default is ``True``, i.e., sets the norm to :math:`1`.
+            If ``True`` (the default), the norm is set to :math:`1`, i.e., ``self.factor = 1``.
+            If ``False``, keeps in ``self.factor`` the norm of the initial state projected on the direction of the truncated
+            state.
             The individual tensors at the end of the procedure are in a proper canonical form.
 
         Returns

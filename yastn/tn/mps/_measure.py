@@ -78,6 +78,7 @@ def measure_mpo(bra, op: MpsMpoOBC | Sequence[MpsMpoOBC], ket) -> Number:
     Conjugate of MPS :code:`bra` is computed internally.
     MPSs :code:`bra`, :code:`ket`, and MPO :code:`op` must have matching length,
     physical dimensions, and symmetry.
+    The result is not divided by the norms of :code:`bra` and :code:`ket`.
 
     Parameters
     ----------
@@ -107,6 +108,7 @@ def measure_1site(bra, O, ket, sites=None) -> dict[int, Number] | Number:
 
     Conjugate of MPS :code:`bra` is computed internally.
     For fermionic operators, a Jordan-Wigner string related to the operator charge is included in the contraction.
+    The result is not divided by the norms of :code:`bra` and :code:`ket`.
 
     Parameters
     ----------
@@ -173,6 +175,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
 
     Conjugate of MPS :code:`bra` is computed internally.
     Fermionic strings are incorporated for fermionic operators by employing :meth:`yastn.swap_gate`.
+    The result is not divided by the norms of :code:`bra` and :code:`ket`.
 
     Parameters
     ----------
@@ -181,6 +184,7 @@ def measure_2site(bra, O, P, ket, bonds='<') -> dict[tuple[int, int], Number] | 
     O, P : yastn.Tensor | dict[int, yastn.Tensor]
         Operators with signature (1, -1).
         Each can also be a dictionary {site: operator} with all operators of the same charge.
+        Then, pairs of sites for which some operator is not provided are skipped in the output.
     ket : yastn.tn.mps.MpsMpoOBC
         An MPS.
     bonds : tuple[int, int] | Sequence[tuple[int, int]] | str
@@ -324,6 +328,7 @@ def measure_nsite(bra, *operators, ket, sites=None) -> Number:
 
     Conjugate of MPS ``bra`` is computed internally.
     Fermionic strings are incorporated for fermionic operators by employing :meth:`yastn.swap_gate`.
+    The result is not divided by the norms of :code:`bra` and :code:`ket`.
 
     Parameters
     ----------
@@ -334,7 +339,7 @@ def measure_nsite(bra, *operators, ket, sites=None) -> Number:
     ket : yastn.tn.mps.MpsMpoOBC
         An MPS. Should be provided as a keyword argument, as operators are given as \*args.
     sites : Sequence[int]
-        A list of sites [s0, s1, ...] matching corresponding operators.
+        A list of sites [s0, s1, ...] matching corresponding operators. Required.
 
     Returns
     -------

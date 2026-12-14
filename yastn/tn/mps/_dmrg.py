@@ -61,7 +61,7 @@ def dmrg_(psi, H, project=None, method='1site',
     psi : yastn.tn.mps.MpsMpoOBC
         Initial state. It is updated during execution.
         If ``psi`` is not already canonized to the first site, it will be canonized at the start of the algorithm.
-        The output state from ``dmrg_`` is canonized to the first site.
+        The output state from ``dmrg_`` is canonized to the first site and normalized to unity.
     H : yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC | Sequence
         MPO (or a sum of MPOs) to minimize against, see :meth:`Env()<yastn.tn.mps.Env>`.
     project : Sequence[yastn.tn.mps.MpsMpoOBC | tuple[float, yastn.tn.mps.MpsMpoOBC]] | None
@@ -84,13 +84,14 @@ def dmrg_(psi, H, project=None, method='1site',
         Convergence tolerance for the change of Schmidt values on the worst cut/bond in a single sweep.
         By default is None, in which case Schmidt values convergence is not checked.
     max_sweeps : int
-        Maximal number of sweeps.
+        Maximal number of sweeps. The default is 1, i.e., a single sweep is performed also if tolerances are provided;
+        increase it to sweep until convergence.
     iterator : bool
         If True, ``dmrg_`` returns a generator that would yield output after every sweep.
         The default is False, in which case ``dmrg_`` sweeps are performed immediately.
     opts_eigs : dict | None
         Options passed to :meth:`yastn.eigs`.
-        If None, use default {'hermitian': True, 'ncv': 3, 'which': 'SR'}.
+        If None, use default {'hermitian': True, 'ncv': 3, 'which': 'SR'}, which assumes that ``H`` is hermitian.
     opts_svd : dict | None
         Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual spaces (virtual bond dimension of tensors) in ``method='2site'``.

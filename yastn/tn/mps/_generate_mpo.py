@@ -40,9 +40,10 @@ class Hterm(NamedTuple):
     ----------
     amplitude : Number
         Numerical multiplier in front of the operator product.
-    positions : Sequence[int]
+    positions : Sequence[int] | int
         Positions of the local operators :math:`o_i` in the product different than identity.
-    operators : Sequence[yastn.Tensor]
+        For a single operator, an int can be provided here, together with a single tensor in ``operators``.
+    operators : Sequence[yastn.Tensor] | yastn.Tensor
         Local operators in the product that are different than the identity.
         *i*-th operator is acting at ``positions[i]``.
         Each operator should have ``ndim=2`` and signature matching local identity.

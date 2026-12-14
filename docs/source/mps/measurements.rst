@@ -26,7 +26,7 @@ of the same or different MPS. Works also for three MPOs.
 Shorthand notation
 ------------------
 
-The above function can be also executed by
+Both functions above can also be executed by
 
 .. autofunction:: yastn.tn.mps.vdot
 

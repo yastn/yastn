@@ -136,12 +136,12 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
         MPS or MPO that defines local Hilbert spaces.
     n : int | tuple[int, ...] | Sequence[Number] | Sequence[tuple[Number, ...]] | None
         Total charge of MPS, which equals the charge on the first virtual leg of MPS.
-        Virtual charge bond dimensions along the MPS are drawn from a normal distribution with specified mean.
-        ``n`` can be a list that provides the means for all virtual legs (with zero charge on the last leg).
+        Bond dimensions of charge sectors on virtual legs follow a normal distribution with specified mean.
+        ``n`` can be a list that provides the means for all ``N + 1`` virtual legs (with zero charge on the last leg).
         If ``n`` is a single charge, the means change linearly along the chain from ``n`` to 0.
         If None, which is the default, the MPS charge is set to zero.
     D_total : int
-        Largest bond dimension. Note that due to the local (and potentially random) nature of the procedure,
+        Largest bond dimension. Note that due to the local nature of the procedure,
         the desired total bond dimension might not be reached on some bonds, in particular, for higher symmetries.
     sigma : float
         The standard deviation of the normal distribution.
@@ -151,7 +151,8 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
     dtype : str
         Passed to :meth:`yastn.rand`. Number format, i.e., ``'float64'`` or ``'complex128'``.
     kwargs : dict
-        Further parameters passed to :meth:`yastn.gaussian_leg`.
+        Further parameters passed to :meth:`yastn.gaussian_leg`. By default, bond dimensions of charge sectors
+        are repeatable and only tensor elements are random; use ``method='rand'`` to draw them randomly.
 
     Returns
     -------
@@ -222,18 +223,19 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
     I : yastn.tn.mps.MpsMpoOBC
         MPS or MPO that defines local spaces.
     D_total : int
-        Largest bond dimension. Note that due to the random and local nature of the procedure,
+        Largest bond dimension. Note that due to the local nature of the procedure,
         the desired total bond dimension might not be reached on some bonds,
         in particular, for higher symmetries.
     sigma : float
-        Standard deviation of a normal distribution from which dimensions of charge sectors are drawn.
+        Standard deviation of the normal distribution followed by bond dimensions of charge sectors.
     distribution : tuple[float, float] | str
         Passed to :meth:`yastn.rand`. Range of random numbers, or a string 'normal' for normal distribution.
         The default is (-1, 1).
     dtype : str
         Passed to :meth:`yastn.rand`. Number format, i.e., ``'float64'`` or ``'complex128'``.
     kwargs : dict
-        Further parameters passed to :meth:`yastn.gaussian_leg`.
+        Further parameters passed to :meth:`yastn.gaussian_leg`. By default, bond dimensions of charge sectors
+        are repeatable and only tensor elements are random; use ``method='rand'`` to draw them randomly.
 
     Returns
     -------

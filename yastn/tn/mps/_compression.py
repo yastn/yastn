@@ -85,7 +85,8 @@ def compression_(psi, target, method='1site',
         Convergence tolerance for the change of Schmidt values on the worst cut/bond in a single sweep.
         By default is ``None``, in which case Schmidt values convergence is not checked.
     max_sweeps : int
-        Maximal number of sweeps.
+        Maximal number of sweeps. The default is 1, i.e., a single sweep is performed also if tolerances are provided;
+        increase it to sweep until convergence.
     iterator : bool
         If ``True``, :code:`compression_` returns a generator that would yield output after every sweep.
         The default is ``False``, in which case :code:`compression_` sweeps are performed immediately.
@@ -276,8 +277,8 @@ def zipper(a, b, opts_svd=None, normalize=True, return_discarded=False) -> MpsMp
         Truncation options passed to :meth:`yastn.linalg.svd_with_truncation`.
         The default is None, which sets truncation tolerance to 1e-14.
     normalize : bool
-        Whether to keep track of the norm of the initial state projected on
-        the direction of the truncated state; default is ``True``, i.e., sets the norm to :math:`1`.
+        If ``True`` (the default), the norm of the result is set to :math:`1`.
+        If ``False``, keeps track of the norm of the initial state projected on the direction of the truncated state.
         The individual tensors at the end of the procedure are in a proper canonical form.
     return_discarded : bool
         Whether to return the approximation discarded weights together with the resulting MPS/MPO.

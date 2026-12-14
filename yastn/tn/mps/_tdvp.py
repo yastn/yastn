@@ -53,7 +53,7 @@ def tdvp_(psi, H,
         Initial state, MPS or MPO (e.g., a purification). It is updated during execution.
         It is first canonized to the first site, if not provided in such a form.
         Resulting state is also canonized to the first site.
-    H : yastn.tn.mps.MpsMpoOBC | Sequence | Callable
+    H : yastn.tn.mps.MpsMpoOBC | yastn.tn.mps.MpoPBC | Sequence | Callable
         Evolution generator given either as (sum of) MPO for time-independent problem
         or as a function returning (sum of) MPO for time-dependent problem, i.e. ``Callable[[float], Mpo]``
         or ``Callable[[float], Sequence[Mpo]]``, see :meth:`Env()<yastn.tn.mps.Env>`.
@@ -107,13 +107,15 @@ def tdvp_(psi, H,
         4th order step is composed of five 2nd order steps.
         Ignored for ``method='krylov'``.
     opts_expmv : dict | None
-        Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
-        Unspecified options use default :meth:`yastn.expmv` settings.
+        Options passed to :meth:`yastn.expmv`.
+        Unspecified options use default :meth:`yastn.expmv` settings, in particular ``hermitian=False``;
+        pass ``{'hermitian': True}`` for hermitian `H` to use cheaper Lanczos iterations.
         If there is information from previous time-steps stored under the hood,
         the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict | None
         Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``, and with ``opts_expand``.
+        Required in those cases, and not used otherwise.
     normalize : bool
         Whether to normalize the result to unity using 2-norm. If ``False``, keeps track of the norm.
         The default is ``True``.
@@ -638,7 +640,7 @@ def tdvp_Kraus_(psi, H, K,
         A pure state can be given as an MPS with an ancilla leg of dimension one added to each tensor.
         It is updated during execution.
         It is first canonized to the first site, if not provided in such a form.
-        Resulting state is also canonized to the first site.
+        Resulting state is also canonized to the first site, and normalized to unity.
     H : yastn.tn.mps.MpsMpoOBC | Sequence | Callable
         Evolution generator given either as (sum of) MPO for time-independent problem
         or as a function returning (sum of) MPO for time-dependent problem, i.e. ``Callable[[float], Mpo]``
@@ -660,8 +662,9 @@ def tdvp_Kraus_(psi, H, K,
         The method can be changed in between the snapshots using the mutable :class:`yastn.Method`,
         e.g., switching from ``'2site'`` to ``'1site'`` once the virtual dimensions have grown.
     opts_expmv : dict | None
-        Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
-        Unspecified options use default :meth:`yastn.expmv` settings.
+        Options passed to :meth:`yastn.expmv`.
+        Unspecified options use default :meth:`yastn.expmv` settings, in particular ``hermitian=False``;
+        pass ``{'hermitian': True}`` for hermitian `H` to use cheaper Lanczos iterations.
         If there is information from previous time-steps stored under the hood,
         the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict

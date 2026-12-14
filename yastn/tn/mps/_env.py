@@ -181,14 +181,16 @@ class EnvParent(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def measure(self, bd=None) -> Number:
+    def measure(self, bd=(-1, 0)) -> Number:
         r"""
         Calculate overlap between environments at ``bd`` bond.
 
         Parameters
         ----------
         bd : tuple[int, int]
-            Index of bond at which to calculate overlap.
+            Index of bond at which to calculate overlap. Left and right environments at this bond should be calculated
+            beforehand, e.g., with :meth:`setup_`.
+            The default is (-1, 0), i.e., the left edge, which requires ``setup_(to='first')``.
             Environments of the sites between the two ends of a longer bond are contracted (without storing them).
 
         Returns
@@ -279,13 +281,15 @@ class EnvParent(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def Heff2(self, AA, bd) -> Tensor:
         r"""
-        Action of Heff on central block ``Heff2 @ AA``.
+        Action of Heff on a merged tensor of two sites ``Heff2 @ AA``.
 
         Parameters
         ----------
         AA : yastn.Tensor
-            Merged tensor for 2 sites, see ``MpsMpoOBC.pre_2site``.
-            Physical legs should be fused turning it effectively into 1-site update.
+            Merged tensor for 2 sites, with legs as returned by ``MpsMpoOBC.pre_2site``, i.e.,
+            (left virtual, physical n, physical n + 1, right virtual) for MPS, and
+            (left virtual, (ket n, ket n + 1), (bra n, bra n + 1), right virtual) for MPO.
+            The result has the same legs.
         bd : tuple[int, int]
             Index of bond on which it acts, e.g. (1, 2) [or (2, 1) as it gets ordered].
         """

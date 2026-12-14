@@ -43,7 +43,7 @@ To add many MPS/MPOs :math:`A_0, A_1,\dots` at once, use :code:`yastn.tn.mps.add
 
 .. autofunction:: yastn.tn.mps.add
 
-Following example show an addition of two MPSs:
+The following example shows an addition of two MPSs:
 
 ::
 
