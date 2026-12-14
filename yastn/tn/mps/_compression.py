@@ -127,6 +127,7 @@ def _compression_(psi, target, method,
 
     if not psi.is_canonical(to='first'):
         psi.canonize_(to='first', normalize=True)
+    psi.factor = 1  # also for psi provided in the canonical form; overlap is measured with a normalized state
 
     env = Env(psi, target)
     env.setup_(to='first')

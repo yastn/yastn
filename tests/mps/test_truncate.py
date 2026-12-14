@@ -368,5 +368,22 @@ def test_compression_zero(config_kwargs):
             assert phi.norm() == 0 and out.overlap == 0
 
 
+@pytest.mark.parametrize("method", ['1site', '2site'])
+@pytest.mark.parametrize("normalize", [True, False])
+def test_compression_doverlap(config_kwargs, method, normalize, tol=1e-10):
+    """ Changes of the overlap are calculated for normalized psi, also if the initial psi has a norm different from 1. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N=6)
+    target = mps.random_mps(I, n=0, D_total=8)
+    psi = mps.random_mps(I, n=0, D_total=4).canonize_(to='first')
+    overlap_old = mps.vdot(psi, target)
+    psi = 3 * psi  # canonical, with the norm in psi.factor
+    for out in mps.compression_(psi, target, method=method, max_sweeps=2, iterator=True,
+                                opts_svd={'D_total': 4}, normalize=normalize):
+        assert abs(out.doverlap - abs((out.overlap - overlap_old) / out.overlap)) < tol
+        assert abs(psi.norm() - (1 if normalize else abs(out.overlap))) < tol
+        overlap_old = out.overlap
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

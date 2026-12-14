@@ -144,8 +144,10 @@ def test_env_hole(config_kwargs, sym, tol=1e-12):
         ref = mps.vdot(bra, H, ket)
         for k in range(N):
             hole = env.hole(k)
+            # relative to the norms of contracted tensors, as terms in the contraction may nearly cancel
+            scale = env.factor() * hole.norm()
             val = hole.tensordot(H[k], axes=((0, 1, 2, 3), (0, 1, 2, 3))).to_number() * env.factor()
-            assert abs(val - ref) < tol * abs(ref)
+            assert abs(val - ref) < tol * scale * H[k].norm()
             #
             # hole is a linear functional of the tensor at site k
             X = yastn.rand(H.config, legs=H[k].get_legs(), n=H[k].n)
@@ -153,7 +155,7 @@ def test_env_hole(config_kwargs, sym, tol=1e-12):
             H2[k] = X
             val = hole.tensordot(X, axes=((0, 1, 2, 3), (0, 1, 2, 3))).to_number() * env.factor()
             ref2 = mps.vdot(bra, H2, ket)
-            assert abs(val - ref2) < tol * abs(ref2)
+            assert abs(val - ref2) < tol * scale * X.norm()
 
 
 def test_env_raise(config_kwargs):
