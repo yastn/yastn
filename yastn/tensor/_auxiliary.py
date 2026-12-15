@@ -28,6 +28,7 @@ from ..sym import sym_none
 from ._legbasic import LegBasic
 from ._yastnerror import YastnError
 from .._profile import nsys_profile
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 __all__ = ['_config', '_struct', 'get_blocks', 'hash_blocks', 'sign_canonical_order', 'swap_charges',
            'find_matching_indices', 'HashedMask', '_compress_slices', 'convert_to_tuples_and_slices']
@@ -278,7 +279,7 @@ def sign_canonical_order(*operators, sites=None, f_ordered=None) -> int:
     return swap_charges(charges_0, charges_1, operators[0].config.fermionic)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def get_blocks(sym, struct) -> _blocks:
     """
@@ -325,7 +326,7 @@ def get_trimmed_struct(sym, struct, sub_legs=None):
     return _struct(legs=tuple(legs_new), n=struct.n, isdiag=struct.isdiag, mask=mask_sub)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def get_trimmed_struct_engine(sym, taxes_full, saxes, n, mask, taxes_sub):
     #
@@ -374,7 +375,7 @@ def _group_charges(sym, tarr, s, axes):
     return indices, t, sym.fuse(t, np.array([s[ax] for ax in axes], dtype=np.int64), 1)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def get_blocks_charges_all(sym, taxes: Sequence[Sequence[int]], s: Sequence[int], n: Sequence[int]):
     """

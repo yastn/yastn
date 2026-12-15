@@ -31,6 +31,7 @@ from ._tests import _test_can_be_combined, _unpack_trans_test_axes_pair
 from ._yastnerror import YastnError
 from ..backend import import_backend
 from .._profile import nsys_profile, nvtx_range, active_flop_tracer
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 if TYPE_CHECKING:
     from . import Tensor
@@ -307,7 +308,7 @@ def _indices_from_counts(count_a, count_b):
     return ind_a, ind_b
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_tensordot_f2m(sym, struct_a, struct_b):
     #
     nout_a, nin_a = (0,), (1,)
@@ -332,7 +333,7 @@ def _meta_tensordot_f2m(sym, struct_a, struct_b):
     return meta, bl_c.size, struct_c
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_tensordot_fc(sym, struct_a, struct_b, lazy_threshold):
     #
     ndima, ndimb = len(struct_a.legs), len(struct_b.legs)
@@ -392,7 +393,7 @@ def _meta_tensordot_fc(sym, struct_a, struct_b, lazy_threshold):
     return meta, bl_c.size, struct_c
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
     #
@@ -532,7 +533,7 @@ def _matched_pair_indices(unique_a, count_a, arg_a, unique_b, count_b, arg_b):
     return arg_a[ind_a], arg_b[ind_b]
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b):
     assert not struct_a.isdiag, "Sanity check. Contact developers."
@@ -645,7 +646,7 @@ def unique_rows(t, return_inverse=False, return_counts=False):
     return res[0] if len(res) == 1 else tuple(res)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, lazy_threshold=None):
     struct_a_sub, struct_b_sub, struct_c = _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b)
@@ -761,7 +762,7 @@ def broadcast(a, *args, axes=0, lazy_threshold=None) -> 'Tensor' | tuple['Tensor
     return results if multiple_axes else results.pop()
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_broadcast(sym, struct_a, struct_b, axis):
     r"""Prepare backend metadata and the resulting tensor structure for broadcast."""
     bl_a_full = get_blocks(sym, struct_a)
@@ -917,7 +918,7 @@ def vdot(a, b, conj=(1, 0)) -> Number:
     return a.config.backend.vdot(a.data, b.data, meta)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_vdot(sym, struct_a, struct_b):
     if not all(leg_a.are_consistent(leg_b, sgn=-1) for leg_a, leg_b in zip(struct_a.legs, struct_b.legs)):
         raise YastnError('Bond dimensions of some charges do not match.')
@@ -983,7 +984,7 @@ def trace(a, axes=(0, 1), lazy_threshold=None) -> 'Tensor':
     return out
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_trace(sym, struct, nin_0, nin_1, out, lazy_threshold):
     r""" meta-information for backend and struct of traced tensor. """
     #
@@ -1097,7 +1098,7 @@ def swap_gate(a, axes, charge=None) -> 'Tensor':
     return a._replace(data=newdata)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_swap_gate(sym, struct, axes, fss):
     r""" Calculate which blocks to negate. """
     bl = get_blocks(sym, struct)
@@ -1114,7 +1115,7 @@ def _meta_swap_gate(sym, struct, axes, fss):
     return _compress_slices(bl.slc[inds])
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_swap_gate_charge(sym, struct, charges, axes, fss):
     #tset, slices, charges, ndim, nsym, axes, fss):
     r""" Calculate which blocks to negate. """

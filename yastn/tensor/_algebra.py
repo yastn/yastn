@@ -25,6 +25,7 @@ from ._auxiliary import _struct, get_blocks, find_matching_indices, _compress_sl
 from ._legs import legs_union
 from ._merging import _embed_tensor
 from ._tests import YastnError, _test_can_be_combined, _unpack_trans_test_axes_pair
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 if TYPE_CHECKING:
     from . import Tensor
@@ -127,7 +128,7 @@ def _pre_addition(*tensors):
     return tensors, hfs
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_addition(sym, *structs, lazy_threshold=None):
     """Prepare backend metadata and the resulting tensor structure for addition.
 

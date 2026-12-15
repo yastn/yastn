@@ -14,7 +14,12 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """
-Registry of ``lru_cache``-d functions that live in optional backend modules.
+Registry of ``lru_cache``-d functions that live in optional backend modules, and the
+default size of every yastn metadata cache.
+
+Every metadata cache is built with ``maxsize=DEFAULT_CACHE_SIZE``, read once at import from
+the environment variable ``YASTN_DEFAULT_CACHE_SIZE`` (``1024`` if unset). This module is a
+leaf -- it imports nothing from yastn -- so every module defining a cache can import it.
 
 :mod:`yastn.tensor._control_lru` drives the cache-control API from an explicit list of
 the pure-Python tensor modules, which are always importable. Backend modules are not.
@@ -27,18 +32,46 @@ Entries hold ``(module_name, attr)`` strings rather than function objects, becau
 """
 from __future__ import annotations
 
+import os
 import sys
+import warnings
 from functools import lru_cache
 
-__all__ = ['register_cache']
+__all__ = ['register_cache', 'DEFAULT_CACHE_SIZE']
+
+
+def _default_cache_size():
+    r"""
+    Read env ``YASTN_DEFAULT_CACHE_SIZE``, the ``maxsize`` every yastn metadata cache is built with:
+    unset -> ``1024``; ``none`` (any case) -> ``None``, i.e., unbounded; a non-negative int -> that
+    size, where ``0`` switches caching off. Invalid values warn and fall back to ``1024``.
+    """
+    env = os.environ.get('YASTN_DEFAULT_CACHE_SIZE')
+    if env in [None, ""]:
+        return 1024
+    if env.strip().lower() == 'none':
+        return None
+    try:
+        val = int(env)
+    except ValueError:
+        val = -1
+    if val < 0:
+        warnings.warn(f"Ignoring YASTN_DEFAULT_CACHE_SIZE={env!r}: expected a non-negative integer or 'none'.")
+        return 1024
+    return val
+
+
+#: ``maxsize`` every yastn metadata cache is built with, and what a bare
+#: :func:`yastn.set_cache_maxsize` restores.
+DEFAULT_CACHE_SIZE = _default_cache_size()
 
 #: Registered caches as ``(module_name, attr, info_key)``.
 _REGISTRY: list[tuple[str, str, str]] = []
 
-#: ``maxsize`` of the most recent :func:`set_registered_maxsize`, or ``None`` if the user
-#: has not called ``set_cache_maxsize``. Re-applied to backends that register later, so a
-#: backend loaded *after* ``set_cache_maxsize`` still gets the requested size.
-_MAXSIZE = None
+#: ``maxsize`` in force: :data:`DEFAULT_CACHE_SIZE` until ``set_cache_maxsize`` is called.
+#: Applied to backends that register later, so a backend loaded *after* ``set_cache_maxsize``
+#: still gets the requested size -- ``None`` (unbounded) included.
+_MAXSIZE = DEFAULT_CACHE_SIZE
 
 
 def register_cache(func=None, *, key=None):
@@ -49,7 +82,7 @@ def register_cache(func=None, *, key=None):
     Apply outermost, above ``@lru_cache``::
 
         @register_cache
-        @lru_cache(maxsize=1024)
+        @lru_cache(maxsize=DEFAULT_CACHE_SIZE)
         def my_backend_meta(...):
             ...
 
@@ -57,10 +90,11 @@ def register_cache(func=None, *, key=None):
     """
     def _register(f):
         _REGISTRY.append((f.__module__, f.__name__, key if key is not None else f.__name__))
-        if _MAXSIZE is not None:
-            # Registration runs before the ``def`` binds the name, so we cannot rebind the
-            # module attribute here -- return the correctly sized wrapper and let the
-            # ``def`` bind that instead.
+        if f.cache_info().maxsize != _MAXSIZE:
+            # Built at a size other than the one in force, e.g. ``set_cache_maxsize`` ran
+            # before this backend was imported. Registration runs before the ``def`` binds
+            # the name, so we cannot rebind the module attribute here -- return the correctly
+            # sized wrapper and let the ``def`` bind that instead.
             f = lru_cache(_MAXSIZE)(f.__wrapped__)
         return f
     return _register(func) if func is not None else _register

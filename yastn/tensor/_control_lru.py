@@ -14,34 +14,42 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Dynamical changing of lru_cache maxsize. """
+import sys
 from functools import lru_cache
 
 from . import _algebra, _merging, _contractions, _contractions_cutensor, _einsum, _auxiliary
-from .._cache_registry import clear_registered, registered_info, set_registered_maxsize
+from .._cache_registry import DEFAULT_CACHE_SIZE, clear_registered, registered_info, set_registered_maxsize
 
 __all__ = ['clear_cache', 'get_cache_info', 'set_cache_maxsize']
 
 
-def set_cache_maxsize(maxsize=0):
+def set_cache_maxsize(maxsize=DEFAULT_CACHE_SIZE):
     """
     Rebind every yastn metadata cache with a new ``lru_cache`` ``maxsize``, discarding
     whatever those caches currently hold.
 
-    Each builder is created with ``maxsize=1024``. Note the default here is ``0``:
-    a bare ``set_cache_maxsize()`` *disables* caching, since ``lru_cache(0)`` stores nothing.
-    Pass ``maxsize=None`` for unbounded caches.
+    Each cache is built with the ``maxsize`` given by the environment variable
+    ``YASTN_DEFAULT_CACHE_SIZE`` (``1024`` if unset), read once at import; a bare
+    ``set_cache_maxsize()`` restores that size. ``maxsize=0`` switches caching off and
+    ``maxsize=None`` makes the caches unbounded. The call acts on the calling process only,
+    whereas worker processes inherit the environment variable.
 
     Caches of backend modules that are not loaded yet are covered too -- the requested size
     is remembered and applied when such a backend registers (see :mod:`yastn._cache_registry`).
+
+    yastn modules that import a cache by name (``from ._auxiliary import get_blocks``) are
+    pointed at the new cache. A reference taken by name outside yastn before this call keeps
+    the old cache; take it after the call, or look the function up through its module.
     """
     _contractions._meta_broadcast = lru_cache(maxsize)(_contractions._meta_broadcast.__wrapped__)
     _contractions._meta_tensordot_f2m = lru_cache(maxsize)(_contractions._meta_tensordot_f2m.__wrapped__)
     _contractions._meta_tensordot_fc = lru_cache(maxsize)(_contractions._meta_tensordot_fc.__wrapped__)
     _contractions._meta_tensordot_nf = lru_cache(maxsize)(_contractions._meta_tensordot_nf.__wrapped__)
+    _contractions._match_legs_tensordot = lru_cache(maxsize)(_contractions._match_legs_tensordot.__wrapped__)
     _contractions._meta_tensordot_cutensor_cpu = lru_cache(maxsize)(_contractions._meta_tensordot_cutensor_cpu.__wrapped__)
     _contractions_cutensor._meta_tensordot_cutensor_gpu = lru_cache(maxsize)(_contractions_cutensor._meta_tensordot_cutensor_gpu.__wrapped__)
     _contractions_cutensor._get_trimmed_struct_engine_gpu = lru_cache(maxsize)(_contractions_cutensor._get_trimmed_struct_engine_gpu.__wrapped__)
-    _contractions._meta_mask = lru_cache(maxsize)(_contractions._meta_mask.__wrapped__)
+    _merging._meta_mask = lru_cache(maxsize)(_merging._meta_mask.__wrapped__)
     _contractions._meta_swap_gate = lru_cache(maxsize)(_contractions._meta_swap_gate.__wrapped__)
     _contractions._meta_swap_gate_charge = lru_cache(maxsize)(_contractions._meta_swap_gate_charge.__wrapped__)
     _contractions._meta_trace = lru_cache(maxsize)(_contractions._meta_trace.__wrapped__)
@@ -56,6 +64,19 @@ def set_cache_maxsize(maxsize=0):
     _auxiliary.get_blocks_charges_all = lru_cache(maxsize)(_auxiliary.get_blocks_charges_all.__wrapped__)
     _auxiliary.get_trimmed_struct_engine = lru_cache(maxsize)(_auxiliary.get_trimmed_struct_engine.__wrapped__)
     set_registered_maxsize(maxsize)  # caches of whichever backends are loaded
+    # A module that did ``from ._auxiliary import get_blocks`` holds the old wrapper object
+    # itself, out of reach of the rebinding above. Point every such copy in yastn's modules
+    # at the wrapper now bound in the module that defines the function.
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == 'yastn' or name.startswith('yastn.')):
+            continue
+        for attr, f in list(vars(module).items()):
+            raw = getattr(f, '__wrapped__', None)
+            if raw is None or not hasattr(f, 'cache_info'):
+                continue
+            home = getattr(sys.modules.get(raw.__module__), raw.__name__, None)
+            if home is not f and getattr(home, '__wrapped__', None) is raw:
+                setattr(module, attr, home)
 
 
 def clear_cache():
@@ -69,10 +90,11 @@ def clear_cache():
     _contractions._meta_tensordot_f2m.cache_clear()
     _contractions._meta_tensordot_fc.cache_clear()
     _contractions._meta_tensordot_nf.cache_clear()
+    _contractions._match_legs_tensordot.cache_clear()
     _contractions._meta_tensordot_cutensor_cpu.cache_clear()
     _contractions_cutensor._meta_tensordot_cutensor_gpu.cache_clear()
     _contractions_cutensor._get_trimmed_struct_engine_gpu.cache_clear()
-    _contractions._meta_mask.cache_clear()
+    _merging._meta_mask.cache_clear()
     _contractions._meta_swap_gate.cache_clear()
     _contractions._meta_swap_gate_charge.cache_clear()
     _contractions._meta_trace.cache_clear()
@@ -104,11 +126,12 @@ def get_cache_info():
             "tensordot_f2m": _contractions._meta_tensordot_f2m.cache_info(),
             "tensordot_fc": _contractions._meta_tensordot_fc.cache_info(),
             "tensordot_nf": _contractions._meta_tensordot_nf.cache_info(),
+            "match_legs_tensordot": _contractions._match_legs_tensordot.cache_info(),
             "tensordot_cutensor_cpu": _contractions._meta_tensordot_cutensor_cpu.cache_info(),
             "tensordot_cutensor_gpu": _contractions_cutensor._meta_tensordot_cutensor_gpu.cache_info(),
             "get_trimmed_struct_engine_gpu": _contractions_cutensor._get_trimmed_struct_engine_gpu.cache_info(),
             "broadcast": _contractions._meta_broadcast.cache_info(),
-            "mask": _contractions._meta_mask.cache_info(),
+            "mask": _merging._meta_mask.cache_info(),
             "trace": _contractions._meta_trace.cache_info(),
             "vdot": _contractions._meta_vdot.cache_info(),
             "swap_gate": _contractions._meta_swap_gate.cache_info(),

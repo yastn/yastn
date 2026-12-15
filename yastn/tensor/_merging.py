@@ -23,6 +23,7 @@ from typing import NamedTuple, TYPE_CHECKING
 
 import numpy as np
 from .._profile import nsys_profile
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 from ._auxiliary import _struct, _flatten, _clear_axes, _unpack_legs, get_blocks, _product_indices
 from ._auxiliary import find_matching_indices, get_trimmed_struct, convert_to_tuples_and_slices
@@ -231,7 +232,7 @@ def _fuse_blocks(config, data, struct, axes, struct_sub=None, connector_first=Tr
     return data, struct_mrg, tuple(hfs)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_fuse_hard(sym, struct, axes, legs_sub=None, connector_first=True, lazy_threshold=None):
     r"""Prepare backend metadata for hard-fusing the selected legs."""
@@ -457,7 +458,7 @@ def _unfuse_blocks(config, data, struct, axes, hfsm, return_hfs=False, lazy_thre
     return data, struct
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
     r"""Prepare backend metadata for hard-unfusing the selected legs."""
@@ -526,7 +527,7 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
 #  =========== masks ======================
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_mask(sym, struct, mask_t, mask_D, axis):
     r"""Prepare backend metadata and the resulting tensor structure for masking."""
     leg_a = struct.legs[axis]
@@ -620,7 +621,7 @@ def _embed_tensor(a, legs, legs_new):
 #  =========== auxiliary functions handling fusion logic ======================
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _leg_structure_combine_charges_prod(sym, legs_in, t_out, s_out):
     r"""
     Combine effective charges and dimensions from a list of charges and dimensions for a few legs,
@@ -762,7 +763,7 @@ def _mask_falsify_mismatches_(ms1, ms2):
     return ms1, ms2
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _masks_hfs_intersection(sym, lega, legb, hfa, hfb):
     r"""
     Calculate two masks that project onto intersection of two spaces.
