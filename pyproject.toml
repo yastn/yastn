@@ -32,7 +32,7 @@ include = ["yastn*"]
 exclude = ["docs*", "tests*"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-cov", "pytest-xdist", "pytest-random-order"]
+test = ["pytest", "pytest-cov", "coverage>=7.10", "pytest-xdist", "pytest-random-order"]
 docbuild = ["sphinx", "sphinxcontrib-napoleon", "pydata-sphinx-theme", "graphviz", ]
 torch = ["torch>=2.10"]
 
@@ -44,6 +44,9 @@ Homepage = "https://github.com/yastn/yastn"
 Documentation = "https://yastn.github.io/yastn/"
 Repository = "https://github.com/yastn/yastn"
 Issues = "https://github.com/yastn/yastn/issues"
+
+[tool.coverage.run]
+patch = ["subprocess"]  # measure also subprocesses started by tests, e.g., torchrun; needs coverage>=7.10
 
 [tool.pylint."messages control"]
 disable = [

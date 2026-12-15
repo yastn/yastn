@@ -126,7 +126,10 @@ jobs:
       python-version: '3.12'
 
   # run matrix of tests for python and torch versions
+  # torch tests are split into three parts of similar duration, each on its own runner;
+  # peps-2 is defined as the files not in peps-1, so new test files are always included
   test-full:
+    name: test-full (${{ matrix.backend }}, py${{ matrix.python_v }}, ${{ matrix.part }})
     needs: test-basic
     if: |
       contains(fromJson('["refs/heads/master", "refs/heads/tests"]'), github.ref) ||
@@ -136,22 +139,34 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
+        backend: [torch]
+        python_v: ['3.11', '3.12']
+        part: [peps-1, peps-2, rest]
         include:
+          # versions for each python
+          - python_v: '3.11'
+            numpy_v: '1.26.4'
+            scipy_v: '1.13.1'
+            torch_v: '2.10.*'
+          - python_v: '3.12'
+            numpy_v: '2.4.*'
+            scipy_v: '1.16.*'
+            torch_v: '2.10.*'
+          # tests in each part
+          - part: peps-1
+            tests: "./tests/peps/test_[a-d]*.py"
+          - part: peps-2
+            tests: "./tests/peps '--ignore-glob=*/test_[a-d]*.py'"
+          - part: rest
+            tests: "./tests --ignore=./tests/peps"
+          # numpy is fast; a single job with all tests
           - backend: np
             python_v: '3.11'
             numpy_v: '1.26.4'
             scipy_v: '1.11.4'
             torch_v: 'none'
-          - backend: torch
-            python_v: '3.11'
-            numpy_v: '1.26.4'
-            scipy_v: '1.13.1'
-            torch_v: '2.10.*'
-          - backend: torch
-            python_v: '3.12'
-            numpy_v: '2.4.*'
-            scipy_v: '1.16.*'
-            torch_v: '2.10.*'
+            part: all
+            tests: "./tests"
       fail-fast: false
 
     # Steps represent a sequence of tasks that will be executed as part of the job
@@ -190,23 +205,36 @@ jobs:
       # Run tests
       - name: tests
         run: |
-          pytest -n 4 -v --random-order --backend ${{ matrix.backend }} ./tests;
+          pytest -n 4 -v --random-order --backend ${{ matrix.backend }} ${{ matrix.tests }};
+
+      - name: tests of tensordot policies
+        if: matrix.part == 'rest' || matrix.part == 'all'
+        run: |
           pytest -v --backend ${{ matrix.backend }} --tensordot_policy fuse_to_matrix ./tests/tensor;
           pytest -v --backend ${{ matrix.backend }} --tensordot_policy no_fusion ./tests/tensor;
 
 
+  # runs alongside test-full, split in the same way; Codecov merges the uploaded reports
   test-full-coverage:
-    needs: [test-basic, test-full]
+    name: test-full-coverage (${{ matrix.part }})
+    needs: test-basic
     if: contains(fromJson('["refs/heads/master", "refs/heads/tests"]'), github.ref)
     runs-on: ubuntu-latest
     strategy:
       matrix:
+        python_v: ['3.12']
+        numpy_v: ['2.4.*']
+        scipy_v: ['1.16.*']
+        torch_v: ['2.10.*']
+        part: [peps-1, peps-2, rest]
         include:
-          - python_v: '3.12'
-            numpy_v: '2.4.*'
-            scipy_v: '1.16.*'
-            torch_v: '2.10.*'
-      fail-fast: true
+          - part: peps-1
+            tests: "./tests/peps/test_[a-d]*.py"
+          - part: peps-2
+            tests: "./tests/peps '--ignore-glob=*/test_[a-d]*.py'"
+          - part: rest
+            tests: "./tests --ignore=./tests/peps"
+      fail-fast: false
 
     steps:
       - run: CI=false
@@ -231,7 +259,12 @@ jobs:
 
       - name: Run tests and collect coverage
         run: |
-          pytest -n 4 -v --random-order --cov=yastn --cov-report=xml --backend torch ./tests;
+          pytest -n 4 -v --random-order --cov=yastn --cov-report=xml --backend torch ${{ matrix.tests }};
+
+      - name: Collect coverage for tensordot policies
+        if: matrix.part == 'rest'
+        run: |
+          # --cov-append extends the data from the previous step
           pytest -v --cov=yastn --cov-report=xml --backend torch --tensordot_policy no_fusion --cov-append ./tests/tensor;
           pytest -v --cov=yastn --cov-report=xml --backend torch --tensordot_policy fuse_to_matrix --cov-append ./tests/tensor;
           pytest -v --cov=yastn --cov-report=xml --backend np --tensordot_policy no_fusion --cov-append ./tests/tensor;
