@@ -170,8 +170,8 @@ def prepare_RVB(additional_imports):
             opts_svd = {"D_total": 64, 'fix_signs': fix_signs, 'tol': 1e-8, 'eps_multiplet': 1e-8}
 
         env = fpeps.EnvCTM(psi, init=ctm_init)
-        info = env.ctmrg_(opts_svd=opts_svd, max_sweeps=max_sweeps,
-                          use_qr=False, checkpoint_move=checkpoint_move)
+        env.ctmrg_(opts_svd=opts_svd, max_sweeps=max_sweeps,
+                   use_qr=False, checkpoint_move=checkpoint_move)
         r1x1, r1x1_norm= rdm1x1( (0,0), psi, env)
         return r1x1[(-1,-1)].trace().real
 
@@ -257,8 +257,11 @@ def test_Kagome_RVB_D3_U1_sym_ctmsteps1(ctm_init, fix_signs, truncate_multiplets
     loc_cost_f = lambda x: cost_function_RVB(x, slice(36,51), 1, ctm_init=ctm_init, fix_signs=fix_signs,
                                          truncate_multiplets_mode=truncate_multiplets_mode, checkpoint_move=checkpoint_move)
 
+    # cuTENSOR reductions can differ slightly between repeated backward passes.
+    # Keep the finite-difference tolerances and all other backends unchanged.
+    nondet_tol = 1e-10 if test_elems.is_cuda and config_kwargs["backend"] == "torch_cutensor" else 0.0
     gradcheck(loc_cost_f, test_elems, eps=1e-06, atol=1e-05, rtol=0.001,
-        raise_exception=True, nondet_tol=0.0, check_undefined_grad=True, check_grad_dtypes=False,
+        raise_exception=True, nondet_tol=nondet_tol, check_undefined_grad=True, check_grad_dtypes=False,
         check_batched_grad=False, check_batched_forward_grad=False, check_forward_ad=False,
         check_backward_ad=True, fast_mode=False, masked=None)
 

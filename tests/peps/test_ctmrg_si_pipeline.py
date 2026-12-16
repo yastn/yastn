@@ -91,7 +91,7 @@ def _normalized_corner_spectra(env):
     spectra = env.calculate_corner_svd()
     return {
         key: {
-            charge: np.sort(np.abs(np.asarray(
+            charge: np.sort(np.abs(value.config.backend.to_numpy(
                 value[charge + charge]).reshape(-1)))[::-1]
             for charge in value.get_legs(0).t
         }

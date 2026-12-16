@@ -290,7 +290,7 @@ def test_devices_normalized_to_tuple():
     assert make_ctm_opts(devices=['cuda:0', 'cuda:1']).devices == ('cuda:0', 'cuda:1')
     assert make_ctm_opts(devices='cuda').devices == ('cuda:0',)
     assert make_ctm_opts(devices=['cuda', 'cuda:00', 'cuda:1', 'cuda:01']).devices == (
-        'cuda:0', 'cuda:1')
+        'cuda:0', 'cuda:0', 'cuda:1', 'cuda:1')
     assert make_ctm_opts(devices=['cpu', 'cpu', 7]).devices == ('cpu', 'cpu', '7')
     assert make_ctm_opts().devices is None
     with pytest.raises(YastnError, match='devices'):
@@ -299,7 +299,7 @@ def test_devices_normalized_to_tuple():
 
 def test_fixed_point_devices_use_the_same_normalization():
     o = make_fixed_point_opts(devices=['cuda', 'cuda:0', 'cpu', 'cpu'])
-    assert o.devices == ('cuda:0', 'cpu', 'cpu')
+    assert o.devices == ('cuda:0', 'cuda:0', 'cpu', 'cpu')
     with pytest.raises(YastnError, match='devices'):
         make_fixed_point_opts(devices=[])
 

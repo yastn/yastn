@@ -1,16 +1,17 @@
 # Copyright 2026 The YASTN Authors. All Rights Reserved.
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
 #
-#     http://www.apache.org/licenses/LICENSE-2.0
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """Small CPU checks for the AD-aware distributed CTM implementation."""
 
@@ -234,13 +235,28 @@ def test_assign_jobs_balances_load(n_sites, n_ranks, n_split):
 
 
 def test_device_multiplier_keeps_repeated_workers():
-    """'dev*k' asks for k workers on one device; a CUDA device, local or remote, gets the largest count
-    any of its entries asks for (plain repeats add nothing); CPU entries are separate ranks."""
+    """Multipliers expand in place and every entry contributes a rank."""
     from yastn.tn.fpeps.envs._ctm_opts import _normalize_devices
     assert _normalize_devices(["cuda*2", "cuda:1", "cuda:1", "h:1/cuda:0*2", "h:1/cuda"]) == (
-        "cuda:0", "cuda:0", "cuda:1", "h:1/cuda:0", "h:1/cuda:0")
-    assert _normalize_devices(["cuda:0", "cuda:0*2", "cuda:00"]) == ("cuda:0", "cuda:0")
-    assert _normalize_devices(["cpu", "cpu*2", "h:1/cuda", "h:1/cuda:0"]) == ("cpu", "cpu", "cpu", "h:1/cuda:0")
+        "cuda:0", "cuda:0", "cuda:1", "cuda:1", "h:1/cuda:0", "h:1/cuda:0", "h:1/cuda:0")
+    assert _normalize_devices(["cuda:0", "cuda:0*2", "cuda:00"]) == ("cuda:0",) * 4
+    assert _normalize_devices(["cpu", "cpu*2", "h:1/cuda", "h:1/cuda:0"]) == ("cpu",) * 3 + ("h:1/cuda:0",) * 2
+    with pytest.raises(yastn.YastnError, match="positive"):
+        _normalize_devices(["cpu", "cuda:0*0"])
+
+
+@pytest.mark.parametrize("dev", ["cuda:0", "h:1/cuda:0"])
+def test_shared_gpu_survives_fixed_point_dispatch(monkeypatch, dev):
+    from types import SimpleNamespace
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    from yastn.tn.fpeps.envs._ctm_opts import make_ctm_opts, make_fixed_point_opts
+    opts = make_ctm_opts(devices=[dev + "*2"])
+    assert make_ctm_opts(opts, max_sweeps=5).devices == (dev, dev)
+    fp = make_fixed_point_opts(devices=[dev, "cuda:1", dev])
+    seen = []
+    monkeypatch.setattr(dist, "update_core_AD_", lambda env, opts, move, devices: seen.append(tuple(devices)))
+    dist.fp_update_(SimpleNamespace(), fp.fp, devices=list(fp.devices))
+    assert seen == [(dev, "cuda:1", dev)] * len(fp.fp.moves)
 
 
 def test_non_ad_dist_rejects_remote_and_shared_gpu_devices():
@@ -284,10 +300,71 @@ def test_channel_failures_are_loud(monkeypatch):
         with pytest.raises(RuntimeError, match="ZeroDivisionError"):
             pool.wait(1)
     a, b = Pipe()
-    dist._ConnQueue(a).put(lambda: 0)  # not picklable
-    assert b.poll(30)
-    with pytest.raises(EOFError):
-        b.recv()
+    q = dist._ConnQueue(a)
+    try:
+        q.put(lambda: 0)  # not picklable
+        assert b.poll(30)
+        with pytest.raises(EOFError):
+            b.recv()
+    finally:
+        q.close()
+        b.close()
+
+
+def test_remote_payload_ownership():
+    """A reconstructed tensor must outlive changes to its receive buffer."""
+    from multiprocessing import Pipe
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    a, b = Pipe()
+    sender, receiver = dist._ConnQueue(a), dist._ConnQueue(b)
+    try:
+        expected = torch.tensor([1 + 2j, 3 + 4j])
+        sender.put((expected.conj(), expected.numpy()))
+        assert b.poll(5)
+        t, array = receiver.get()
+        first, second = dist._recv_payload(t), dist._recv_payload(array)
+        t.zero_()
+        array.fill(0)
+        torch.testing.assert_close(first, expected.conj())
+        torch.testing.assert_close(second, expected)
+    finally:
+        sender.close()
+        receiver.close()
+
+
+def test_remote_disconnect_between_frames():
+    """A peer disconnecting after metadata must not deliver a partial tensor."""
+    from multiprocessing import Pipe
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    a, b = Pipe()
+    receiver = dist._ConnQueue(a)
+    try:
+        with b:
+            meta, data = dist._dumps_portable(torch.tensor([1 + 2j, 3 + 4j]))
+            b.send([meta.nbytes, data.nbytes])
+            b.send_bytes(meta)
+        with pytest.raises(EOFError):
+            receiver.get()
+    finally:
+        receiver.close()
+
+
+def test_remote_queue_close_unblocks_sender():
+    from multiprocessing import Pipe
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    for size in (0, 8 * 1024 ** 2):
+        a, b = Pipe()
+        with b:
+            q = dist._ConnQueue(a)
+            if size:
+                q.put(bytes(size))  # peer never drains the socket
+            q.close()
+            assert not q.sender.is_alive()
+            assert a.closed
 
 
 def test_workers_sharing_a_gpu_get_an_mps_thread_limit(monkeypatch):
@@ -325,7 +402,7 @@ def test_remote_workers_match_local_forward_and_backward(monkeypatch):
         s.bind(("", 0))
         port = s.getsockname()[1]
     server = multiprocessing.get_context("spawn").Process(
-        target=dist.serve_workers, args=(port,))
+        target=dist.serve_workers, args=(port,), kwargs={"auth_timeout": 2})
     server.start()
     silent = None
     try:
@@ -338,6 +415,10 @@ def test_remote_workers_match_local_forward_and_backward(monkeypatch):
         socket.create_connection(("localhost", port)).close()
         with pytest.raises((AuthenticationError, EOFError, ConnectionError)):
             Client(("localhost", port), authkey=b"wrong")
+        silent.settimeout(6)
+        assert silent.recv(4096)  # server challenge
+        while silent.recv(4096):  # deadline must close even a silent client
+            pass
         base_env = _make_env(n_sites=2)
         outputs_ref, gradients_ref, _ = _run_update(
             base_env, move="h", parallelism="sites")
@@ -346,6 +427,10 @@ def test_remote_workers_match_local_forward_and_backward(monkeypatch):
             base_env, move="h", parallelism="sites",
             devices=("cpu", f"localhost:{port}/cpu"))
         assert {rank for rank, _ in jobs["stage12"]} == {0, 1}
+        remote = dist._pool.links[1]
+        dist._shutdown_pool_on_exit()
+        assert not remote.reader.is_alive()
+        assert not remote.q.sender.is_alive()
         for actual, expected in zip(outputs + gradients,
                                     outputs_ref + gradients_ref):
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -671,3 +756,69 @@ def test_failed_batch_releases_only_its_graphs(failure):
         assert [set(graphs) for graphs in pool.graphs] == [{1}, set()]
     kept._data.sum().backward()
     torch.testing.assert_close(t._data.grad, torch.full_like(t._data, 2))
+
+
+def test_idle_connection_releases_payloads(monkeypatch):
+    """An idle remote connection must release the last completed job."""
+    import logging
+    from multiprocessing import Pipe
+    import queue
+    import threading
+    import weakref
+
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    driver_conn, worker_conn = Pipe()
+    driver = dist._ConnQueue(driver_conn)
+    inbox = queue.Queue()
+    reader = dist._start_reader(driver.get, inbox, None)
+    worker = threading.Thread(target=dist._remote_worker_main, args=(worker_conn,), daemon=True)
+    released = threading.Event()
+    refs = {}
+
+    def watch(name, payload):
+        def on_release(_):
+            if len(refs) == 3 and all(ref() is None for ref in refs.values()):
+                released.set()
+
+        refs[name] = weakref.ref(payload, on_release)
+
+    get, put = dist._ConnQueue.get, dist._ConnQueue.put
+
+    def observe_get(q):
+        msg = get(q)
+        if q.conn is worker_conn and msg[1] == 'probe_fwd':
+            watch('worker input', msg[5][0])  # the data payload; the grad mask follows it
+        return msg
+
+    def observe_put(q, msg):
+        if q.conn is worker_conn and msg[1] == 'probe_fwd_done':
+            watch('worker output', msg[2][0])
+        put(q, msg)
+
+    monkeypatch.setattr(dist._ConnQueue, 'get', observe_get)
+    monkeypatch.setattr(dist._ConnQueue, 'put', observe_put)
+    monkeypatch.setitem(dist._STAGE_COMPUTE, 'probe', lambda args, extra: [args[0] * 2])
+    desc = dict(backend='torch', sym='none', default_dtype='float64')
+    source = yastn.ones(yastn.make_config(**desc), s=(1, -1), D=(8, 8))
+    skeleton, data = dist._serialize_args([source])
+    worker.start()
+    try:
+        driver.put((0, 'cpu', desc, [], False, logging.INFO, {}, 1))
+        driver.put((1, 'probe_fwd', False, {}, skeleton, [dist._send_payload(data[0])], (False,)))
+        reply = inbox.get(timeout=5)
+        assert reply[:2] == (1, 'probe_fwd_done')
+        watch('driver reply', reply[2][0])
+        torch.testing.assert_close(dist._recv_payload(reply[2][0]), source._data * 2)
+        del reply
+        gc.collect()
+        # Allow the feeder and readers to finish the handoff without sending
+        # another command that would overwrite their local variables.
+        assert released.wait(5), [key for key, ref in refs.items() if ref() is not None]
+    finally:
+        driver.put((2, 'shutdown'))
+        worker.join(5)
+        driver.close()
+        reader.join(5)
+    assert not worker.is_alive() and not reader.is_alive()
