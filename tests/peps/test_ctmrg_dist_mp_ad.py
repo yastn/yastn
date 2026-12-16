@@ -706,6 +706,58 @@ def test_predict_k_block_capped_pair_falls_back_to_fixed_k(monkeypatch):
         torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13)
 
 
+@pytest.mark.parametrize("failure", ["submit", "worker"])
+def test_failed_batch_releases_only_its_graphs(failure):
+    """Simulate a failing middle job with real CPU worker graphs and queued replies."""
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    env = _make_env()
+    t = env[env.sites()[0]].t
+    t._data.requires_grad_(True)
+
+    class Pool:
+        def __init__(self):
+            self.txn = 0
+            self.graphs = [{}, {}]
+            self.replies = {}
+
+        def submit(self, rank, payload):
+            self.txn += 1
+            cmd, *args = payload
+            if cmd == 'test_bwd':
+                result = dist._stage_bwd_via_saved(args, self.graphs[rank], 'cpu')
+                self.replies[self.txn] = ('test_bwd_done', result)
+            elif args[1].get("fail"):
+                if failure == "submit":
+                    raise RuntimeError("injected failure")
+                self.replies[self.txn] = ('err', "injected failure")
+            else:
+                outputs = dist._stage_fwd_worker_impl(
+                    t.config, 'cpu', args, lambda tensors, extra: (2 * tensors[0],),
+                    self.txn, self.graphs[rank])
+                self.replies[self.txn] = ('test_fwd_done', *outputs)
+            return self.txn
+
+        def wait(self, txn, total_timeout=None):
+            return self.replies.pop(txn)
+
+        def drop_graphs(self, rank, ids):
+            for gid in ids:
+                self.graphs[rank].pop(gid, None)
+
+    pool = Pool()
+    job = (0, {}, [t])
+    kept = dist._stage_apply_batched(pool, "test", [job])[0][0]
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="injected failure"):
+            dist._stage_apply_batched(pool, "test", [job, (1, {"fail": True}, [t]), (1, {}, [t])])
+        assert not pool.replies
+        assert [set(graphs) for graphs in pool.graphs] == [{1}, set()]
+    kept._data.sum().backward()
+    torch.testing.assert_close(t._data.grad, torch.full_like(t._data, 2))
+
+
 def test_idle_connection_releases_payloads(monkeypatch):
     """An idle remote connection must release the last completed job."""
     import logging
@@ -737,7 +789,7 @@ def test_idle_connection_releases_payloads(monkeypatch):
     def observe_get(q):
         msg = get(q)
         if q.conn is worker_conn and msg[1] == 'probe_fwd':
-            watch('worker input', msg[-1][0])
+            watch('worker input', msg[5][0])  # the data payload; the grad mask follows it
         return msg
 
     def observe_put(q, msg):
@@ -754,7 +806,7 @@ def test_idle_connection_releases_payloads(monkeypatch):
     worker.start()
     try:
         driver.put((0, 'cpu', desc, [], False, logging.INFO, {}, 1))
-        driver.put((1, 'probe_fwd', False, {}, skeleton, [dist._send_payload(data[0])]))
+        driver.put((1, 'probe_fwd', False, {}, skeleton, [dist._send_payload(data[0])], (False,)))
         reply = inbox.get(timeout=5)
         assert reply[:2] == (1, 'probe_fwd_done')
         watch('driver reply', reply[2][0])
