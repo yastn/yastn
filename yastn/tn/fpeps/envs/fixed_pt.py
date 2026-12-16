@@ -13,14 +13,12 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
-import copy
 import logging
 import math
 import time
 import warnings
 
 import numpy as np
-from scipy.optimize import minimize
 from scipy.sparse.linalg import LinearOperator, eigsh, eigs, ArpackNoConvergence
 import torch
 from dataclasses import replace
@@ -29,8 +27,8 @@ from ._ctm_opts import CTMOpts, FixedPointOpts
 from ._env_dataclasses import Gauge
 from .rdm import *
 from .._geometry import Lattice
-from ....initialize import zeros, eye, rand
-from ....tensor import Tensor, tensordot, diag, qr
+from ....initialize import zeros, rand
+from ....tensor import Tensor, tensordot, qr
 from ...._split_combine_dict import split_data_and_meta, combine_data_and_meta
 
 
@@ -106,7 +104,7 @@ def extract_dsv_t(t, history):
     return max_dsv
 
 def extract_dsv(history):
-    max_dsv_history = [extract_dsv(t, history) for t in range(len(history) - 1)]
+    max_dsv_history = [extract_dsv_t(t, history) for t in range(len(history) - 1)]
     return max_dsv_history
 
 def running_ave(history, window_size=5):
@@ -631,7 +629,7 @@ def fp_ctmrg(env: EnvCTM,
     Compute the fixed-point environment for the given state using CTMRG.
     First, run CTMRG until convergence then find the gauge transformation guaranteeing element-wise
     convergence of the environment tensors.
-    Enables backward differentiation through the fixed-point iteration to compute the gradients of the environment tensors 
+    Enables backward differentiation through the fixed-point iteration to compute the gradients of the environment tensors
     with respect to the state parameters, via `Neumann series expansion
     <https://en.wikipedia.org/wiki/Neumann_series>`_ of the fixed-point iteration.
 
@@ -956,10 +954,10 @@ class FixedPoint(torch.autograd.Function):
         # worker pool (e.g. env on cuda:0, workers on cuda:1-3), devices[0] is
         # NOT the env device, so we must pin to the env's own device. When they
         # coincide (default) this is identical to the old devices[0] pin.
-        _env_dev = getattr(env.config, "default_device", None)
-        if isinstance(_env_dev, str) and _env_dev.startswith("cuda"):
-            import torch
-            torch.cuda.set_device(_env_dev)
+        # An unindexed "cuda" already refers to the current device.
+        env_device = torch.device(env.config.default_device)
+        if env_device.type == "cuda" and env_device.index is not None:
+            torch.cuda.set_device(env_device)
 
         # 1. Converge the environment using CTMRG
         devices = list(opts.devices) if opts.devices else None
@@ -1041,7 +1039,6 @@ class FixedPoint(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, none0, none1, none2, *grad_env):
-        verbosity= ctx.verbosity
         grads = grad_env
 
         env_data = ctx.saved_tensors[:ctx.env_data_num]

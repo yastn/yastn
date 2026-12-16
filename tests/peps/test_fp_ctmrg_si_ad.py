@@ -1,5 +1,18 @@
 # Copyright 2026 The YASTN Authors. All Rights Reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==============================================================================
 """Fixed-point autograd tests for recycled SI-CTMRG."""
 
 from dataclasses import replace
@@ -17,6 +30,23 @@ torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.skipif(
     "config.getoption('--backend') not in ('torch', 'torch_cutensor')",
     reason="Backend with AD support is required: [torch, torch_cutensor]")
+
+
+@pytest.mark.parametrize("device, expected", [
+    ("cpu", []), ("cuda", []), ("cuda:0", [0]), ("cuda:2", [2])])
+def test_fp_pins_only_explicit_cuda_indices(device, expected, monkeypatch):
+    """Check main-device selection without requiring CUDA or starting workers."""
+    from yastn.tn.fpeps.envs import fixed_pt, make_fixed_point_opts
+
+    pinned = []
+    monkeypatch.setattr(torch.cuda, 'set_device', lambda d: pinned.append(torch.device(d).index))
+    monkeypatch.setattr(fixed_pt.FixedPoint, 'get_converged_env',
+                        lambda *args, **kwargs: (None, False, 0, 0))
+    env = SimpleNamespace(config=SimpleNamespace(default_device=device))
+    opts = make_fixed_point_opts(devices=['cuda:1', 'cuda:3'])
+    with pytest.raises(fixed_pt.NoFixedPointError, match="does not converge"):
+        fixed_pt.FixedPoint.forward(None, env, opts)
+    assert pinned == expected
 
 
 def _dense_product_env(config):
