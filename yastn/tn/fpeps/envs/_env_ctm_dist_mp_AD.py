@@ -1227,19 +1227,50 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     (``grad_mask``); the others get no gradient in the backward.
     """
     import torch
-    from ....tensor import Tensor
 
     autograd_enabled = torch.is_grad_enabled()
-
-    # ---- Forward submit phase: dispatch all per-site jobs concurrently.
     submitted = []
-    for rank, extra, args in jobs:
-        skeleton, flat_data = _serialize_args(args)
-        payload = (stage + '_fwd', autograd_enabled, extra, skeleton,
-                   _send_payload_tuple(flat_data),
-                   tuple(autograd_enabled and t.requires_grad for t in flat_data))
-        txn = pool.submit(rank, payload)
-        submitted.append((rank, extra, args, skeleton, flat_data, txn))
+    pending = set()
+    try:
+        for rank, extra, args in jobs:
+            skeleton, flat_data = _serialize_args(args)
+            payload = (stage + '_fwd', autograd_enabled, extra, skeleton,
+                       _send_payload_tuple(flat_data),
+                       tuple(autograd_enabled and t.requires_grad for t in flat_data))
+            txn = pool.submit(rank, payload)
+            submitted.append((rank, extra, args, skeleton, flat_data, txn))
+            pending.add(txn)
+        return _finish_stage_batch(pool, stage, submitted, pending, autograd_enabled, return_info)
+    except BaseException:
+        # Every submitted job can have saved a graph, including jobs whose
+        # replies we haven't read. FIFO orders drops after their forwards.
+        # Dropping a missing ID (or one already owned by a handle) is safe.
+        if autograd_enabled:
+            _drop_batch_graphs(pool, submitted)
+        # Bound cleanup across the whole batch if a worker stops responding.
+        deadline = time.monotonic() + 120.0
+        for txn in pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                pool.wait(txn, total_timeout=remaining)
+            except Exception:
+                # A dead worker or broken channel must not mask the original error.
+                break
+        raise
+
+
+def _drop_batch_graphs(pool, submitted):
+    by_rank = {}
+    for rank, *_, txn in submitted:
+        by_rank.setdefault(rank, []).append(txn)
+    for rank, ids in by_rank.items():
+        pool.drop_graphs(rank, ids)
+
+
+def _finish_stage_batch(pool, stage, submitted, pending, autograd_enabled, return_info):
+    from ....tensor import Tensor
 
     # ---- Forward wait phase: collect per-job results into batch arrays
     # and build the index maps the batched Function's backward needs.
@@ -1255,6 +1286,7 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     input_slot = {}   # id(data tensor) -> index in all_input_data; inputs stay alive in `submitted`
     for rank, extra, args, skeleton, flat_data, txn in submitted:
         msg = pool.wait(txn)
+        pending.remove(txn)
         if msg[0] != stage + '_fwd_done':
             raise RuntimeError(f"{stage} fwd failed: {msg}")
         output_payload = msg[1]
@@ -1318,6 +1350,8 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
                                      for t in all_output_data_live)
     else:
         out_tensors_flat = ()
+        if autograd_enabled:  # no autograd context to own the cleanup handle
+            _drop_batch_graphs(pool, submitted)
 
     # ---- Reconstruct per-job yastn Tensor lists.
     out_lists = []
