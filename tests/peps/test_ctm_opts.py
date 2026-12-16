@@ -317,6 +317,19 @@ def test_backward_defaults_and_plumbed():
             FixedPointOpts(gmres_stagnation=bad)
 
 
+@pytest.mark.parametrize("name, value", [
+    ("gmres_restart", 2.5), ("gmres_restart", True), ("gmres_restart", "3"),
+    ("gmres_max_iter", 3.0), ("gmres_max_iter", True), ("gmres_max_iter", None),
+    ("gmres_tol", float("inf")), ("gmres_tol", float("nan")), ("gmres_tol", True),
+    ("gmres_tol", "1e-8"), ("gmres_stagnation", 0.1j), ("gmres_stagnation", False),
+    ("gmres_stagnation", float("nan")), ("project_env_gauge", "false"),
+    ("project_env_gauge", 1),
+])
+def test_fixed_point_invalid_solver_options(name, value):
+    with pytest.raises(YastnError, match=name):
+        from_dict(FixedPointOpts, {name: value})
+
+
 def test_gmres_options_validated_and_accepted_from_either_dict():
     for bad in ({'gmres_restart': 0}, {'gmres_max_iter': 0}, {'gmres_tol': 0.0}):
         with pytest.raises(YastnError, match=next(iter(bad))):

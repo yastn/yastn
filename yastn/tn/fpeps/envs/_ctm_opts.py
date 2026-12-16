@@ -32,6 +32,8 @@ boundary that accepts loose keyword arguments; it rejects unknown names.
 from __future__ import annotations
 
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass, replace
+from math import isfinite
+from numbers import Integral, Real
 import re
 from typing import Any, Callable, Literal, get_args, get_origin, get_type_hints
 
@@ -451,8 +453,8 @@ class FixedPointOpts:
     gmres_restart: int
         GMRES Krylov dimension of one restart cycle.
     gmres_max_iter: int
-        GMRES budget of operator applications (vector-Jacobian products); the solve
-        adds one product for the final gradient.
+        GMRES budget of vector-Jacobian products. The true residual closing a cycle
+        and the final site gradient can add up to two more products.
     gmres_stagnation: float
         Stop GMRES when a restart cycle improves the relative residual by less than
         this fraction, and return the current iterate (default 0.05); 0 disables it.
@@ -491,7 +493,7 @@ class FixedPointOpts:
         'help': 'GMRES relative residual tolerance'})
     gmres_restart: int = field(default=30, metadata={'help': 'GMRES Krylov dimension before restart'})
     gmres_max_iter: int = field(default=200, metadata={
-        'help': 'GMRES budget of operator applications (VJPs), plus one for the final gradient'})
+        'help': 'GMRES VJP budget, plus up to two VJPs for the true residual and final site gradient'})
     gmres_stagnation: float = field(default=0.05, metadata={
         'help': 'stop GMRES when a restart cycle improves the relative residual by less than this '
                 'fraction (e.g. 0.05 = 5%) and return the current iterate; 0 disables it'})
@@ -544,13 +546,20 @@ class FixedPointOpts:
             raise YastnError("neumann_patience must be non-negative.")
         if self.backward_solver not in ('neumann', 'gmres'):
             raise YastnError(f"backward_solver must be 'neumann' or 'gmres', got {self.backward_solver!r}.")
+        for name in ('gmres_restart', 'gmres_max_iter'):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+                raise YastnError(f"{name} must be a positive integer, got {value!r}.")
+        for name in ('gmres_tol', 'gmres_stagnation'):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value):
+                raise YastnError(f"{name} must be a finite real number, got {value!r}.")
+        if self.gmres_tol <= 0:
+            raise YastnError(f"gmres_tol must be positive, got {self.gmres_tol!r}.")
         if not 0.0 <= self.gmres_stagnation < 1.0:
             raise YastnError(f"gmres_stagnation must be in [0, 1), got {self.gmres_stagnation!r}.")
-        for name in ('gmres_restart', 'gmres_max_iter'):
-            if getattr(self, name) < 1:
-                raise YastnError(f"{name} must be positive, got {getattr(self, name)!r}.")
-        if not self.gmres_tol > 0:
-            raise YastnError(f"gmres_tol must be positive, got {self.gmres_tol!r}.")
+        if not isinstance(self.project_env_gauge, bool):
+            raise YastnError(f"project_env_gauge must be a boolean, got {self.project_env_gauge!r}.")
 
     # ------------------------------------------------------------------
     @property
