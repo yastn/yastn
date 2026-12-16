@@ -14,11 +14,8 @@
 # ==============================================================================
 """ Multiprocess CTMRG (:mod:`_env_ctm_dist_mp`) against the serial path.
 
-The distributed path does not need several GPUs to be exercised: the only
-device-specific step is pinning the CUDA context, guarded by
-``device.startswith("cuda")``, so ``devices=['cpu', 'cpu']`` spawns the real
-worker processes and drives the full dispatch. It does need the torch backend,
-which is where ``config.backend.mp`` lives.
+By default torch runs the serial reference and both worker processes on CPU.
+Pass --devices cuda:0,cuda:1 to exercise two GPUs (required for cuTENSOR).
 """
 import pytest
 
@@ -29,6 +26,34 @@ import yastn.tn.fpeps as fpeps
 def _needs_torch_mp(config_kwargs):
     if 'torch' not in config_kwargs.get('backend', 'np'):
         pytest.skip("distributed CTM needs the torch backend (config.backend.mp)")
+
+
+@pytest.fixture
+def mp_setup(config_kwargs, request):
+    """Keep the reference and workers on like devices for SVD truncation."""
+    _needs_torch_mp(config_kwargs)
+    import torch
+
+    raw = request.config.getoption("--devices") or "cpu,cpu"
+    devices = [d.strip() for d in raw.split(',')][:2]
+    if devices == ['cpu', 'cpu']:
+        if config_kwargs['backend'] == 'torch_cutensor':
+            pytest.skip("cuTENSOR CTM workers require --devices cuda:0,cuda:1")
+        yield dict(config_kwargs, default_device='cpu'), devices
+    else:
+        visible = {f'cuda:{i}' for i in range(torch.cuda.device_count())}
+        if len(set(devices)) != 2 or not set(devices) <= visible:
+            pytest.skip("distributed CTM needs two distinct visible GPUs or two CPUs")
+        with torch.cuda.device(devices[0]):
+            yield dict(config_kwargs, default_device=devices[0]), devices
+
+
+def test_dist_mp_backend_exports_mp(config_kwargs):
+    """Check the required backend API even when only one GPU is available."""
+    _needs_torch_mp(config_kwargs)
+    import torch.multiprocessing as mp
+
+    assert yastn.make_config(**config_kwargs).backend.mp is mp
 
 
 def _random_peps(config_kwargs, sym, D, seed=7):
@@ -61,9 +86,9 @@ def _max_env_diff(env_a, env_b):
 
 
 @pytest.mark.parametrize('sym', ['none', 'U1'])
-def test_dist_mp_matches_serial(config_kwargs, sym):
+def test_dist_mp_matches_serial(mp_setup, sym):
     """ The multiprocess sweep reproduces the serial one exactly. """
-    _needs_torch_mp(config_kwargs)
+    config_kwargs, devices = mp_setup
     from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
 
     psi = _random_peps(config_kwargs, sym, D=2)
@@ -74,14 +99,14 @@ def test_dist_mp_matches_serial(config_kwargs, sym):
 
     dist = fpeps.EnvCTM(psi, init='eye')
     info = iterate_D_(dist, opts_svd=dict(opts_svd), max_sweeps=3,
-                      devices=['cpu', 'cpu'])
+                      devices=devices)
 
     assert info.sweeps == 3
     assert dist.max_D() == serial.max_D()
     assert _max_env_diff(serial, dist) < 1e-12
 
 
-def test_dist_mp_partial_svd_policy(config_kwargs):
+def test_dist_mp_partial_svd_policy(mp_setup):
     """ Partial-SVD policies read k_block, which the h-moves never supplied.
 
     Before both branches predicted into k_block, this raised
@@ -89,7 +114,7 @@ def test_dist_mp_partial_svd_policy(config_kwargs):
     inside the workers, and the main loop then blocked on a queue that never
     received results.
     """
-    _needs_torch_mp(config_kwargs)
+    config_kwargs, devices = mp_setup
     from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
 
     psi = _random_peps(config_kwargs, 'U1', D=2)
@@ -99,25 +124,25 @@ def test_dist_mp_partial_svd_policy(config_kwargs):
     serial.ctmrg_(opts_svd=dict(opts_svd), max_sweeps=3)
 
     dist = fpeps.EnvCTM(psi, init='eye')
-    iterate_D_(dist, opts_svd=dict(opts_svd), max_sweeps=3, devices=['cpu', 'cpu'])
+    iterate_D_(dist, opts_svd=dict(opts_svd), max_sweeps=3, devices=devices)
 
     assert _max_env_diff(serial, dist) < 1e-12
 
 
-def test_dist_mp_does_not_mutate_caller_opts(config_kwargs):
+def test_dist_mp_does_not_mutate_caller_opts(mp_setup):
     """ The per-sector prediction must not leak into the caller's dict.
 
     It used to be written into opts_svd between two Queue.put calls, which also
     made it a race: mp.Queue pickles on a background feeder thread.
     """
-    _needs_torch_mp(config_kwargs)
+    config_kwargs, devices = mp_setup
     from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
 
     psi = _random_peps(config_kwargs, 'U1', D=2)
     opts_svd = {'D_total': 8, 'tol': 1e-10}
 
     env = fpeps.EnvCTM(psi, init='eye')
-    iterate_D_(env, opts_svd=opts_svd, max_sweeps=2, devices=['cpu', 'cpu'])
+    iterate_D_(env, opts_svd=opts_svd, max_sweeps=2, devices=devices)
 
     assert set(opts_svd) == {'D_total', 'tol'}, f"caller's opts_svd was mutated: {opts_svd}"
 
@@ -135,13 +160,13 @@ def test_dist_mp_requires_at_least_two_devices(config_kwargs):
 
 
 
-def test_dist_mp_corner_tol_and_iterator(config_kwargs):
+def test_dist_mp_corner_tol_and_iterator(mp_setup):
     """ The distributed loop now shares the serial convergence check.
 
     It previously re-implemented it inline, which reported max_dsv on a
     different scale and did not accept a callable.
     """
-    _needs_torch_mp(config_kwargs)
+    config_kwargs, devices = mp_setup
     from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
 
     psi = _random_peps(config_kwargs, 'U1', D=2)
@@ -151,13 +176,13 @@ def test_dist_mp_corner_tol_and_iterator(config_kwargs):
     # (no history to compare against) exactly as on the serial path
     env = fpeps.EnvCTM(psi, init='eye')
     info = iterate_D_(env, opts_svd=dict(opts_svd), max_sweeps=4,
-                      corner_tol=1e-12, devices=['cpu', 'cpu'])
+                      corner_tol=1e-12, devices=devices)
     assert info.max_dsv is not None
 
     # generator form yields one CTMRG_out per step
     env = fpeps.EnvCTM(psi, init='eye')
     outs = list(iterate_D_(env, opts_svd=dict(opts_svd), max_sweeps=3,
-                           iterator=True, devices=['cpu', 'cpu']))
+                           iterator=True, devices=devices))
     assert len(outs) == 3 and outs[-1].sweeps == 3
 
     # a callable convergence check is accepted, as on the serial path
@@ -168,7 +193,7 @@ def test_dist_mp_corner_tol_and_iterator(config_kwargs):
 
     env = fpeps.EnvCTM(psi, init='eye')
     info = iterate_D_(env, opts_svd=dict(opts_svd), max_sweeps=5,
-                      corner_tol=check, devices=['cpu', 'cpu'])
+                      corner_tol=check, devices=devices)
     assert len(seen) == 2 and info.converged and info.sweeps == 2
 
 
@@ -188,41 +213,39 @@ if __name__ == '__main__':
     pytest.main([__file__, '-vs', '--backend', 'torch'])
 
 
-def test_use_qr_reaches_the_multi_device_forward(config_kwargs):
-    """ get_converged_env used to force use_qr=False on the multi-device branch,
-        silently overriding the caller. Measured before the fix: serial
-        use_qr=True differed from use_qr=False, while both multi-device runs
-        were bit-identical -- the argument never arrived.
-
-        Asserts delivery, not a numerical value: the two settings must differ.
-    """
+@pytest.mark.parametrize("use_qr", [False, True])
+def test_use_qr_reaches_the_multi_device_forward(config_kwargs, monkeypatch, use_qr):
+    """Check the first projector batch without starting workers or running SVDs."""
     _needs_torch_mp(config_kwargs)
-    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import iterate_AD_
+    from types import SimpleNamespace
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist, make_ctm_opts
+    from yastn.tn.fpeps.envs.fixed_pt import FixedPoint
 
-    psi = _random_peps(config_kwargs, 'U1', D=2)
-    opts_svd = {'D_total': 8, 'tol': 1e-10}
+    class BatchChecked(Exception):
+        pass
 
-    envs = {}
-    for use_qr in (False, True):
-        env = fpeps.EnvCTM(psi, init='eye')
-        it = iterate_AD_(env, opts_svd=dict(opts_svd), moves='hv', method='2x2',
-                         max_sweeps=2, use_qr=use_qr, devices=['cpu', 'cpu'])
-        for _ in range(2):
-            next(it)
-        envs[use_qr] = env
+    def check_batch(pool, stage, jobs, **kwargs):
+        assert stage == 'stage12'
+        assert jobs
+        for _, extra, _ in jobs:
+            assert extra['kwargs']['use_qr'] is use_qr
+        raise BatchChecked
 
-    assert _max_env_diff(envs[False], envs[True]) > 1e-12, \
-        "use_qr did not reach the multi-device projectors"
+    monkeypatch.setattr(dist, 'get_or_create_pool', lambda devices, config: SimpleNamespace(n_workers=2))
+    monkeypatch.setattr(dist, '_stage_apply_batched', check_batch)
+    env = fpeps.EnvCTM(_random_peps(config_kwargs, 'U1', D=2), init='eye')
+    opts = make_ctm_opts(opts_svd={'D_total': 8}, use_qr=use_qr, max_sweeps=1)
+    with pytest.raises(BatchChecked):
+        FixedPoint.get_converged_env(env, opts, devices=['cpu', 'cpu'])
 
 
-def test_fp_ctmrg_multi_device(config_kwargs):
-    """ The distributed fixed point, end to end, on two cpu 'devices'.
+def test_fp_ctmrg_multi_device(mp_setup):
+    """ The distributed fixed point, end to end, on two workers.
 
     Exercises iterate_AD_ for the forward, the distributed FP CTM step, and the
     Neumann backward -- a path that has never had coverage.
     """
-    _needs_torch_mp(config_kwargs)
-    import torch
+    config_kwargs, devices = mp_setup
     from yastn.tn.fpeps.envs.fixed_pt import fp_ctmrg
 
     # A weakly-entangled state: close to a product state, so CTM converges in a
@@ -248,7 +271,7 @@ def test_fp_ctmrg_multi_device(config_kwargs):
            'corner_tol': 1e-5, 'method': '2x2', 'use_qr': False}
     out = fp_ctmrg(env, ctm_opts_fwd=fwd,
                    ctm_opts_fp={'opts_svd': {'policy': 'fullrank'}},
-                   devices=['cpu', 'cpu'])
+                   devices=devices)
     assert out is not None
 
     # the gradient must flow back to the PEPS tensors through the Neumann loop

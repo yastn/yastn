@@ -20,6 +20,7 @@ import torch
 import tapp_torch
 from .._profile import nsys_profile
 from .backend_torch import *
+from .backend_torch import mp as mp  # used by distributed CTMRG, outside __all__
 
 
 BACKEND_ID = "torch_cutensor"

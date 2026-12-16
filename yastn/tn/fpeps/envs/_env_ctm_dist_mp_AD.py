@@ -286,6 +286,7 @@ def _start_reader(get, inbox, log_queue):
                     log_queue.put(msg)
             else:
                 inbox.put(msg)
+            del msg  # The inbox owns the reply while we wait for the next one.
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
     return thread
@@ -850,6 +851,9 @@ def _worker_main(rank, device, config_desc, cmd_q, res_q, parent_sys_path,
     saved_graphs = {}
 
     while True:
+        # Release the previous command and result before blocking. The sender
+        # and saved graphs retain whatever they still need.
+        msg = args = res = None
         try:
             msg = cmd_q.get()
         except (EOFError, KeyboardInterrupt):

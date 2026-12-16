@@ -661,3 +661,69 @@ def test_predict_k_block_capped_pair_falls_back_to_fixed_k(monkeypatch):
     assert env.k_fallback > 0 and env.k_capped == 0
     for a, b in zip(_output_data(env), _output_data(ref)):
         torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-13)
+
+
+def test_idle_connection_releases_payloads(monkeypatch):
+    """An idle remote connection must release the last completed job."""
+    import logging
+    from multiprocessing import Pipe
+    import queue
+    import threading
+    import weakref
+
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    driver_conn, worker_conn = Pipe()
+    driver = dist._ConnQueue(driver_conn)
+    inbox = queue.Queue()
+    reader = dist._start_reader(driver.get, inbox, None)
+    worker = threading.Thread(target=dist._remote_worker_main, args=(worker_conn,), daemon=True)
+    released = threading.Event()
+    refs = {}
+
+    def watch(name, payload):
+        def on_release(_):
+            if len(refs) == 3 and all(ref() is None for ref in refs.values()):
+                released.set()
+
+        refs[name] = weakref.ref(payload, on_release)
+
+    get, put = dist._ConnQueue.get, dist._ConnQueue.put
+
+    def observe_get(q):
+        msg = get(q)
+        if q.conn is worker_conn and msg[1] == 'probe_fwd':
+            watch('worker input', msg[-1][0])
+        return msg
+
+    def observe_put(q, msg):
+        if q.conn is worker_conn and msg[1] == 'probe_fwd_done':
+            watch('worker output', msg[2][0])
+        put(q, msg)
+
+    monkeypatch.setattr(dist._ConnQueue, 'get', observe_get)
+    monkeypatch.setattr(dist._ConnQueue, 'put', observe_put)
+    monkeypatch.setitem(dist._STAGE_COMPUTE, 'probe', lambda args, extra: [args[0] * 2])
+    desc = dict(backend='torch', sym='none', default_dtype='float64')
+    source = yastn.ones(yastn.make_config(**desc), s=(1, -1), D=(8, 8))
+    skeleton, data = dist._serialize_args([source])
+    worker.start()
+    try:
+        driver.put((0, 'cpu', desc, [], False, logging.INFO, {}, 1))
+        driver.put((1, 'probe_fwd', False, {}, skeleton, [dist._send_payload(data[0])]))
+        reply = inbox.get(timeout=5)
+        assert reply[:2] == (1, 'probe_fwd_done')
+        watch('driver reply', reply[2][0])
+        torch.testing.assert_close(dist._recv_payload(reply[2][0]), source._data * 2)
+        del reply
+        gc.collect()
+        # Allow the feeder and readers to finish the handoff without sending
+        # another command that would overwrite their local variables.
+        assert released.wait(5), [key for key, ref in refs.items() if ref() is not None]
+    finally:
+        driver.put((2, 'shutdown'))
+        worker.join(5)
+        driver.close()
+        reader.join(5)
+    assert not worker.is_alive() and not reader.is_alive()
