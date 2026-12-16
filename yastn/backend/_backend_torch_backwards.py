@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """Support of torch as a data structure used by yastn."""
-import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Sequence
@@ -81,8 +80,7 @@ def _svd_blocks_on_devices(data_in, meta, devices, out, reg, fullrank_uv, driver
 
     def work(dev, blocks):
         dev = torch.device(dev)
-        ctx = torch.cuda.device(dev) if dev.type == 'cuda' else contextlib.nullcontext()
-        with ctx, torch.no_grad():  # grad mode is thread-local; forward runs without a graph
+        with torch.no_grad():  # grad mode is thread-local; forward runs without a graph
             for slo, Do, slU, DU, slS, slV, DV in blocks:
                 U, S, Vh = SVDGESDD.forward(data_in[slo].view(Do).to(dev), reg, fullrank_uv, driver, diagnostics)
                 Udata[slU].view(DU).copy_(U)
