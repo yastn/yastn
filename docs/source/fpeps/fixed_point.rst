@@ -117,9 +117,10 @@ environment, and returns :math:`(\partial f/\partial A)^T \lambda`.
     solution gives the site gradient.  After every
     cycle the true residual is computed and logged next to the Arnoldi estimate.  A cycle whose
     true residual ends non-finite or above 10 x the residual it started from is discarded and
-    repeated once from the previous iterate; a second such cycle raises
-    :class:`NoFixedPointError`.  A cycle that ends above its start by less (the residual floor of
-    the working precision) is discarded too, and the solve stops there as stagnated, with a warning.
+    repeated once from the previous iterate if the VJP budget permits. The solver raises
+    :class:`NoFixedPointError` if the budget is exhausted before the retry or a second cycle
+    fails this check. A smaller increase in the residual also discards the cycle and stops
+    the solve as stagnated, with a warning.
 
 With ``project_env_gauge=True`` (default) the cotangent :math:`g` is first projected onto the complement
 of the unitary env-bond gauge directions (one anti-Hermitian generator per bond and charge
@@ -127,6 +128,8 @@ sector, and a complex scale per env tensor).  The cotangent of a gauge-invariant
 no such component, so the projection removes only numerical noise.  It is one least-squares (CGLS)
 solve; the removed fraction and the optimality :math:`|L^T w|/(|L|\,|w|)` of the result :math:`w`
 (:math:`L`: the map from gauge generators to env tangents) are logged as a check.
+The default CGLS stopping tolerance is the larger of :math:`10^{-12}` and machine epsilon
+for the real component of the cotangent dtype.
 
 The result is the gradient with respect to the raw PEPS tensors in the order of ``site2index``.
 

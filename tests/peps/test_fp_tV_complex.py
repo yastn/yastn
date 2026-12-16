@@ -320,8 +320,8 @@ def test_1x1_D1_Z2_spinlessf_fp_devices_unset(extra, additional_imports):
     assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
 
 
-@pytest.mark.parametrize("perturbed", [(3,), (3, 6)])
-def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, additional_imports, caplog, monkeypatch):
+@pytest.mark.parametrize("perturbed, budget", [((3,), 200), ((3, 6), 200), ((3,), 3)])
+def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, budget, additional_imports, caplog, monkeypatch):
     """GMRES backward with VJPs that do not act as one linear operator: the residual VJP of a cycle (the
     third VJP: two Krylov steps, then the residual) returns a large perturbation. Once: the cycle is discarded,
     repeated, and the solve converges to the unperturbed gradient. In the repeated cycle too: the backward
@@ -330,10 +330,11 @@ def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, additional_imports, caplo
     config_kwargs, torch, gradcheck = additional_imports
     A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
     slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
-    fp_extra = {'backward_solver': 'gmres', 'gmres_tol': 1e-12, 'gmres_restart': 2, 'gmres_max_iter': 200}
+    fp_extra = {'backward_solver': 'gmres', 'gmres_tol': 1e-12, 'gmres_restart': 2, 'gmres_max_iter': budget}
 
-    ref = A[(0, 0)]._data.clone().requires_grad_()
-    cost_f(ref, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+    if budget > 3 and len(perturbed) == 1:
+        ref = A[(0, 0)]._data.clone().requires_grad_()
+        cost_f(ref, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
 
     n_vjp = [0]
     vjp = torch.func.vjp
@@ -345,8 +346,8 @@ def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, additional_imports, caplo
             n_vjp[0] += 1
             res = f(*a)
             if n_vjp[0] in perturbed:
-                g = torch.Generator().manual_seed(n_vjp[0])
-                noise = torch.randn(res[0].shape, dtype=res[0].dtype, generator=g)
+                g = torch.Generator(device=res[0].device).manual_seed(n_vjp[0])
+                noise = torch.randn(res[0].shape, dtype=res[0].dtype, device=res[0].device, generator=g)
                 res = (res[0] + 1e3 * (res[0].norm() + 1) * noise / noise.norm(),) + tuple(res[1:])
             return res
         return out, perturbed_f
@@ -354,6 +355,12 @@ def test_1x1_D1_Z2_spinlessf_fp_gmres_guard(perturbed, additional_imports, caplo
 
     elems = A[(0, 0)]._data.clone().requires_grad_()
     with caplog.at_level(logging.INFO, logger="FixedPoint"):
+        if budget == 3:
+            # The discarded cycle consumes the last VJP. Never return the initial iterate.
+            with pytest.raises(NoFixedPointError, match="budget"):
+                cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
+            assert n_vjp[0] == budget and elems.grad is None
+            return
         if len(perturbed) == 1:
             cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra=fp_extra).backward()
         else:
@@ -525,13 +532,16 @@ def test_env_gauge_tangent_projection(dtype, additional_imports):
                                  for s in [(0, 0), (0, 1)]})
     env = fpeps.EnvCTM(psi, init='eye', leg=yastn.Leg(yastn_cfg, s=1, t=(0, 1), D=(4, 4)))
     env.ctmrg_(opts_svd={"D_total": 8}, max_sweeps=10)
-    gt = EnvGaugeTangent(env)
+    # CTMRG can promote the input to the config default. Test an actual converted environment.
+    gt = EnvGaugeTangent(env.to(dtype=dtype))
+    assert gt.x.dtype == getattr(torch, dtype)
     rdt, dev = gt.to_r(gt.x).dtype, gt.x.device
     eps = 1e-8 if dtype == "complex128" else 1e-3
     torch.manual_seed(0)
     v = torch.randn(2 * gt.x.numel(), dtype=rdt, device=dev)
-    w, info = gt.project(v, tol=eps * 1e-4)
-    assert info['removed'] > 1e-2 and info['optimality'] <= eps * 1e-4
+    w, info = gt.project(v)
+    assert info['iters'] < 1000
+    assert info['removed'] > 1e-2 and info['optimality'] <= max(1e-12, torch.finfo(rdt).eps)
     for _ in range(3):
         Lz = gt.L(torch.randn(2 * (gt.nX + gt.nt), dtype=rdt, device=dev))
         assert Lz.dtype == rdt
@@ -555,10 +565,10 @@ def test_env_gauge_tangent_removes_small_component(additional_imports):
     env.ctmrg_(opts_svd={"D_total": 8}, max_sweeps=10)
     gt = EnvGaugeTangent(env)
     torch.manual_seed(1)
-    w, _ = gt.project(torch.randn(2 * gt.x.numel(), dtype=torch.float64))
+    w, _ = gt.project(torch.randn_like(gt.to_r(gt.x)))
     w1, info = gt.project(w)
     assert info['removed'] < 1e-10 and float((w1 - w).norm()) < 1e-10 * float(w.norm()), info
-    Lz = gt.L(torch.randn(2 * (gt.nX + gt.nt), dtype=torch.float64))
+    Lz = gt.L(w.new_empty(2 * (gt.nX + gt.nt)).normal_())
     u = w + 1e-6 * float(w.norm()) * Lz / float(Lz.norm())
     w2, info = gt.project(u)
     assert 1e-7 < info['removed'] < 1e-5, info

@@ -607,12 +607,14 @@ class EnvGaugeTangent:
     def __init__(self, env):
         self.env = env
         self.keys = [(s, d) for s in env.sites() for d in "tlbr"]
-        legs = {}
+        self.I, self.R = {}, {}
         for k in self.keys:
-            l = getattr(env[k[0]], k[1]).get_legs(axes=0)   # sigma (site, d) acts on leg 0 of T_d(site)
-            legs[k] = (l, l.conj())
-        self.I = {k: eye(env.config, legs=legs[k], isdiag=False) for k in self.keys}
-        self.R = {k: zeros(env.config, legs=legs[k]) for k in self.keys}   # block structure of X
+            edge = getattr(env[k[0]], k[1])
+            leg = edge.get_legs(axes=0)
+            # A converted environment can differ from its config defaults.
+            opts = dict(legs=(leg, leg.conj()), dtype=edge.yastn_dtype, device=edge.device)
+            self.I[k] = eye(env.config, isdiag=False, **opts)
+            self.R[k] = zeros(env.config, **opts)  # block structure of X
         self.x, self.slices = self._flat(env)
         self.cplx = self.x.is_complex()
         self.nX = sum(t._data.numel() for t in self.R.values())
@@ -680,12 +682,14 @@ class EnvGaugeTangent:
         scale = normL * float(s.norm())
         return v - s, it, (math.sqrt(gam) / scale if scale > 0.0 else 0.0)
 
-    def project(self, v, tol=1e-12, max_iter=1000):
+    def project(self, v, tol=None, max_iter=1000):
         """
         v (real view of an env cotangent) -> (v minus its gauge component, info). info: removed fraction
         |P v|/|v|, iterations, and the optimality |L^T w| / (|L| |w|) of the result w (0 when w has no
         gauge component left).
         """
+        if tol is None:
+            tol = max(1e-12, torch.finfo(v.dtype).eps)
         vn = float(v.norm())
         if vn == 0.0:
             return v, {'removed': 0.0, 'optimality': 0.0, 'iters': 0}
@@ -1365,6 +1369,10 @@ class FixedPoint(torch.autograd.Function):
                             f"GMRES backward: a second cycle ended with a true residual {worse:.3e}, non-finite or "
                             f"above 10 x its start {relres:.3e} (Arnoldi estimate {est:.3e}); the VJPs do not act "
                             f"as one linear operator."))
+                    if n >= maxit:
+                        raise NoFixedPointError(code=1, message=(
+                            f"GMRES backward: discarded a cycle with true residual {worse:.3e} "
+                            f"but the VJP budget ({maxit}) is exhausted."))
                     log.warning(f"Fixed_pt: GMRES discarded a cycle: true residual {worse:.3e}, non-finite or above "
                                 f"10 x its start {relres:.3e} (Arnoldi estimate {est:.3e}); repeating it once from "
                                 f"the previous iterate.")
