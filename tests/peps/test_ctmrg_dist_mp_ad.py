@@ -310,6 +310,48 @@ def test_channel_failures_are_loud(monkeypatch):
         b.close()
 
 
+def test_remote_payload_ownership():
+    """A reconstructed tensor must outlive changes to its receive buffer."""
+    from multiprocessing import Pipe
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    a, b = Pipe()
+    sender, receiver = dist._ConnQueue(a), dist._ConnQueue(b)
+    try:
+        expected = torch.tensor([1 + 2j, 3 + 4j])
+        sender.put((expected.conj(), expected.numpy()))
+        assert b.poll(5)
+        t, array = receiver.get()
+        first, second = dist._recv_payload(t), dist._recv_payload(array)
+        t.zero_()
+        array.fill(0)
+        torch.testing.assert_close(first, expected.conj())
+        torch.testing.assert_close(second, expected)
+    finally:
+        sender.close()
+        receiver.close()
+
+
+def test_remote_disconnect_between_frames():
+    """A peer disconnecting after metadata must not deliver a partial tensor."""
+    from multiprocessing import Pipe
+    import torch
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+
+    a, b = Pipe()
+    receiver = dist._ConnQueue(a)
+    try:
+        with b:
+            meta, data = dist._dumps_portable(torch.tensor([1 + 2j, 3 + 4j]))
+            b.send([meta.nbytes, data.nbytes])
+            b.send_bytes(meta)
+        with pytest.raises(EOFError):
+            receiver.get()
+    finally:
+        receiver.close()
+
+
 def test_remote_queue_close_unblocks_sender():
     from multiprocessing import Pipe
     from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
