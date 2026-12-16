@@ -1,5 +1,18 @@
 # Copyright 2026 The YASTN Authors. All Rights Reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==============================================================================
 """Fixed-point autograd tests for recycled SI-CTMRG."""
 
 from dataclasses import replace
@@ -17,6 +30,23 @@ torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.skipif(
     "config.getoption('--backend') not in ('torch', 'torch_cutensor')",
     reason="Backend with AD support is required: [torch, torch_cutensor]")
+
+
+@pytest.mark.parametrize("device, expected", [
+    ("cpu", []), ("cuda", []), ("cuda:0", [0]), ("cuda:2", [2])])
+def test_fp_pins_only_explicit_cuda_indices(device, expected, monkeypatch):
+    """Check main-device selection without requiring CUDA or starting workers."""
+    from yastn.tn.fpeps.envs import fixed_pt, make_fixed_point_opts
+
+    pinned = []
+    monkeypatch.setattr(torch.cuda, 'set_device', lambda d: pinned.append(torch.device(d).index))
+    monkeypatch.setattr(fixed_pt.FixedPoint, 'get_converged_env',
+                        lambda *args, **kwargs: (None, False, 0, 0))
+    env = SimpleNamespace(config=SimpleNamespace(default_device=device))
+    opts = make_fixed_point_opts(devices=['cuda:1', 'cuda:3'])
+    with pytest.raises(fixed_pt.NoFixedPointError, match="does not converge"):
+        fixed_pt.FixedPoint.forward(None, env, opts)
+    assert pinned == expected
 
 
 def _dense_product_env(config):
@@ -164,7 +194,7 @@ def test_fp_si_distributed_linearization_matches_serial(config_kwargs,
             results.append((case.loss.detach(), case.source.grad()._data.detach()))
     for actual, expected in zip(results[1], results[0]):
         torch.testing.assert_close(actual, expected, rtol=1e-7, atol=1e-9)
-    assert ('stage12', False) in dispatches
+    assert ('stage12', False) not in dispatches  # the forward stops at convergence; the FP step runs in the backward
     assert ('stage12', True) in dispatches
     assert ('stage3', True) in dispatches
 
@@ -204,8 +234,7 @@ def test_fp_si_skip_freezes_bases_and_warns_only_in_backward(
     tracked_calls = [call for call in case.calls if call[0]]
     assert tracked_calls and all(call[1:] == (0, False)
                                  for call in tracked_calls)
-    assert any(niter == 2 and redistribute
-               for tracked, niter, redistribute in case.calls if not tracked)
+    assert not [call for call in case.calls if not call[0]]  # the forward stops at convergence
     assert case.source.grad() is not None
     assert np.isfinite(float(case.source.grad().norm()))
     assert case.opts.fwd is case.original_fwd
@@ -213,9 +242,10 @@ def test_fp_si_skip_freezes_bases_and_warns_only_in_backward(
     assert case.opts.fp.opts_si is case.original_si
     assert case.opts.fp.opts_si.niter == 2
     assert case.opts.fp.opts_si.redistribute_sectors
-    assert len(case.linearization_opts) == 1
-    assert case.linearization_opts[0].fp.opts_si.niter == 0
-    assert not case.linearization_opts[0].fp.opts_si.redistribute_sectors
+    # every linearisation of the backward (GMRES: the env-only one and the re-evaluation) is frozen
+    assert case.linearization_opts
+    assert all(o.fp.opts_si.niter == 0 and not o.fp.opts_si.redistribute_sectors
+               for o in case.linearization_opts)
 
 
 def test_fp_si_skip_aggregates_unconverged_pairs(config_kwargs, monkeypatch):
@@ -262,7 +292,10 @@ def test_fp_regular_si_and_full_svd_preserve_options(
         case.loss.backward()
     assert not [warning for warning in caught
                 if 'unconverged X,Y projectors' in str(warning.message)]
-    assert case.linearization_opts == [case.opts]
+    # the GMRES site evaluation on the autograd.grad path also forces halves/absorb checkpoints
+    unckpt = lambda o: replace(o, fp=replace(o.fp, halves_checkpoint=case.opts.fp.halves_checkpoint,
+                                             absorb_checkpoint=case.opts.fp.absorb_checkpoint))
+    assert case.linearization_opts and all(unckpt(o) == case.opts for o in case.linearization_opts)
     if mode == 'si':
         tracked_calls = [call for call in case.calls if call[0]]
         assert tracked_calls and all(call[1:] == (2, True)
@@ -280,11 +313,7 @@ def test_fp_frozen_si_vjp_matches_finite_difference(config_kwargs, monkeypatch):
     case = _fp_basis_policy_case(config_kwargs, monkeypatch)
     case.loss.backward(retain_graph=True)
     ctx = case.contexts[0]
-    env_dict = yastn.combine_data_and_meta(
-        ctx.saved_tensors[:ctx.env_data_num], ctx.env_meta)
-    gauge_dict = yastn.combine_data_and_meta(
-        ctx.saved_tensors[ctx.env_data_num:], ctx.g_meta)
-    gauge = fixed_pt.EnvGauge.from_dict(gauge_dict)
+    env_dict = yastn.combine_data_and_meta(ctx.saved_tensors, ctx.env_meta)
     env_data, env_meta = yastn.split_data_and_meta(env_dict['env'])
     flat_env, env_slices = fixed_pt._concat_data(env_data)
     psi_data, psi_meta = yastn.split_data_and_meta(env_dict['psi'])
@@ -296,7 +325,7 @@ def test_fp_frozen_si_vjp_matches_finite_difference(config_kwargs, monkeypatch):
 
     def objective(current_parameters):
         output, = fixed_pt.FixedPoint.fixed_point_iter(
-            gauge, ctx.phase_dict, frozen_opts, env_dict, env_meta,
+            None, None, frozen_opts, env_dict, env_meta,
             env_slices, psi_meta, flat_env, current_parameters)
         return torch.dot(probe, output)
 

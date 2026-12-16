@@ -304,7 +304,7 @@ def test_devices_normalized_to_tuple():
     assert make_ctm_opts(devices=['cuda:0', 'cuda:1']).devices == ('cuda:0', 'cuda:1')
     assert make_ctm_opts(devices='cuda').devices == ('cuda:0',)
     assert make_ctm_opts(devices=['cuda', 'cuda:00', 'cuda:1', 'cuda:01']).devices == (
-        'cuda:0', 'cuda:1')
+        'cuda:0', 'cuda:0', 'cuda:1', 'cuda:1')
     assert make_ctm_opts(devices=['cpu', 'cpu', 7]).devices == ('cpu', 'cpu', '7')
     assert make_ctm_opts().devices is None
     with pytest.raises(YastnError, match='devices'):
@@ -313,9 +313,45 @@ def test_devices_normalized_to_tuple():
 
 def test_fixed_point_devices_use_the_same_normalization():
     o = make_fixed_point_opts(devices=['cuda', 'cuda:0', 'cpu', 'cpu'])
-    assert o.devices == ('cuda:0', 'cpu', 'cpu')
+    assert o.devices == ('cuda:0', 'cuda:0', 'cpu', 'cpu')
     with pytest.raises(YastnError, match='devices'):
         make_fixed_point_opts(devices=[])
+
+
+def test_backward_defaults_and_plumbed():
+    assert FixedPointOpts().backward_solver == 'gmres'
+    assert FixedPointOpts.from_legacy_dicts(None, {'backward_solver': 'neumann'}).backward_solver == 'neumann'
+    assert FixedPointOpts().gmres_stagnation == 0.05
+    o = FixedPointOpts.from_legacy_dicts(None, {'backward_solver': 'gmres', 'gmres_stagnation': 0.0})
+    assert o.gmres_stagnation == 0.0
+    assert FixedPointOpts().project_env_gauge is True
+    assert FixedPointOpts.from_legacy_dicts(None, {'project_env_gauge': False}).project_env_gauge is False
+    for bad in (-0.1, 1.0):
+        with pytest.raises(YastnError, match='gmres_stagnation'):
+            FixedPointOpts(gmres_stagnation=bad)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("gmres_restart", 2.5), ("gmres_restart", True), ("gmres_restart", "3"),
+    ("gmres_max_iter", 3.0), ("gmres_max_iter", True), ("gmres_max_iter", None),
+    ("gmres_tol", float("inf")), ("gmres_tol", float("nan")), ("gmres_tol", True),
+    ("gmres_tol", "1e-8"), ("gmres_stagnation", 0.1j), ("gmres_stagnation", False),
+    ("gmres_stagnation", float("nan")), ("project_env_gauge", "false"),
+    ("project_env_gauge", 1),
+])
+def test_fixed_point_invalid_solver_options(name, value):
+    with pytest.raises(YastnError, match=name):
+        from_dict(FixedPointOpts, {name: value})
+
+
+def test_gmres_options_validated_and_accepted_from_either_dict():
+    for bad in ({'gmres_restart': 0}, {'gmres_max_iter': 0}, {'gmres_tol': 0.0}):
+        with pytest.raises(YastnError, match=next(iter(bad))):
+            FixedPointOpts(**bad)
+    o = FixedPointOpts.from_legacy_dicts({'backward_solver': 'gmres', 'gmres_tol': 1e-6}, {'gmres_tol': 1e-9})
+    assert o.backward_solver == 'gmres' and o.gmres_tol == 1e-9
+    assert 'gauge' not in to_dict(o)
+    assert all(name != 'gauge' for name, *_ in argspec(FixedPointOpts))
 
 
 @pytest.mark.parametrize('value', ['auto', 'sites', 'intra_site'])

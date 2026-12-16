@@ -82,6 +82,7 @@ import atexit
 import collections
 import logging
 import queue
+import socket
 import threading
 import time
 
@@ -303,6 +304,7 @@ def _start_reader(get, inbox, log_queue):
                     log_queue.put(msg)
             else:
                 inbox.put(msg)
+            del msg  # The inbox owns the reply while we wait for the next one.
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
     return thread
@@ -372,7 +374,9 @@ class _RemoteLink:
     def close(self):
         # The worker closes its end after 'shutdown'; the reader then ends.
         self.reader.join(timeout=10)
-        self.q.conn.close()
+        self.q.close()
+        if self.reader.is_alive():
+            self.reader.join(timeout=10)
 
 
 class _ConnQueue:
@@ -386,7 +390,20 @@ class _ConnQueue:
     def __init__(self, conn):
         self.conn = conn
         self._out = queue.Queue()
-        threading.Thread(target=self._feed, daemon=True).start()
+        self.sender = threading.Thread(target=self._feed, daemon=True)
+        self.sender.start()
+
+    _STOP = object()
+
+    def close(self):
+        if self.conn.closed:
+            return
+        # Let queued replies drain, then interrupt any blocked send or read.
+        self._out.put(self._STOP)
+        self.sender.join(timeout=1)
+        _shutdown_socket(self.conn)
+        self.sender.join(timeout=1)
+        self.conn.close()
 
     def put(self, obj):
         self._out.put(obj)
@@ -402,28 +419,38 @@ class _ConnQueue:
 
     def _feed(self):
         try:
-            while True:
-                frames = _dumps_portable(self._out.get())
-                self.conn.send([frame.nbytes for frame in frames])
-                for frame in frames:
-                    self.conn.send_bytes(frame)
+            while (obj := self._out.get()) is not self._STOP:
+                self._send(obj)
+                del obj  # release tensors before blocking for the next job
         except OSError:
-            return
+            _shutdown_socket(self.conn)
         except Exception:
             # The message is lost: shut the socket down so both this side's
             # get() and the peer see EOF instead of waiting forever.
-            import socket
             import traceback
             traceback.print_exc()
-            with _socket_of(self.conn) as s:
-                s.shutdown(socket.SHUT_RDWR)
+            _shutdown_socket(self.conn)
+
+    def _send(self, obj):
+        frames = _dumps_portable(obj)
+        self.conn.send([frame.nbytes for frame in frames])
+        for frame in frames:
+            self.conn.send_bytes(frame)
+
+
+def _shutdown_socket(conn):
+    """Wake blocked connection I/O, including reads of partial frames."""
+    try:
+        with _socket_of(conn) as s:
+            s.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already disconnected
 
 
 def _socket_of(conn):
     """A ``socket.socket`` on a duplicate of the descriptor of ``conn``
     (options and shutdown act on the shared connection)."""
     import os
-    import socket
     return socket.socket(fileno=os.dup(conn.fileno()))
 
 
@@ -431,7 +458,6 @@ def _keepalive(conn):
     """TCP keepalive on a connection to another node, so that a peer that
     disappears without closing the connection ends the blocked reader
     (and the pool reports the worker as dead) instead of hanging."""
-    import socket
     with _socket_of(conn) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         for opt, val in (('TCP_KEEPIDLE', 60), ('TCP_KEEPINTVL', 10), ('TCP_KEEPCNT', 6)):
@@ -456,7 +482,7 @@ def _dumps_portable(obj):
     return [buf.getbuffer(), *(b.raw() for b in buffers)]
 
 
-def serve_workers(port, host='0.0.0.0'):
+def serve_workers(port, host='0.0.0.0', *, auth_timeout=30.0):
     """Host remote CTM workers on this node, until killed.
 
     Each pool connection (device ``'<this host>:<port>/cuda:k'``) gets its
@@ -469,9 +495,9 @@ def serve_workers(port, host='0.0.0.0'):
     the address to listen on. A connection is authenticated with that key
     when it opens; afterwards it carries plain pickles, so run this on a
     trusted network only. A connection that fails or stalls the
-    authentication is dropped without affecting the others.
+    authentication is dropped without affecting the others. The entire
+    handshake has a deadline of ``auth_timeout`` seconds (default 30).
     """
-    import threading
     import torch.multiprocessing as _mp
     from multiprocessing.connection import (
         AuthenticationError, Listener, answer_challenge, deliver_challenge)
@@ -479,16 +505,21 @@ def serve_workers(port, host='0.0.0.0'):
     key = _authkey()
 
     def start(conn):  # in its own thread: a stalled handshake blocks only this connection
-        try:
-            deliver_challenge(conn, key)
-            answer_challenge(conn, key)
-        except (AuthenticationError, EOFError, OSError) as e:
-            log.warning("serve_workers: dropped a connection that failed to authenticate (%r)", e)
-            conn.close()
-            return
-        _keepalive(conn)
-        mctx.Process(target=_remote_worker_main, args=(conn,), daemon=False).start()
-        conn.close()  # the child holds its own duplicate
+        # A poll before recv cannot bound a partially delivered challenge.
+        with conn:
+            timer = threading.Timer(auth_timeout, _shutdown_socket, args=(conn,))
+            timer.start()
+            try:
+                deliver_challenge(conn, key)
+                answer_challenge(conn, key)
+            except (AuthenticationError, EOFError, OSError) as e:
+                log.warning("serve_workers: authentication failed or timed out (%r)", e)
+                return
+            finally:
+                timer.cancel()
+                timer.join()  # never let a timer touch a handed-off connection
+            _keepalive(conn)
+            mctx.Process(target=_remote_worker_main, args=(conn,), daemon=False).start()
 
     with Listener((host, port)) as listener:  # authenticated in start(), same protocol as authkey=
         while True:
@@ -502,10 +533,13 @@ def serve_workers(port, host='0.0.0.0'):
 def _remote_worker_main(conn):
     """Entry of a worker spawned by :func:`serve_workers`."""
     q = _ConnQueue(conn)
-    (rank, device, config_desc, sys_path, forward_logs, log_level,
-     logger_levels, gpu_share) = q.get()
-    _worker_entry(rank, device, config_desc, q, q, sys_path,
-                  q if forward_logs else None, log_level, logger_levels, gpu_share)
+    try:
+        (rank, device, config_desc, sys_path, forward_logs, log_level,
+         logger_levels, gpu_share) = q.get()
+        _worker_entry(rank, device, config_desc, q, q, sys_path,
+                      q if forward_logs else None, log_level, logger_levels, gpu_share)
+    finally:
+        q.close()
 
 
 def get_or_create_pool(devices, config):
@@ -808,6 +842,9 @@ def _worker_main(rank, device, config_desc, cmd_q, res_q, parent_sys_path,
     saved_graphs = {}
 
     while True:
+        # Release the previous command and result before blocking. The sender
+        # and saved graphs retain whatever they still need.
+        msg = args = res = None
         try:
             msg = cmd_q.get()
         except (EOFError, KeyboardInterrupt):
@@ -1041,6 +1078,11 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
     (forced by ``_send_payload``); yastn ops sometimes leave the bits
     set, which would cause a sign mismatch in ``autograd.grad``.
 
+    ``grad_mask`` (one bool per input, from ``requires_grad`` in main) selects
+    the inputs marked ``requires_grad``: an input held constant in main (e.g.
+    the site tensors of an env-only linearisation) is recorded as a constant,
+    so neither this graph nor a nested slice pool computes its gradient.
+
     When ``autograd`` is False, runs ``compute_fn`` under
     ``no_grad`` -- inputs are not marked ``requires_grad`` and no
     saved-for-backward graph is built.  Used during CTMRG convergence
@@ -1050,11 +1092,11 @@ def _stage_fwd_worker_impl(cfg, device, args, compute_fn, graph_id,
     import torch
     from ....backend.backend_torch import resolve_lazy
 
-    autograd, extra, skeleton, flat_data_payload = args
+    autograd, extra, skeleton, flat_data_payload, grad_mask = args
 
     if autograd:
-        flat_data = [_recv_payload(p, device).requires_grad_(True)
-                     for p in flat_data_payload]
+        flat_data = [_recv_payload(p, device).requires_grad_(m)
+                     for p, m in zip(flat_data_payload, grad_mask)]
         yargs = _deserialize_args(skeleton, flat_data, cfg)
         with torch.enable_grad():
             outs = compute_fn(yargs, extra)
@@ -1105,17 +1147,22 @@ def _stage_bwd_via_saved(args, saved_graphs, device):
         out_data_pairs.append(out_resolved)
         cot_data.append(_recv_payload(cot_p, device))
 
-    if not out_data_pairs:   # None = no gradient for that input (main skips it)
+    # None = no gradient for that input (main skips it); inputs recorded as constants get none
+    want = [i for i, t in enumerate(flat_data) if t.requires_grad]
+    if not out_data_pairs or not want:
         return [None] * len(flat_data)
 
     grads = torch.autograd.grad(
         outputs=out_data_pairs,
-        inputs=flat_data,
+        inputs=[flat_data[i] for i in want],
         grad_outputs=cot_data,
         retain_graph=True,
         allow_unused=True,
     )
-    return [None if g is None else _send_payload(g) for g in grads]
+    res = [None] * len(flat_data)
+    for i, g in zip(want, grads):
+        res[i] = None if g is None else _send_payload(g)
+    return res
 
 
 # ===========================================================================
@@ -1230,21 +1277,55 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     workers: when main is in ``torch.no_grad()`` (CTMRG convergence
     sweeps), workers also run under ``no_grad``, skip
     ``requires_grad_(True)`` on inputs, and don't stash a graph -- and
-    main skips the ``_BatchedFn.apply`` wrap entirely.
+    main skips the ``_BatchedFn.apply`` wrap entirely. Under autograd, only
+    the inputs that require grad in main are differentiable in the workers
+    (``grad_mask``); the others get no gradient in the backward.
     """
     import torch
-    from ....tensor import Tensor
 
     autograd_enabled = torch.is_grad_enabled()
-
-    # ---- Forward submit phase: dispatch all per-site jobs concurrently.
     submitted = []
-    for rank, extra, args in jobs:
-        skeleton, flat_data = _serialize_args(args)
-        payload = (stage + '_fwd', autograd_enabled, extra, skeleton,
-                   _send_payload_tuple(flat_data))
-        txn = pool.submit(rank, payload)
-        submitted.append((rank, extra, args, skeleton, flat_data, txn))
+    pending = set()
+    try:
+        for rank, extra, args in jobs:
+            skeleton, flat_data = _serialize_args(args)
+            payload = (stage + '_fwd', autograd_enabled, extra, skeleton,
+                       _send_payload_tuple(flat_data),
+                       tuple(autograd_enabled and t.requires_grad for t in flat_data))
+            txn = pool.submit(rank, payload)
+            submitted.append((rank, extra, args, skeleton, flat_data, txn))
+            pending.add(txn)
+        return _finish_stage_batch(pool, stage, submitted, pending, autograd_enabled, return_info)
+    except BaseException:
+        # Every submitted job can have saved a graph, including jobs whose
+        # replies we haven't read. FIFO orders drops after their forwards.
+        # Dropping a missing ID (or one already owned by a handle) is safe.
+        if autograd_enabled:
+            _drop_batch_graphs(pool, submitted)
+        # Bound cleanup across the whole batch if a worker stops responding.
+        deadline = time.monotonic() + 120.0
+        for txn in pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                pool.wait(txn, total_timeout=remaining)
+            except Exception:
+                # A dead worker or broken channel must not mask the original error.
+                break
+        raise
+
+
+def _drop_batch_graphs(pool, submitted):
+    by_rank = {}
+    for rank, *_, txn in submitted:
+        by_rank.setdefault(rank, []).append(txn)
+    for rank, ids in by_rank.items():
+        pool.drop_graphs(rank, ids)
+
+
+def _finish_stage_batch(pool, stage, submitted, pending, autograd_enabled, return_info):
+    from ....tensor import Tensor
 
     # ---- Forward wait phase: collect per-job results into batch arrays
     # and build the index maps the batched Function's backward needs.
@@ -1260,6 +1341,7 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
     input_slot = {}   # id(data tensor) -> index in all_input_data; inputs stay alive in `submitted`
     for rank, extra, args, skeleton, flat_data, txn in submitted:
         msg = pool.wait(txn)
+        pending.remove(txn)
         if msg[0] != stage + '_fwd_done':
             raise RuntimeError(f"{stage} fwd failed: {msg}")
         output_payload = msg[1]
@@ -1323,6 +1405,8 @@ def _stage_apply_batched(pool, stage, jobs, *, return_info=False):
                                      for t in all_output_data_live)
     else:
         out_tensors_flat = ()
+        if autograd_enabled:  # no autograd context to own the cleanup handle
+            _drop_batch_graphs(pool, submitted)
 
     # ---- Reconstruct per-job yastn Tensor lists.
     out_lists = []

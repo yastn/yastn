@@ -1,3 +1,18 @@
+# Copyright 2026 The YASTN Authors. All Rights Reserved.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==============================================================================
 """Sketched (randomized range-finding) projectors for the cuts of a measurement window.
 
 Fits the projector pair of every interior cut to the window maps themselves,
@@ -121,7 +136,7 @@ def _probe_for_slot(config, p, oversample, floor, full=False):
         return p, None
 
     rand_leg = Leg(config, s=thin.s, t=tuple(rand_t), D=tuple(rand_D))
-    G = rand(config, n=p.n, legs=[l0, l1, rand_leg])
+    G = rand(config, n=p.n, legs=[l0, l1, rand_leg], dtype=p.yastn_dtype)  # match p (single-precision env)
     return block({(0,): p, (1,): G}, common_legs=(0, 1)), rand_leg
 
 
@@ -135,7 +150,7 @@ def _pad_partner(p_top, rand_leg):
     if rand_leg is None:
         return p_top
     cfg = p_top.config
-    pad = zeros(cfg, n=p_top.n,
+    pad = zeros(cfg, n=p_top.n, dtype=p_top.yastn_dtype,
                 legs=[p_top.get_legs(0), p_top.get_legs(1),
                       Leg(cfg, s=p_top.get_legs(2).s, t=rand_leg.t, D=rand_leg.D)])
     return block({(0,): p_top, (1,): pad}, common_legs=(0, 1))

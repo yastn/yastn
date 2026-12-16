@@ -16,7 +16,7 @@ normalized into.
     * - :class:`yastn.tn.fpeps.envs.SIOpts`
       - the subspace-iteration projector mode, nested under ``CTMOpts.opts_si``
     * - :class:`yastn.tn.fpeps.envs.FixedPointOpts`
-      - the forward / fixed-point pair plus the Neumann backward controls
+      - the forward / fixed-point pair plus the backward controls (Neumann or GMRES)
 
 
 Two ways to pass them
