@@ -88,7 +88,7 @@ def _max_env_diff(env_a, env_b):
 
 @pytest.mark.parametrize('sym', ['none', 'U1'])
 def test_dist_mp_matches_serial(mp_setup, sym):
-    """ The multiprocess sweep reproduces the serial one exactly. """
+    """ The multiprocess sweep reproduces the serial one to rounding. """
     config_kwargs, devices = mp_setup
     from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
 
@@ -104,7 +104,8 @@ def test_dist_mp_matches_serial(mp_setup, sym):
 
     assert info.sweeps == 3
     assert dist.max_D() == serial.max_D()
-    assert _max_env_diff(serial, dist) < 1e-12
+    # the halves' contraction order differs between the serial and worker paths, so agree to rounding
+    assert _max_env_diff(serial, dist) < 1e-10
 
 
 def test_dist_mp_conj_view_tensors(mp_setup):

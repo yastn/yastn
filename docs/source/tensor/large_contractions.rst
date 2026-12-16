@@ -185,22 +185,26 @@ addition, derives the output tensor's structure directly from the input legs
 blocks. Both results are memoized per pool, keyed on a structural fingerprint of
 the inputs. The surviving combos are distributed round-robin into per-worker
 assignments, and the computation is driven through a custom
-:class:`torch.autograd.Function` (``_MultiprocSlicedUnrollFunction``) that
-implements a **checkpoint pattern**:
+:class:`torch.autograd.Function` (``_MultiprocSlicedUnrollFunction``):
 
 * **Forward.** Input data is replicated once per unique worker device (shared via
-  CUDA IPC), each worker contracts its assigned combos under
-  :func:`torch.no_grad`, zero-fills every partial to its per-key output struct,
-  and ships the partials back. The parent sums per-key partials (gathering to the
-  original device) and, for output-unrolled contractions, reassembles them with
-  :func:`yastn.block`.
+  CUDA IPC), each worker contracts its assigned combos and ships its per-key
+  partials back. The parent sums per-key partials (gathering to the original
+  device) and, for output-unrolled contractions, reassembles them with
+  :func:`yastn.block`. Under autograd, with ``keep_graphs=True`` (the default) and
+  without ``checkpoint_loop``, each worker keeps the graph of its combos in its
+  own memory; otherwise it contracts under :func:`torch.no_grad`.
 
-* **Backward.** The parent re-runs only the (cheap) :func:`yastn.block` assembly
-  with autograd enabled to split the output gradient into per-key gradients, then
-  asks each worker to *re-run* its combos with autograd on and call
-  :func:`torch.autograd.backward` locally. Workers return per-input gradient data,
-  which the parent sums across workers. No live autograd graph crosses the process
-  boundary; the forward is replayed on backward instead.
+* **Backward.** The parent splits the output gradient into per-key gradients and
+  sends them to the workers. A worker with a kept graph differentiates it
+  (``retain_graph=True``, so every backward of the same autograd node reuses it);
+  otherwise it *re-runs* its combos with autograd on (each combo checkpointed with
+  ``checkpoint_loop``) and differentiates once. Workers return per-input gradient
+  data, which the parent sums across workers. No autograd graph crosses the
+  process boundary. Kept graphs are released together with the parent's autograd
+  node, or all at once by :func:`release_slice_pool_cache`. Inside a torch
+  checkpoint pass ``keep_graphs=False``: the checkpoint's re-run is a new forward
+  and would not use the kept graph.
 
 Robustness details handled by the pool: a Linux parent-death signal so orphaned
 workers do not leak CUDA contexts, a liveness guard that turns a dead-worker hang
@@ -227,7 +231,7 @@ the parent.
            label="FORWARD"; style=dashed; color="#8ab4f8"; fontname="Helvetica"; fontsize=10;
            f_rep  [label="replicate inputs per device (CUDA IPC)"];
            f_disp [label="cmd_q.put('forward', assigned, ...)"];
-           f_work [label="worker (no_grad):\l_contract_with_sliced_unroll(_return_partials)\l-> per-key partials -> zero-fill to per_key_struct\l-> res_q.put('forward_done')\l", style=filled, fillcolor="#eef1f5"];
+           f_work [label="worker (keeps its graph, or no_grad):\l_contract_with_sliced_unroll(_return_partials)\l-> per-key partials -> zero-fill to per_key_struct\l-> res_q.put('forward_done')\l", style=filled, fillcolor="#eef1f5"];
            f_sum  [label="parent: sum per-key data across workers\l(single-key -> merged[()];  multi-key -> yastn.block + drop_leg_history)\l=> out_data\l"];
            f_rep -> f_disp -> f_work -> f_sum;
        }

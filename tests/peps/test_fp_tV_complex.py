@@ -304,19 +304,63 @@ def test_1x1_D1_Z2_spinlessf_fp_gmres_env_only_log(additional_imports, caplog):
 
 
 @pytest.mark.parametrize("extra", [
+    {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0')},
+    {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0'),
+     'checkpoint_move': 'nonreentrant'},
+    {'halves_checkpoint': True, 'absorb_checkpoint': True},
     {'checkpoint_move': 'nonreentrant'},
     {'checkpoint_move': 'reentrant'}])
 def test_1x1_D1_Z2_spinlessf_fp_devices_unset(extra, additional_imports):
-    """Checkpointed moves without explicit devices must match the serial gradient."""
+    """Gauge-fixing step on the slice pool or under torch checkpoints, with FixedPointOpts.devices unset:
+    the backward must not use torch.func.vjp (torch.func rejects the pool's autograd Function and
+    checkpoints); the gradient equals that of the plain serial step.
+    Two names of the CPU device give a two-worker slice pool on CPU."""
     config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
     A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
     slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
     gmres = {'backward_solver': 'gmres', 'gmres_tol': 1e-14, 'gmres_restart': 2, 'gmres_max_iter': 3}
     grads = []
-    for extra in ({}, extra):
-        elems = A[(0, 0)]._data.clone().requires_grad_()
-        cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra}).backward()
-        grads.append(elems.grad)
+    try:
+        for extra in ({}, extra):
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra}).backward()
+            grads.append(elems.grad)
+    finally:
+        _shutdown_all_pools()
+    assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
+
+
+def test_1x1_D1_Z2_spinlessf_fp_gmres_site_vjp_checkpointed(additional_imports, monkeypatch):
+    """GMRES backward on the slice pool without halves/absorb checkpoints: the env-only step evaluation keeps
+    the workers' graphs (sliced contractions without checkpoint_loop), the step re-evaluation for the site VJP
+    runs them checkpointed, and the gradient equals that of the plain serial step."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor import oe_blocksparse
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
+    calls, contract = [], oe_blocksparse.contract_with_unroll
+
+    def recording(*args, **kwargs):
+        if torch.is_grad_enabled() and kwargs.get('unroll'):
+            calls.append(bool(kwargs.get('checkpoint_loop')))
+        return contract(*args, **kwargs)
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    gmres = {'backward_solver': 'gmres', 'gmres_tol': 1e-12}
+    pool = {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0')}
+    grads = []
+    try:
+        for extra in ({}, pool):
+            if extra:
+                monkeypatch.setattr(oe_blocksparse, 'contract_with_unroll', recording)
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra}).backward()
+            grads.append(elems.grad)
+    finally:
+        _shutdown_all_pools()
+    assert False in calls and True in calls
+    first = calls.index(True)
+    assert not any(calls[:first]) and all(calls[first:])
     assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
 
 
@@ -455,10 +499,55 @@ def test_1x1_D1_Z2_spinlessf_fp_gmres_reevaluation_new_gauge(additional_imports,
     assert torch.allclose(elems.grad, ref.grad, rtol=1e-7, atol=1e-9)
 
 
-def test_1x1_D1_Z2_spinlessf_fp_dist_gmres_env_only(additional_imports, caplog, monkeypatch):
-    """Check distributed GMRES gradient masks and agreement with serial Neumann."""
+def test_1x1_D1_Z2_spinlessf_fp_dist_nested_slices(additional_imports, monkeypatch):
+    """Distributed CTM (two CPU workers) whose worker slices its halves and new edges over a slice pool of
+    its own (recompute): the workers are asked to slice, and the fixed-point gradient equals that of the
+    serial path."""
+    config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
+    from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
+    from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import _shutdown_pool_on_exit
+    sliced, submit = [], dist._DistCTMPool.submit
+
+    def recording(self, rank, payload):
+        if payload[0] == 'stage12_fwd' and payload[1]:  # autograd jobs: the fixed-point step
+            sliced.append(payload[2]['halves'].get('slices'))
+        return submit(self, rank, payload)
+    monkeypatch.setattr(dist._DistCTMPool, 'submit', recording)
+    A, _, cost_f = prepare_1x1(additional_imports, cost_function_fp)
+    slices = {(0, 0): (slice(0, A[(0, 0)]._data.numel()), slice(0, A[(0, 0)]._data.numel()))}
+    gmres = {'backward_solver': 'gmres', 'gmres_tol': 1e-14, 'gmres_restart': 2, 'gmres_max_iter': 3}
+    nested = {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2, 'slice_devices': ('cpu', 'cpu:0'),
+              'halves_checkpoint': True, 'absorb_checkpoint': True, 'parallelism': 'sites'}
+    grads = []
+    try:
+        for extra, devices in (({}, None), (nested, ['cpu', 'cpu'])):
+            elems = A[(0, 0)]._data.clone().requires_grad_()
+            cost_f(elems, slices, max_sweeps=50, fix_signs=True, fp_extra={**gmres, **extra},
+                   devices=devices).backward()
+            grads.append(elems.grad)
+    finally:
+        _shutdown_pool_on_exit()
+        _shutdown_all_pools()
+    assert sliced and all(s == 2 for s in sliced)
+    assert torch.allclose(grads[0], grads[1], rtol=1e-7, atol=1e-9)
+
+
+@pytest.mark.parametrize("extra", [{},
+                                   {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2,
+                                    'slice_devices': ('cpu', 'cpu:0'), 'parallelism': 'sites'},
+                                   {'halves': 'einsum', 'halves_slices': 2, 'absorb': 'einsum', 'absorb_slices': 2,
+                                    'slice_devices': ('cpu', 'cpu:0'), 'parallelism': 'sites',
+                                    'halves_checkpoint': True, 'absorb_checkpoint': True}])
+def test_1x1_D1_Z2_spinlessf_fp_dist_gmres_env_only(extra, additional_imports, caplog, monkeypatch):
+    """GMRES backward on the distributed CTM path (two CPU workers; workers slicing
+    over a slice pool of their own, kept or recomputed graphs): the Krylov and residual VJPs run on a graph whose site tensors the workers
+    record as constants, the step is re-evaluated once with differentiable site tensors and a constant env, and
+    the gradient equals
+    the serial converged-Neumann one."""
     import logging
     config_kwargs, torch, gradcheck = additional_imports
+    from yastn.tensor._oe_blocksparse_mp import _shutdown_all_pools
     from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
     masks, submit = [], dist._DistCTMPool.submit
 
@@ -472,7 +561,7 @@ def test_1x1_D1_Z2_spinlessf_fp_dist_gmres_env_only(additional_imports, caplog, 
     grads = {}
     try:
         for solver, fp, devices in (('neumann', {'max_sweeps': 300, 'corner_tol': 1e-15}, None),
-                                    ('gmres', {'gmres_tol': 1e-12}, ['cpu', 'cpu'])):
+                                    ('gmres', {'gmres_tol': 1e-12, **extra}, ['cpu', 'cpu'])):
             elems = A[(0, 0)]._data.clone().requires_grad_()
             caplog.clear()
             with caplog.at_level(logging.INFO, logger="FixedPoint"):
@@ -481,6 +570,7 @@ def test_1x1_D1_Z2_spinlessf_fp_dist_gmres_env_only(additional_imports, caplog, 
             grads[solver] = elems.grad
     finally:
         dist._shutdown_pool_on_exit()
+        _shutdown_all_pools()
     msgs = [r.getMessage() for r in caplog.records]
     assert any('(env-only graph)' in m for m in msgs)
     assert len([m for m in msgs if 're-evaluated' in m]) == 1 and not any('does not match' in m for m in msgs)

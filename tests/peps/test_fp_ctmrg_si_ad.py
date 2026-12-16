@@ -292,7 +292,10 @@ def test_fp_regular_si_and_full_svd_preserve_options(
         case.loss.backward()
     assert not [warning for warning in caught
                 if 'unconverged X,Y projectors' in str(warning.message)]
-    assert case.linearization_opts and all(o == case.opts for o in case.linearization_opts)
+    # the GMRES site evaluation on the autograd.grad path also forces halves/absorb checkpoints
+    unckpt = lambda o: replace(o, fp=replace(o.fp, halves_checkpoint=case.opts.fp.halves_checkpoint,
+                                             absorb_checkpoint=case.opts.fp.absorb_checkpoint))
+    assert case.linearization_opts and all(unckpt(o) == case.opts for o in case.linearization_opts)
     if mode == 'si':
         tracked_calls = [call for call in case.calls if call[0]]
         assert tracked_calls and all(call[1:] == (2, True)

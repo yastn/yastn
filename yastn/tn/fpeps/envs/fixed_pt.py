@@ -794,8 +794,8 @@ def fp_ctmrg(env: EnvCTM,
     devices: list[str] | None
         Device list controlling CTM dispatch and fixed-point differentiation.
         With ``None``, CTM computation is serial and the backward uses
-        ``torch.func.vjp``, or ``torch.autograd.grad`` when the step uses
-        checkpointing. One explicit device keeps CTM computation serial but
+        ``torch.func.vjp``, or ``torch.autograd.grad`` when the gauge-fixing
+        step sets ``slice_devices``. One explicit device keeps CTM computation serial but
         selects the ``torch.autograd.grad`` backward. With two or more devices,
         the forward convergence, fixed-point CTM step, and Neumann backward use
         the AD-aware distributed dispatch on those devices.
@@ -1190,10 +1190,15 @@ class FixedPoint(torch.autograd.Function):
         # torch.autograd.grad avoids applying torch.func.vjp to custom operators
         # registered through torch.library.register_autograd. With two or more
         # devices, ordinary tensors are also required because worker processes
-        # cannot pickle functorch TensorWrappers. A checkpointed step needs
-        # regular autograd because torch.func does not run torch checkpoints.
+        # cannot pickle functorch TensorWrappers. The gauge-fixing step also
+        # needs regular autograd when it runs on the slice pool (slice_devices;
+        # its autograd Function is rejected by torch.func), and so does a
+        # checkpointed step (torch.func does not run torch checkpoints).
+        # Otherwise retain the serial torch.func.vjp path. retain_graph=True lets
+        # regular autograd reuse the captured graph across the Neumann iterations.
         fp = ctx.opts.fp
-        _use_autograd_grad = bool(ctx.opts.devices or fp.checkpoint_move)
+        _use_autograd_grad = bool(ctx.opts.devices or fp.slice_devices or fp.checkpoint_move
+                                  or fp.halves_checkpoint or fp.absorb_checkpoint)
         if fp.checkpoint_move == 'reentrant':
             # A reentrant checkpoint does not support torch.autograd.grad; the non-reentrant one
             # recomputes the same move and keeps the same tensors.
@@ -1203,12 +1208,12 @@ class FixedPoint(torch.autograd.Function):
 
         # GMRES needs only the env part J^T x of its Krylov and residual products; the site part
         # (df/dA)^T x is needed once, at the solution. It therefore linearises the step with the site
-        # tensors held constant: autograd then skips every
+        # tensors held constant: autograd (custom operators and the slice pool included) then skips every
         # site-tensor branch, whose need for a gradient is fixed when the graph is recorded. After the
         # solve the step is evaluated once more, the other way round (site tensors differentiable, env
         # constant), for the site VJP (df/dA)^T x at the solution: J^T x is not needed there, and the
         # env-constant graph skips every env branch, so it is about as large as the env-only one. On the
-        # distributed path the CTM workers receive which inputs require grad and
+        # distributed path the CTM workers (and their slice pools) receive which inputs require grad and
         # record the others as constants. Neumann needs both parts every step.
         env_only = ctx.opts.backward_solver == 'gmres'
 
@@ -1227,26 +1232,28 @@ class FixedPoint(torch.autograd.Function):
                             f"of the first evaluation ({res0:.3e}); solving its gauge again.")
             return _step_gauge(out_raw, _env_ts, gauge_dict, _env_meta, _env_slices, gauge=ctx.opts.gauge)
 
-        def _linearise(env_grad, psi_grad, reuse=None):
+        def _linearise(env_grad, psi_grad, reuse=None, step_opts=None):
             """One gauge-fixed CTM step at the fixed point under autograd. Returns its VJP
             x -> ((J^T x,), (df/dA)^T x), whose env part is None without ``env_grad`` (env constant) and
             site part None without ``psi_grad`` (site tensors constant), the gauge map (see ``_gauge_of``)
-            and the relative distance of the gauge-fixed output from the fixed point."""
+            and the relative distance of the gauge-fixed output from the fixed point. ``step_opts`` replaces
+            ``backward_opts`` for this evaluation."""
+            step_opts = step_opts or backward_opts
             with torch.enable_grad():
                 if _use_autograd_grad:
                     env_g = _env_ts.detach().requires_grad_(env_grad)
                     psi_g = tuple(p.detach().requires_grad_(psi_grad) for p in _psi_data)
                     out_raw = FixedPoint.fixed_point_iter(
-                        None, None, backward_opts, env_dict,
+                        None, None, step_opts, env_dict,
                         _env_meta, _env_slices, _psi_meta, env_g, psi_g)[0]
                 elif env_grad and psi_grad:
-                    (out_raw,), f_vjp = torch.func.vjp(lambda x, y: FixedPoint.fixed_point_iter(None, None, backward_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, y), _env_ts, _psi_data)
+                    (out_raw,), f_vjp = torch.func.vjp(lambda x, y: FixedPoint.fixed_point_iter(None, None, step_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, y), _env_ts, _psi_data)
                 elif psi_grad:
                     env_c = _env_ts.detach()
-                    (out_raw,), f_vjp = torch.func.vjp(lambda y: FixedPoint.fixed_point_iter(None, None, backward_opts, env_dict, _env_meta, _env_slices, _psi_meta, env_c, y), _psi_data)
+                    (out_raw,), f_vjp = torch.func.vjp(lambda y: FixedPoint.fixed_point_iter(None, None, step_opts, env_dict, _env_meta, _env_slices, _psi_meta, env_c, y), _psi_data)
                 else:
                     psi_c = tuple(p.detach() for p in _psi_data)
-                    (out_raw,), f_vjp = torch.func.vjp(lambda x: FixedPoint.fixed_point_iter(None, None, backward_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, psi_c), _env_ts)
+                    (out_raw,), f_vjp = torch.func.vjp(lambda x: FixedPoint.fixed_point_iter(None, None, step_opts, env_dict, _env_meta, _env_slices, _psi_meta, x, psi_c), _env_ts)
                 if _layout(FixedPoint.step_env_meta) != _layout(_env_meta):
                     raise NoFixedPointError(code=1, message="No fixed point found: the symmetry sectors (block "
                                                             "structure) of the environment change in the fixed-point CTM step!")
@@ -1275,13 +1282,24 @@ class FixedPoint(torch.autograd.Function):
                     def vjp(x):
                         outs = f_vjp(gauge_fix_vjp(x[0]))
                         return (outs[0] if env_grad else None,), (outs[-1] if psi_grad else None)
+            # The step evaluation leaves main's allocator cache on the pool GPUs (projector pairs, SVD blocks);
+            # return it so the slice workers' VJPs can use that memory.
+            if ctx.opts.fp.slice_devices and torch.cuda.is_available():
+                torch.cuda.empty_cache()
             return vjp, gauge_fix, fix_res
 
         def _release_caches():
+            # The CTM worker pool (distributed path) and the slice workers hold this backward's peak in
+            # their allocator caches, and slice workers may keep forward graphs for its repeated VJPs;
+            # none is reused after it. Return that memory, so that the next forward (CTM convergence and
+            # the loss, in other processes sharing these GPUs) does not run out of it.
             try:
                 if _use_distributed:
                     from ._env_ctm_dist_mp_AD import release_pool_cache
                     release_pool_cache()
+                if ctx.opts.fp.slice_devices:
+                    from ....tensor._oe_blocksparse_mp import release_slice_pool_cache
+                    release_slice_pool_cache()
             except Exception as e:  # do not mask an error of the backward
                 log.warning(f"Fixed_pt: releasing the worker caches failed: {e!r}")
 
@@ -1425,7 +1443,13 @@ class FixedPoint(torch.autograd.Function):
                     _t = time.perf_counter()
                     dfdCA_vjp = None  # drops the env-only graph (and with it the CTM workers' saved graphs)
                     _release_caches()
-                    dfdCA_vjp, _, fix_res = _linearise(False, True, reuse=(_gauge_fix, _fix_res0))
+                    # The site VJP runs once per backward: its step re-evaluation is checkpointed (halves and
+                    # absorption recomputed in the backward, one slice at a time on the slice pool), which keeps
+                    # it below the memory of the env-only products whose graphs are kept for reuse. torch.func
+                    # (serial path) cannot run torch checkpoints.
+                    site_opts = replace(backward_opts, fp=replace(
+                        backward_opts.fp, halves_checkpoint=True, absorb_checkpoint=True)) if _use_autograd_grad else None
+                    dfdCA_vjp, _, fix_res = _linearise(False, True, reuse=(_gauge_fix, _fix_res0), step_opts=site_opts)
                     t_reeval = time.perf_counter() - _t
                     log.info(f"Fixed_pt: GMRES: step re-evaluated with differentiable site tensors in {t_reeval:.2f} [s]; "
                              f"it reproduces the fixed point to {fix_res:.3e} (first evaluation {_fix_res0:.3e})")

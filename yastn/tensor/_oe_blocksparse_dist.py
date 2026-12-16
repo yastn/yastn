@@ -159,7 +159,7 @@ def _reconstruct_inputs(input_data_tensors, input_meta_list, cfg, requires_grad)
         return tensors, None
     leaves = []
     for t in tensors:
-        leaf = t._data.detach().clone().requires_grad_(True)
+        leaf = t._data.detach().requires_grad_(True)  # shares the caller's buffer; a leaf rejects in-place writes
         t._data = leaf
         leaves.append(leaf)
     return tensors, leaves
