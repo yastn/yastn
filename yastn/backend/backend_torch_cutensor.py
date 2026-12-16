@@ -21,7 +21,7 @@ import torch
 import tapp_torch  # noqa: F401 -- required extension; fail early if missing
 from .._profile import nsys_profile
 from .backend_torch import *  # noqa: F401 -- re-export the torch backend API
-from .backend_torch import mp as mp  # used by distributed CTMRG, outside __all__
+from .backend_torch import mp as mp  # noqa: F401 -- used by distributed CTMRG, outside __all__
 
 
 BACKEND_ID = "torch_cutensor"
