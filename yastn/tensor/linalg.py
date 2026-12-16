@@ -119,7 +119,8 @@ def svd_with_truncation(a, axes=(0, 1),
         the cut to the largest gap between to-be-truncated singular values across all blocks.
         It provides a heuristic mechanism to avoid truncating part of a multiplet.
         If ``True``, ``tol_block`` and ``D_block`` are ignored, as ``largest_gap`` is a global condition.
-        The default is ``False``.
+        The default is ``False``. It needs the full spectrum: with a partial SVD ``policy`` it warns;
+        use ``eps_multiplet`` there.
 
     eps_multiplet: float
         Relative tolerance on multiplet splitting. If relative difference between
@@ -140,11 +141,21 @@ def svd_with_truncation(a, axes=(0, 1),
         If provided, it overrides the default function, and all other parameters are ignored.
         The default is None.
 
+    kcap_out: None | list
+        If a list, the number of charge sectors whose truncation was set by a partial solver's
+        ``k_block`` (all computed values kept, below the block's rank) is appended to it.
+        The default is None.
+
     Returns
     -------
     `U`, `S`, `V`
     """
     verbosity = kwargs.get('verbosity', 0)
+    kcap_out = kwargs.pop('kcap_out', None)
+    if largest_gap and policy != 'fullrank':
+        warn(f"largest_gap with the partial SVD policy {policy!r}: each block's spectrum is known only down to "
+             "its k-th value, so the gaps below can be spurious and move the cut past D_total; "
+             "use eps_multiplet with partial SVD.", RuntimeWarning, stacklevel=2)
     U, S, V = svd(a, axes=axes, sU=sU, nU=nU, policy=policy, D_block=D_block,
                   fix_signs=fix_signs, svd_on_cpu=svd_on_cpu, **kwargs)
     Smask = truncation_mask(S, tol=tol, tol_block=tol_block,
@@ -155,10 +166,33 @@ def svd_with_truncation(a, axes=(0, 1),
                             mask_f=mask_f,
                             verbosity=verbosity)
 
+    Uk, Sk, Vk = U, S, V
     U, S, V = Smask.apply_mask(U, S, V, axes=(-1, 0, 0))
+    if kcap_out is not None:
+        kcap_out.append(_count_k_capped(Uk, Sk, Vk, S))
     U = U.moveaxis(source=-1, destination=Uaxis)
     V = V.moveaxis(source=0, destination=Vaxis)
     return U, S, V
+
+
+def _count_k_capped(U, S, V, S_kept) -> int:
+    """
+    Number of sectors whose truncation was set by the partial solver's ``k``:
+    all ``k`` computed values were kept and ``k`` is below the block's rank bound.
+    Structure only, no data access. ``U``, ``S``, ``V`` are the untruncated factors.
+    """
+    sym = U.config.sym
+    rows, cols = {}, {}  # keyed by the S-leg charge (LegBasic.conj keeps charges)
+    bU, bV = get_blocks(sym, U.struct), get_blocks(sym, V.struct)
+    for t, D in zip(bU.t[:, -1, :].tolist(), bU.D.tolist()):
+        rows[tuple(t)] = rows.get(tuple(t), 0) + int(np.prod(D[:-1]))
+    for t, D in zip(bV.t[:, 0, :].tolist(), bV.D.tolist()):
+        cols[tuple(t)] = cols.get(tuple(t), 0) + int(np.prod(D[1:]))
+    leg = S_kept.struct.legs[1]
+    kept = dict(zip(leg.t, leg.D))
+    leg = S.struct.legs[1]
+    return sum(1 for t, k in zip(leg.t, leg.D)
+               if 0 < k == kept.get(t, 0) and k < min(rows.get(t, 0), cols.get(t, 0)))
 
 
 def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,

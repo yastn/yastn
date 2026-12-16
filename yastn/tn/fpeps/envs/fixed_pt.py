@@ -954,10 +954,10 @@ class FixedPoint(torch.autograd.Function):
         # worker pool (e.g. env on cuda:0, workers on cuda:1-3), devices[0] is
         # NOT the env device, so we must pin to the env's own device. When they
         # coincide (default) this is identical to the old devices[0] pin.
-        _env_dev = getattr(env.config, "default_device", None)
-        if isinstance(_env_dev, str) and _env_dev.startswith("cuda"):
-            import torch
-            torch.cuda.set_device(_env_dev)
+        # An unindexed "cuda" already refers to the current device.
+        env_device = torch.device(env.config.default_device)
+        if env_device.type == "cuda" and env_device.index is not None:
+            torch.cuda.set_device(env_device)
 
         # 1. Converge the environment using CTMRG
         devices = list(opts.devices) if opts.devices else None
