@@ -9,7 +9,64 @@ def safe_inverse_2(x, eps):
     return x.clamp_min(eps).reciprocal()
 
 
+def _backward_kept_triplets(u, sigma, vh, gu, gsigma, gvh, K, scaled_eps):
+    r"""
+    :meth:`SVDGESDD.backward` for cotangents that vanish outside the singular triplets ``K``
+    (columns of ``gu``, entries of ``gsigma``, rows of ``gvh``; ``u``, ``vh`` already reduced to ``k`` vectors).
+
+    The backward is ``dA = U X V^H`` plus the projector terms of a rectangular block, where the middle matrix
+    ``X`` (antihermitian parts of ``U^H gU``, ``V^H gV`` weighted by ``F +- G``, and the diagonal terms) is
+    nonzero only in rows ``K`` and columns ``K``. Evaluating its columns ``K`` and rows ``K`` and contracting
+    them with the full ``U``, ``V^H`` costs ``O(m n |K|)`` instead of ``O(m n k)``; the coupling of ``K`` to the
+    discarded triplets (the full ``F``, ``G`` columns) is kept, so the result equals the full formula up to rounding.
+    """
+    m, n, k = u.size(-2), vh.size(-1), sigma.size(0)
+    nK = K.numel()
+    if nK == 0:
+        return torch.zeros(m, n, dtype=u.dtype, device=u.device)
+    ar = torch.arange(nK, device=K.device)
+    sK = sigma[K]
+    sigma_inv_K = safe_inverse(sK.clone(), eps_abs=scaled_eps)
+    # columns K of F[i, j] = 1/(s_j - s_i) and G[i, j] = 1/(s_j + s_i), zero on the diagonal;
+    # their rows K follow from F^T = -F, G^T = G (safe_inverse is odd, so this is exact)
+    Fc = safe_inverse(sK.unsqueeze(-2) - sigma.unsqueeze(-1), eps_abs=scaled_eps)
+    Gc = safe_inverse(sK.unsqueeze(-2) + sigma.unsqueeze(-1), eps_abs=scaled_eps)
+    Fc[K, ar] = 0
+    Gc[K, ar] = 0
+    Xc = torch.zeros(k, nK, dtype=u.dtype, device=u.device)  # X[:, K]
+    Xr = torch.zeros(nK, k, dtype=u.dtype, device=u.device)  # X[K, :], its K x K corner is in Xc
+    left_extra, right_extra, Xr_proj = 0, 0, 0
+    if gu is not None:
+        Cu = u.conj().transpose(-2, -1) @ gu[:, K]  # (U^H gU)[:, K]
+        Ju = Cu.clone()
+        Ju[K] -= Cu[K].conj().transpose(-2, -1)  # (U^H gU - gU^H U)[:, K]; antihermitian: rows K are -Ju^H
+        Xc += 0.5 * (Fc + Gc) * Ju
+        Xr += 0.5 * ((Fc - Gc) * Ju.conj()).transpose(-2, -1)
+        if u.is_complex():
+            Xc[K, ar] += 1j * Cu[K, ar].imag * sigma_inv_K
+        if m > k:  # (I - U U^H) gU S^{-1}
+            Xc -= Cu * sigma_inv_K
+            left_extra = gu[:, K] * sigma_inv_K
+    if gvh is not None:
+        Cv = vh @ gvh[K].conj().transpose(-2, -1)  # (V^H gV)[:, K]
+        Jv = Cv.clone()
+        Jv[K] -= Cv[K].conj().transpose(-2, -1)
+        Xc += 0.5 * (Fc - Gc) * Jv
+        Xr += 0.5 * ((Fc + Gc) * Jv.conj()).transpose(-2, -1)
+        if n > k:  # S^{-1} gV^H (I - V V^H)
+            Xr_proj = -sigma_inv_K.unsqueeze(-1) * Cv.conj().transpose(-2, -1)  # full rows K
+            right_extra = sigma_inv_K.unsqueeze(-1) * gvh[K]
+    if gsigma is not None:
+        Xc[K, ar] += gsigma[K]
+    Xr[:, K] = 0
+    return (u @ Xc + left_extra) @ vh[K] + u[:, K] @ ((Xr + Xr_proj) @ vh + right_extra)
+
+
 class SVDGESDD(torch.autograd.Function):
+    # Backward uses _backward_kept_triplets when at most this fraction of the singular triplets carries
+    # a nonzero cotangent; 0 always uses the full formula.
+    kept_triplets_max_fraction = 0.5
+
     @staticmethod
     def forward(A, ad_decomp_reg, fullrank_uv, driver, diagnostics):
         if A.device.type == 'mps':
@@ -353,6 +410,20 @@ class SVDGESDD(torch.autograd.Function):
             if not (gu is None): gu = gu.narrow(-1, 0, k)
             if not (gvh is None): gvh = gvh.narrow(-2, 0, k)
 
+
+        # Cotangents supported on a few singular triplets only (e.g. the kept part of a truncated SVD):
+        # the same dA from thin products, see _backward_kept_triplets.
+        if SVDGESDD.kept_triplets_max_fraction > 0:
+            nz = torch.zeros(k, dtype=torch.bool, device=sigma.device)
+            if gu is not None: nz |= (gu != 0).any(-2)  # != 0 keeps NaN cotangents in the support
+            if gvh is not None: nz |= (gvh != 0).any(-1)
+            if gsigma is not None: nz |= gsigma != 0
+            K = nz.nonzero()[:, 0]  # one device->host sync per block
+            if K.numel() <= SVDGESDD.kept_triplets_max_fraction * k:
+                dA = _backward_kept_triplets(u, sigma, vh, gu, gsigma, gvh, K, scaled_eps)
+                if diagnostics is not None:
+                    print(f"{diagnostics} {dA.abs().max() if dA.numel() else 0.} {sigma.max()}")
+                return dA, None, None, None, None
 
         if not (gsigma is None):
             # computes u @ diag(gsigma) @ vh

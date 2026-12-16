@@ -374,6 +374,139 @@ def test_svd_backward_truncate(config_kwargs, remove_blocks):
         assert test
 
 
+def _svd_backward_inputs(torch, m, n, dtype, fullrank_uv, support, seed=0):
+    """ SVD of a block with exact degeneracies (pairs, and zero singular values when rectangular)
+    and cotangents supported on the triplets ``support``. """
+    g = torch.Generator().manual_seed(seed)
+    k = min(m, n)
+    s = torch.linspace(2, 0.1, k, dtype=torch.float64)
+    s[1], s[4], s[8] = s[0], s[5], s[9]  # degenerate pairs; support may split them
+    if m != n:
+        s[-2:] = 0
+    Q1 = torch.linalg.qr(torch.randn(m, m, dtype=dtype, generator=g))[0][:, :k]
+    Q2 = torch.linalg.qr(torch.randn(n, n, dtype=dtype, generator=g))[0][:, :k]
+    A = (Q1 * s.to(dtype)) @ Q2.conj().T
+    from yastn.backend.linalg.torch_svd_gesdd import SVDGESDD
+    u, S, vh = SVDGESDD.forward(A, None, fullrank_uv, None, None)
+    gu, gs, gvh = torch.zeros_like(u), torch.zeros_like(S), torch.zeros_like(vh)
+    gu[:, support] = torch.randn(m, len(support), dtype=dtype, generator=g)
+    gvh[support, :] = torch.randn(len(support), n, dtype=dtype, generator=g)
+    gs[support] = torch.randn(len(support), dtype=torch.float64, generator=g)
+    return u, S, vh, gu, gs, gvh
+
+
+@torch_test
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+@pytest.mark.parametrize('m, n, fullrank_uv', [(30, 30, False), (30, 18, False), (18, 30, False), (30, 30, True)])
+@pytest.mark.parametrize('support', ['empty', 'small', 'all'])
+def test_svd_backward_kept_triplets(config_kwargs, monkeypatch, dtype, m, n, fullrank_uv, support):
+    """ SVD backward from thin products over the triplets with a nonzero cotangent
+    equals the full formula, including degenerate and zero singular values. """
+    import torch
+    from types import SimpleNamespace
+    from yastn.backend.linalg.torch_svd_gesdd import SVDGESDD
+    dtype = getattr(torch, dtype)
+    k = min(m, n)
+    support = {'empty': [], 'small': [0, 2, 3, 4, 9, k - 1], 'all': list(range(k))}[support]
+    u, S, vh, gu, gs, gvh = _svd_backward_inputs(torch, m, n, dtype, fullrank_uv, support)
+    ctx = SimpleNamespace(diagnostics=None,
+                          saved_tensors=(u, S, vh, torch.tensor(1e-12, dtype=torch.float64), S.max()))
+    cases = [(gu, gs, gvh), (None, gs, None)]
+    if not torch.is_complex(gu):  # the full formula requires gu for complex blocks
+        cases += [(None, gs, gvh), (gu, None, None)]
+    for g in cases:
+        monkeypatch.setattr(SVDGESDD, 'kept_triplets_max_fraction', 0)
+        ref = SVDGESDD.backward(ctx, *g)[0]
+        monkeypatch.setattr(SVDGESDD, 'kept_triplets_max_fraction', 1)
+        new = SVDGESDD.backward(ctx, *g)[0]
+        assert new.shape == ref.shape == (m, n)
+        assert (new - ref).norm() <= 1e-12 * max(ref.norm(), 1)
+        if not support:
+            assert new.norm() == 0
+
+
+@torch_test
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_svd_backward_truncate_kept_triplets(config_kwargs, monkeypatch, dtype):
+    """ Gradient through svd_with_truncation: the kept-triplets backward is used for
+    blocks with few kept values and agrees with the full formula and with finite differences. """
+    import torch
+    import yastn.backend.linalg.torch_svd_gesdd as gesdd
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=-1, t=(0, 1), D=(3, 4)), yastn.Leg(config_U1, s=-1, t=(0, 1), D=(4, 3)),
+            yastn.Leg(config_U1, s=1, t=(0, 1), D=(4, 3)), yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 5))]
+    a = yastn.rand(config=config_U1, legs=legs, dtype=dtype)
+    w = yastn.rand(config=config_U1, legs=legs, dtype=dtype)
+    wU = yastn.rand(config=config_U1, legs=legs[:2] + [l.conj() for l in legs[:2]], dtype=dtype)
+
+    def f(data):  # invariant under the phases of the singular vectors
+        a._data = data
+        U, S, Vh = a.svd_with_truncation(axes=([0, 1], [2, 3]), D_total=5)
+        USVh = U.tensordot(S, axes=(2, 0)).tensordot(Vh, axes=(2, 0))
+        UUh = U.tensordot(U.conj(), axes=(2, 2))
+        return (yastn.vdot(w, USVh) + yastn.vdot(wU, UUh)).real
+
+    calls = []
+    kept = gesdd._backward_kept_triplets
+    monkeypatch.setattr(gesdd, '_backward_kept_triplets', lambda *args: calls.append(args[-2].numel()) or kept(*args))
+    data = a.data.clone().requires_grad_(True)
+    grad_new, = torch.autograd.grad(f(data), data)
+    assert calls and min(calls) < max(calls)  # several blocks, kept and fully truncated ones
+    monkeypatch.setattr(gesdd.SVDGESDD, 'kept_triplets_max_fraction', 0)
+    grad_ref, = torch.autograd.grad(f(data), data)
+    assert (grad_new - grad_ref).norm() <= 1e-12 * grad_ref.norm()
+    monkeypatch.setattr(gesdd.SVDGESDD, 'kept_triplets_max_fraction', 0.5)
+    assert torch.autograd.gradcheck(f, (data,), eps=1e-6, atol=1e-5)
+
+
+@torch_test
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_svd_devices(config_kwargs, request, dtype):
+    """ svd_devices spreads the per-block SVDs over devices (``--devices``, default two CPU workers);
+    factors (up to the phases of the singular vectors, which may differ between devices) and the
+    gradient through svd_with_truncation equal those of the serial call. """
+    import torch
+    devices = (request.config.getoption("--devices") or 'cpu,cpu').split(',')
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=-1, t=(-2, -1, 0, 1, 2), D=(2, 3, 6, 4, 2)), yastn.Leg(config_U1, s=-1, t=(0, 1), D=(5, 3)),
+            yastn.Leg(config_U1, s=1, t=(-2, -1, 0, 1, 2), D=(3, 4, 7, 3, 2)), yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 5))]
+    a = yastn.rand(config=config_U1, legs=legs, dtype=dtype)
+    w = yastn.rand(config=config_U1, legs=legs, dtype=dtype)
+    axes = ([0, 1], [2, 3])
+
+    def usv(U, S, V):
+        return U.tensordot(S, axes=(2, 0)).tensordot(V, axes=(2, 0))
+
+    U0, S0, V0 = yastn.linalg.svd(a, axes=axes)
+
+    def check(U1, S1, V1):  # phase-invariant comparison with the serial factors
+        for x0, x1 in ((U0, U1), (S0, S1), (V0, V1)):
+            assert x0.struct == x1.struct and x1.device == a.device
+        assert (S1 - S0).norm() <= 1e-12 * S0.norm()
+        assert (usv(U1, S1, V1) - usv(U0, S0, V0)).norm() <= 1e-12 * a.norm()
+        for X0, X1, ax in ((U0, U1, 2), (V0, V1, 0)):  # projectors onto the singular subspaces
+            P0, P1 = X0.tensordot(X0.conj(), axes=(ax, ax)), X1.tensordot(X1.conj(), axes=(ax, ax))
+            assert (P1 - P0).norm() <= 1e-10 * P0.norm()
+
+    U1, S1, V1 = yastn.linalg.svd(a, axes=axes, svd_devices=devices)
+    assert len(S0.get_blocks_charge()) > len(devices)  # more blocks than devices
+    check(U1, S1, V1)
+    for dev in (devices[0], torch.device(devices[0])):  # a single device, not wrapped in a list
+        check(*yastn.linalg.svd(a, axes=axes, svd_devices=dev))
+
+    def f(data, **kwargs):  # invariant under the phases of the singular vectors
+        a._data = data
+        U, S, V = a.svd_with_truncation(axes=axes, D_total=10, **kwargs)
+        return yastn.vdot(w, usv(U, S, V)).real
+
+    data = a.data.clone().requires_grad_(True)
+    loss0, loss1 = f(data), f(data, svd_devices=devices)
+    assert abs(float(loss1 - loss0)) <= 1e-12 * abs(float(loss0))
+    g0, = torch.autograd.grad(loss0, data)
+    g1, = torch.autograd.grad(loss1, data)
+    assert g1.device == data.device and (g1 - g0).norm() <= 1e-10 * g0.norm()
+
+
 @torch_test
 @pytest.mark.parametrize('remove_blocks', [0, 5])
 def test_svd_arnoldi(config_kwargs, remove_blocks):
