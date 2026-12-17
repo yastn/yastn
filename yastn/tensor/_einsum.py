@@ -25,6 +25,7 @@ from ._algebra import add
 from ._auxiliary import _clear_axes, _flatten, _unpack_axes
 from ._contractions import apply_mask, tensordot, trace, swap_gate
 from ._tests import YastnError
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 __all__ = ['ncon', 'einsum']
 
@@ -371,7 +372,7 @@ def _execute_commands(ts, commands, release_cuda_cache=False, oom_retry=False):
     return ts
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_ncon(inds, order, swap):
     r"""
     Plan a sequence of contraction commands from index notation.
