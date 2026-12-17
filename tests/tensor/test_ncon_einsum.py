@@ -1028,6 +1028,8 @@ def test_flop_tracing_sliced_prefilter_fallback(config_kwargs, monkeypatch, capl
     assert fallback > 0
 
 
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')",
+                                reason="Uses torch.autograd.gradcheck().")
 def test_metadata_filter_combos_sharded(config_kwargs):
     """ The prefilter evaluated on disjoint shards of the combos and merged equals one call over
     all combos (as the distributed driver does it). """
