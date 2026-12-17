@@ -115,6 +115,19 @@ def _combo_costs(tensors, ig_list, out_ig, surviving, dim_overrides_per_combo):
     return costs
 
 
+def _merge_prefilter_shards(shards):
+    """Merge the per-rank results of ``_metadata_filter_combos(combo_indices=...)`` over
+    disjoint shards into the result of one call over all combos: sorted surviving combo
+    indices and the union of the per-combo dicts."""
+    surviving = sorted({n for s in shards for n in s[0]})
+    pf_trim_per_combo = {k: v for s in shards for k, v in s[1].items()}
+    if any(s[2] is None for s in shards):
+        dim_overrides_per_combo = None
+    else:
+        dim_overrides_per_combo = {k: v for s in shards for k, v in s[2].items()}
+    return surviving, pf_trim_per_combo, dim_overrides_per_combo
+
+
 def _lpt_partition(surviving, costs, world_size):
     """Longest-processing-time-first greedy bin-packing of ``surviving`` combos
     into ``world_size`` bins by estimated ``costs``.
@@ -314,13 +327,20 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
                                       swap=None, group=None, **kwargs):
     """SPMD dispatcher for ``_contract_with_sliced_unroll``.
 
-    Every rank: prefilters + schedules identically (no comms), runs its combo
-    bin through the single-process engine, and reduces the assembled output via
-    ``all_reduce``. Supports single-key (no output unroll) and multi-key
-    (output-unrolled) contractions and autograd (checkpoint pattern)."""
+    Every rank: prefilters its share of the combos, gathers everyone's results,
+    schedules identically, runs its combo bin through the single-process engine,
+    and reduces the assembled output via ``all_reduce``. Supports single-key (no
+    output unroll) and multi-key (output-unrolled) contractions and autograd
+    (checkpoint pattern).
+
+    Under :func:`yastn.trace_flops`, each rank counts the FLOPs of its bin on
+    structures only, and the per-rank counts are summed, so every rank's tracer
+    holds the total. The result then carries the output struct and empty data."""
+    from math import prod
     from .oe_blocksparse import _metadata_filter_combos
     from ._oe_blocksparse_mp import _derive_output_structs, _config_descriptor
     from ._initialize import make_config
+    from .._profile import active_flop_tracer
     from . import Tensor
 
     tensors = args[0:2 * (len(args) // 2):2]
@@ -341,10 +361,17 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
 
     per_combo_path = bool(kwargs.get("per_combo_path", False))
 
-    # Metadata-only prefilter + per-combo effective dims — deterministic and
-    # identical on every rank (no data, no GPU work).
-    surviving, pf_trim_per_combo, dim_overrides_per_combo = _metadata_filter_combos(
-        tensors, ig_list, out_ig, unroll, optimize, swap, collect_dim_overrides=True)
+    # Metadata-only prefilter + per-combo effective dims (no data, no GPU work).
+    # It is deterministic, so each rank evaluates a strided share of the combos
+    # (neighbouring combos cost about the same) and the shares are gathered; the
+    # merged result is identical on every rank and equals the unsharded call.
+    ncombos = prod(len(v) for v in unroll.values())
+    shard = _metadata_filter_combos(
+        tensors, ig_list, out_ig, unroll, optimize, swap, collect_dim_overrides=True,
+        combo_indices=range(rank, ncombos, world_size))
+    shards = [None] * world_size
+    dist.all_gather_object(shards, shard, group=group)
+    surviving, pf_trim_per_combo, dim_overrides_per_combo = _merge_prefilter_shards(shards)
     if not surviving:
         # No combo survived: the result is zero and there is nothing to split
         # across ranks. Every rank takes the serial path identically, *before*
@@ -362,6 +389,25 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
 
     per_key_struct, full_struct, common_legs_axes = _derive_output_structs(
         tensors, ig_list, out_ig, unroll, surviving, cfg)
+
+    tracer = active_flop_tracer()
+    if tracer is not None:
+        # FLOP tracing: count this rank's bin with the single-process engine (structures
+        # only, nothing moved to the device), then add the other ranks' counts. 
+        # Use Python ints, so large totals stay exact.
+        meta = {"ig_list": ig_list, "out_ig": out_ig, "unroll": unroll, "optimize": optimize,
+                "swap": swap, "ncon_kwargs": kwargs, "per_combo_path": per_combo_path,
+                "my_bin": my_bin, "checkpoint_loop": False,
+                "pf_trim_per_combo": pf_trim_per_combo,
+                "dim_overrides_per_combo": dim_overrides_per_combo}
+        gemm0, sum0 = tracer.gemm, tracer.sum
+        _run_local_partials(list(tensors), meta)
+        counts = [None] * world_size
+        dist.all_gather_object(counts, (tracer.gemm - gemm0, tracer.sum - sum0), group=group)
+        tracer.gemm = gemm0 + sum(c[0] for c in counts)
+        tracer.sum = sum0 + sum(c[1] for c in counts)
+        data = cfg.backend.zeros((0,), dtype=tensors[0].yastn_dtype, device=device)
+        return Tensor.from_dict({**full_struct, "data": data, "size": 0}, config=cfg)
 
     # Split each input into (data on this rank's device, picklable meta).
     input_data_tensors, input_meta_list = [], []
