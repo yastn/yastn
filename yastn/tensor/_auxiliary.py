@@ -309,6 +309,58 @@ def get_blocks(sym, struct) -> _blocks:
     return _blocks(t=tblocks, D=Dblocks, slc=slices, size=size, nblocks=nblocks, coords=iblocks)
 
 
+
+@nsys_profile
+def locate_rows(tset, query):
+    """
+    Index of each row of ``query`` within ``tset``, or ``len(tset)`` when the row is absent.
+
+    ``tset`` must have unique rows sorted in the same (per-column, lexicographic) order
+    produced by ``np.unique(..., axis=0)``; ``query`` may contain arbitrary/repeated rows.
+    Unlike :func:`yastn.tensor._auxiliary.find_matching_indices`, the result has one entry
+    per row of ``query`` (misses flagged with the sentinel ``len(tset)``), so it maps rows
+    to their class id.
+    """
+    rs, *cs = tset.shape
+    rq, *cq = query.shape
+    assert cs == cq, "Sanity check. Contact developers."
+    cp = np.prod(cs, dtype=np.int64)
+    if rs == 0:  # empty tset: every query row is absent
+        return np.full(rq, rs, dtype=np.int64)
+    if cp == 0:  # zero-width rows collapse to a single (empty) class present in tset
+        return np.zeros(rq, dtype=np.int64)
+    v_t, v_q = _row_keys_pair(tset.reshape(rs, cp), query.reshape(rq, cp))
+    ids = np.searchsorted(v_t, v_q)
+    hit = ids < rs
+    safe_ind = np.where(hit, ids, 0)
+    hit &= v_t[safe_ind] == v_q
+    ids[~hit] = rs  # sentinel for rows absent from tset
+    return ids
+
+
+def unique_rows(t, return_inverse=False, return_counts=False):
+    """
+    Drop-in accelerator for ``np.unique(t, axis=0, ...)`` on integer charge blocks.
+
+    Encodes rows as order-preserving int64 keys and uniques those in 1-D, which is markedly
+    faster than numpy's structured/void ``axis=0`` sort; falls back to ``np.unique(axis=0)``
+    when the key space would overflow. Returns rows in the same order as ``np.unique(axis=0)``
+    and preserves the input's row shape ``t.shape[1:]``.
+    """
+    rs = t.shape[0]
+    cp = int(np.prod(t.shape[1:], dtype=np.int64))
+    enc = _encode_rows_shared([t.reshape(rs, cp)]) if rs > 0 else None
+    if enc is None:
+        return np.unique(t, axis=0, return_inverse=return_inverse, return_counts=return_counts)
+    uk, first, inv, cnt = np.unique(enc[0], return_index=True, return_inverse=True, return_counts=True)
+    res = [t[first]]  # representative row per class, in key-sorted (== structured-sorted) order
+    if return_inverse:
+        res.append(inv.reshape(-1))
+    if return_counts:
+        res.append(cnt)
+    return res[0] if len(res) == 1 else tuple(res)
+
+
 @nsys_profile
 def get_trimmed_struct(sym, struct, sub_legs=None):
     saxes = tuple(int(leg.s) for leg in struct.legs)
@@ -351,6 +403,101 @@ def get_trimmed_struct_engine(sym, taxes_full, saxes, n, mask, taxes_sub):
         mask_sub = mask
 
     return taxes_new, mask_sub
+
+
+def _convolve_charges(sym, rows, t_leg, s, weights=(), factors=()):
+    r"""
+    Fuse every row of ``rows`` (unique, sorted fused charges) with every charge in ``t_leg``
+    entering with signature ``s``; return the unique sorted fused charges and, for each pair
+    ``(w, f)`` of ``weights`` (per row) and ``factors`` (per leg charge), the sums of ``w * f``
+    landing on each fused charge.
+    """
+    k, m = len(rows), len(t_leg)
+    if k == 0 or m == 0:
+        return np.zeros((0, sym.NSYM), dtype=np.int64), [w[:0] for w in weights]
+    if sym.NSYM == 0:  # a single (empty) charge sector
+        return np.zeros((1, 0), dtype=np.int64), [np.array([np.multiply.outer(w, f).sum()], dtype=w.dtype)
+                                                   for w, f in zip(weights, factors)]
+    pairs = np.empty((k * m, 2, sym.NSYM), dtype=np.int64)
+    pairs[:, 0, :] = np.repeat(rows, m, axis=0)
+    pairs[:, 1, :] = np.tile(t_leg, (k, 1))
+    fused = sym.fuse(pairs, np.array([1, s], dtype=np.int64), 1)
+    if not weights:
+        return unique_rows(fused), []
+    urows, inv = unique_rows(fused, return_inverse=True)
+    out = []
+    for w, f in zip(weights, factors):
+        acc = np.zeros(len(urows), dtype=w.dtype)
+        np.add.at(acc, inv, np.multiply.outer(w, f).reshape(-1))
+        out.append(acc)
+    return urows, out
+
+
+def _charge_histogram(sym, legs):
+    r"""
+    Histogram of the fused charge of ``legs`` (with their signatures) over all combinations of
+    their charges. Returns ``(t, cnt, el)``: unique sorted fused charges ``t``
+    ``(k, NSYM)``, the number of charge combinations fusing to each, and the sum of their
+    products of dimensions. Counts are int64 when they cannot overflow and exact Python ints
+    (object arrays) otherwise. No legs give the single zero charge with weights ``(1, 1)``.
+    """
+    bound = prod(sum(leg.D) for leg in legs) # >= every el (and cnt) entry
+    dtype = np.int64 if bound < 2 ** 62 else object
+    rows = np.zeros((1, sym.NSYM), dtype=np.int64)
+    cnt, el = np.ones(1, dtype=dtype), np.ones(1, dtype=dtype)
+    for leg in legs:
+        t, D = np.array(leg.t, dtype=np.int64).reshape(len(leg.t), sym.NSYM), leg.D
+        rows, (cnt, el) = _convolve_charges(sym, rows, t, leg.s, (cnt, el),
+                                            (np.ones(len(D), dtype=dtype), np.array(D, dtype=dtype)))
+    return rows, cnt, el
+
+
+def _trimmed_struct_nolazy(sym, struct, sub_legs=None):
+    r"""
+    :func:`yastn.tensor._auxiliary.get_trimmed_struct` for a struct that carries every allowed
+    block (``struct.mask.array is None``), without enumerating blocks.
+
+    Restrict each leg of ``sub_legs`` (default ``struct.legs``) to its charges that
+    the full leg also carries, then keep charge ``t`` on leg ``l`` iff some
+    combination of the other legs' charges completes it to the tensor charge ``n``, i.e. iff
+    ``n - s_l t`` is the fused charge of a combination of the legs before ``l`` (prefix) and the
+    legs after it (suffix). Every kept charge lies on an allowed block made of kept charges, so
+    one pass is the fixpoint that ``get_trimmed_struct_engine`` iterates to. The cost is the
+    number of distinct fused charges times the number of leg charges.
+    """
+    assert struct.mask.array is None, "Sanity check. Contact developers."
+    legs_old = struct.legs if sub_legs is None else tuple(sub_legs)
+    taxes = []
+    for leg_old, leg_full in zip(legs_old, struct.legs):
+        taxes.append(tuple(t for t in leg_old.t if t in leg_full.t))
+    ndim, nsym = len(taxes), sym.NSYM
+    if ndim > 0 and sym.add_charges(struct.n) != tuple(struct.n):
+        taxes = [()] * ndim  # fused charges are canonical, so a non-canonical n admits no block
+    tarr = [np.array(tax, dtype=np.int64).reshape(len(tax), nsym) for tax in taxes]
+    s = [leg.s for leg in struct.legs]
+    zero = np.zeros((1, nsym), dtype=np.int64)
+    prefix = [zero]  # prefix[i]: fused charges of legs 0 .. i-1
+    for i in range(ndim - 1):
+        prefix.append(_convolve_charges(sym, prefix[-1], tarr[i], s[i])[0])
+    suffix = [zero] * ndim  # suffix[i]: fused charges of legs i+1 .. ndim-1
+    for i in range(ndim - 1, 0, -1):
+        suffix[i - 1] = _convolve_charges(sym, suffix[i], tarr[i], s[i])[0]
+    n = np.array(struct.n, dtype=np.int64).reshape(1, nsym)
+    taxes_new = []
+    for i in range(ndim):
+        P, S, T = prefix[i], suffix[i], tarr[i]
+        if len(P) == 0 or len(S) == 0 or len(T) == 0:
+            taxes_new.append(())
+            continue
+        trip = np.empty((len(P) * len(T), 3, nsym), dtype=np.int64)
+        trip[:, 0, :] = n
+        trip[:, 1, :] = np.repeat(P, len(T), axis=0)
+        trip[:, 2, :] = np.tile(T, (len(P), 1))
+        need = sym.fuse(trip, np.array([1, -1, -s[i]], dtype=np.int64), 1)  # n - prefix - s_l t
+        ok = (locate_rows(S, need) < len(S)).reshape(len(P), len(T)).any(axis=0)
+        taxes_new.append(tuple(t for t, k in zip(taxes[i], ok.tolist()) if k))
+    legs_new = tuple(leg.trim(tax) for leg, tax in zip(legs_old, taxes_new))
+    return _struct(legs=legs_new, n=struct.n, isdiag=struct.isdiag, mask=struct.mask)
 
 
 def _product_indices(sizes):

@@ -29,14 +29,28 @@ try:
 except ImportError:
     _VALID_CONTRACT_KWARGS = {'optimize', 'memory_limit', 'einsum_call', 'use_blas', 'shapes'}
 from . import Tensor, ncon, split_data_and_meta, combine_data_and_meta
-from .._profile import nvtx, nsys_profile
+from .._profile import nvtx, nsys_profile, active_flop_tracer
 from ..initialize import block as yastn_block
 from ._legs import Leg
 from ._einsum import ncon_prefilter, _apply_charge_swaps_
 from ._auxiliary import _clear_axes, get_blocks, get_trimmed_struct
 from ._merging import _meta_mask
+from ._yastnerror import YastnError
 
 log = logging.getLogger(__name__)
+
+
+def _raise_if_tracing(dispatch):
+    r"""
+    Refuse to hand work to worker processes under :func:`yastn.trace_flops`. The tracer is
+    local to the calling process, and multiprocess workers would run the real contraction and
+    report nothing back. (Distributed ranks count their own combos and sum the counts.)
+    """
+    if active_flop_tracer() is not None:
+        raise YastnError(
+            f"FLOP tracing (yastn.trace_flops) counts only the calling process and cannot be "
+            f"combined with {dispatch} dispatch. Drop `devices` to count serially, or use "
+            f"`distributed=True` to count across ranks.")
 
 
 @lru_cache(maxsize=8)
@@ -274,7 +288,10 @@ def _filter_tensor_blocks(tensor, block_indices):
     keep = np.zeros(nfull, dtype=bool)
     keep[present[indices]] = True
     new_struct = get_trimmed_struct(sym, tensor.struct.replace(mask=keep))
-    data = tensor.config.backend.gather_slices(tensor._data, bl.slc[indices])
+    if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+        data = tensor._data[:0]
+    else:
+        data = tensor.config.backend.gather_slices(tensor._data, bl.slc[indices])
     return tensor._replace(struct=new_struct, data=data)
 
 
@@ -418,8 +435,9 @@ def _meta_combo_check(masked_meta_tensors, tensor_unroll_info, unroll_labels, pf
 
 @nsys_profile
 def _metadata_filter_combos(tensors, index_groups, out_ig, unroll, optimize, swap=None,
-                             collect_dim_overrides=False):
-    r"""Run the metadata-only prefilter over every combo of ``unroll``.
+                             collect_dim_overrides=False, combo_indices=None):
+    r"""Run the metadata-only prefilter over every combo of ``unroll``, or only over the
+    combos whose index is in ``combo_indices`` (a shard; the results keep global indices).
 
     Mirrors the per-combo skip / ``ncon_prefilter`` checks but operates only
     on tensor metadata (struct, dims, charges) — no GPU work, no data ops.
@@ -442,8 +460,11 @@ def _metadata_filter_combos(tensors, index_groups, out_ig, unroll, optimize, swa
     unroll_labels = list(unroll.keys())
     pf_trim_per_combo = {}
     dim_overrides_per_combo = {} if collect_dim_overrides else None
+    combo_indices = None if combo_indices is None else frozenset(combo_indices)
 
     if not unroll_labels:
+        if combo_indices is not None and 0 not in combo_indices:
+            return [], pf_trim_per_combo, dim_overrides_per_combo
         pf_trim_per_combo[0] = None
         if collect_dim_overrides:
             dim_overrides_per_combo[0] = {}  # pylint: disable=unsupported-assignment-operation
@@ -457,6 +478,8 @@ def _metadata_filter_combos(tensors, index_groups, out_ig, unroll, optimize, swa
 
     surviving = []
     for n, combo in enumerate(product(*(unroll[u] for u in unroll_labels))):
+        if combo_indices is not None and n not in combo_indices:
+            continue
         sl_map = dict(zip(unroll_labels, combo))
         masked = _apply_unroll_meta_masks(tensors, sl_map, axis_lookup, unroll_labels)
         survives, pf_trim = _meta_combo_check(masked, axis_lookup, unroll_labels, pf_inds, nsym)
@@ -595,6 +618,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 _restore_device = _orig_device
                 devices = None
             else:
+                _raise_if_tracing(f"multiprocess (devices={devices})")
                 from ._oe_blocksparse_mp import _contract_with_sliced_unroll_mp
                 # NOTE: the MP path runs each worker's forward under
                 # torch.no_grad() and replays it on backward (checkpoint
@@ -750,6 +774,13 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         opk = tuple(sl_to_idx[u][id(sl_map[u])] for u in output_unroll_labels)
         assigned.append((n, sl_map, opk))
 
+    # FLOP tracing (yastn.trace_flops) counts each combo on structures only: the slices are
+    # applied as metadata and inputs carry empty data. Inputs that the prefilter trims carry a
+    # struct.mask, so the tensordot steps touching them count per sector rather than from
+    # charge histograms; these counters report how often that happens.
+    _tracing = active_flop_tracer() is not None
+    _trace_counts = {"histogram": 0, "fallback": 0}
+
     def _contract_single_combo(base_tensors, sl_map, pf_trim=None, use_checkpoint=False, dim_overrides=None, tag=None):
         combo_path, path_info = _path_for_combo(dim_overrides)
         cur_igs, cur_conjs, cur_order, cur_swap = _ncon_args_for_path(combo_path)
@@ -760,16 +791,25 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         #     print(msg)
 
         def _do_contract(masked_input):
-            masked = _apply_masks_for_combo(masked_input, sl_map, masked_input[0].device)
+            if _tracing:
+                masked = _apply_unroll_meta_masks(masked_input, sl_map, tensor_unroll_info, unroll_labels)
+                masked = [t._replace(data=t._data[:0]) for t in masked]
+            else:
+                masked = _apply_masks_for_combo(masked_input, sl_map, masked_input[0].device)
             if pf_trim is not None:
                 for k, trim_k in pf_trim.items():
                     # _filter_tensor_blocks handles trim_k=None and full-trim internally.
                     if trim_k is not None:
                         masked[k] = _filter_tensor_blocks(masked[k], trim_k)
+            if _tracing:
+                trimmed = any(t.struct.mask.array is not None for t in masked)
+                _trace_counts["fallback" if trimmed else "histogram"] += 1
             return ncon(masked, cur_igs, conjs=cur_conjs, order=cur_order, swap=cur_swap,
                         release_cuda_cache=_needs_cache_release(3), oom_retry=_oom_retry)
 
-        return _checkpointed_call(base_tensors, _do_contract) if use_checkpoint else _do_contract(base_tensors)
+        if use_checkpoint and not _tracing:
+            return _checkpointed_call(base_tensors, _do_contract)
+        return _do_contract(base_tensors)
 
     def _process_combos(assigned, iter_tensors, dev, stream_ctx):
         r"""Process ``(n, sl_map, output_pos_key)`` entries on one device,
@@ -808,6 +848,12 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         _release_cuda_cache([original_device])
 
     output_pos_partials = _process_combos(assigned, tensors, None, nullcontext())
+
+    if _tracing:
+        considered = len(_combo_indices) if _combo_indices is not None else len(all_combos)
+        log.info("FLOP tracing: %d combos on full slices (histogram), %d with prefilter-trimmed "
+                 "inputs (per-step fallback), %d skipped by the prefilter",
+                 _trace_counts["histogram"], _trace_counts["fallback"], considered - len(assigned))
 
     # Worker-mode: parent sums across workers and assembles itself.
     if _return_partials:

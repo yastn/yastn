@@ -26,6 +26,7 @@ from ._legs import legs_union
 from ._merging import _embed_tensor
 from ._tests import YastnError, _test_can_be_combined, _unpack_trans_test_axes_pair
 from .._cache_registry import DEFAULT_CACHE_SIZE
+from .._profile import active_flop_tracer
 
 if TYPE_CHECKING:
     from . import Tensor
@@ -42,7 +43,10 @@ def __add__(a, b) -> 'Tensor':
     (a, b), hfs = _pre_addition(a, b)
     metas, size, struct_new = _meta_addition(a.config.sym, a.struct, b.struct,
                                              lazy_threshold=a.config.lazy_threshold)
-    data = a.config.backend.add((a._data, b._data), metas, size)
+    if active_flop_tracer() is not None:  # tracing: keep the struct of the sum, skip the data op
+        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+    else:
+        data = a.config.backend.add((a._data, b._data), metas, size)
     out = a._replace(hfs=hfs, struct=struct_new, data=data)
     return out
 

@@ -45,6 +45,8 @@ def set_cache_maxsize(maxsize=DEFAULT_CACHE_SIZE):
     _contractions._meta_tensordot_f2m = lru_cache(maxsize)(_contractions._meta_tensordot_f2m.__wrapped__)
     _contractions._meta_tensordot_fc = lru_cache(maxsize)(_contractions._meta_tensordot_fc.__wrapped__)
     _contractions._meta_tensordot_nf = lru_cache(maxsize)(_contractions._meta_tensordot_nf.__wrapped__)
+    _contractions._meta_flops_tensordot_nf = lru_cache(maxsize)(_contractions._meta_flops_tensordot_nf.__wrapped__)
+    _contractions._meta_flops_tensordot_nolazy = lru_cache(maxsize)(_contractions._meta_flops_tensordot_nolazy.__wrapped__)
     _contractions._match_legs_tensordot = lru_cache(maxsize)(_contractions._match_legs_tensordot.__wrapped__)
     _contractions._meta_tensordot_cutensor_cpu = lru_cache(maxsize)(_contractions._meta_tensordot_cutensor_cpu.__wrapped__)
     _contractions_cutensor._meta_tensordot_cutensor_gpu = lru_cache(maxsize)(_contractions_cutensor._meta_tensordot_cutensor_gpu.__wrapped__)
@@ -90,6 +92,8 @@ def clear_cache():
     _contractions._meta_tensordot_f2m.cache_clear()
     _contractions._meta_tensordot_fc.cache_clear()
     _contractions._meta_tensordot_nf.cache_clear()
+    _contractions._meta_flops_tensordot_nf.cache_clear()
+    _contractions._meta_flops_tensordot_nolazy.cache_clear()
     _contractions._match_legs_tensordot.cache_clear()
     _contractions._meta_tensordot_cutensor_cpu.cache_clear()
     _contractions_cutensor._meta_tensordot_cutensor_gpu.cache_clear()
@@ -126,6 +130,8 @@ def get_cache_info():
             "tensordot_f2m": _contractions._meta_tensordot_f2m.cache_info(),
             "tensordot_fc": _contractions._meta_tensordot_fc.cache_info(),
             "tensordot_nf": _contractions._meta_tensordot_nf.cache_info(),
+            "flops_tensordot_nf": _contractions._meta_flops_tensordot_nf.cache_info(),
+            "flops_tensordot_nolazy": _contractions._meta_flops_tensordot_nolazy.cache_info(),
             "match_legs_tensordot": _contractions._match_legs_tensordot.cache_info(),
             "tensordot_cutensor_cpu": _contractions._meta_tensordot_cutensor_cpu.cache_info(),
             "tensordot_cutensor_gpu": _contractions_cutensor._meta_tensordot_cutensor_gpu.cache_info(),

@@ -22,7 +22,7 @@ from operator import itemgetter
 from typing import NamedTuple, TYPE_CHECKING
 
 import numpy as np
-from .._profile import nsys_profile
+from .._profile import nsys_profile, active_flop_tracer
 from .._cache_registry import DEFAULT_CACHE_SIZE
 
 from ._auxiliary import _struct, _flatten, _clear_axes, _unpack_legs, get_blocks, _product_indices
@@ -614,7 +614,10 @@ def _embed_tensor(a, legs, legs_new):
                 mask_t = tuple(mask_tD.keys())
                 mask_D = tuple(mask_tD.values())
                 meta, size, struct, axis, ndim = _meta_mask(a.config.sym, a.struct, mask_t, mask_D, axis)
-                data = a.config.backend.embed_mask(a._data, mask, meta, size, axis, ndim)
+                if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+                    data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+                else:
+                    data = a.config.backend.embed_mask(a._data, mask, meta, size, axis, ndim)
                 a = a._replace(struct=struct, data=data, hfs=hfs)
     return a
 

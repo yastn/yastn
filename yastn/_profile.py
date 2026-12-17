@@ -138,6 +138,14 @@ class _FlopTracer:
 _flop_tracer: contextvars.ContextVar = contextvars.ContextVar("yastn_flop_tracer", default=None)
 
 
+def _scale_flops(macs, elems, iscomplex=False):
+    r"""
+    FLOPs of ``macs`` multiply-accumulates and ``elems`` accumulated elements:
+    ``(2 macs, elems)`` for real and ``(8 macs, 2 elems)`` for complex data.
+    """
+    return (8 * macs, 2 * elems) if iscomplex else (2 * macs, elems)
+
+
 def active_flop_tracer():
     """ The :class:`_FlopTracer` for the current dynamic context, or ``None`` when not tracing. """
     return _flop_tracer.get()
@@ -159,6 +167,25 @@ def trace_flops():
         print(tr.total, tr.gemm, tr.sum)  # out.data is empty; out.struct is correct
 
     Nested ``with trace_flops()`` blocks each get an independent fresh tracer.
+
+    Counts are those of the ``no_fusion`` block decomposition: one GEMM per pair of blocks
+    sharing a contracted charge sector. Host memory depends on ``lazy_threshold``:
+
+    * ``None`` or ``0`` (every allowed output block kept), both operands carrying every allowed
+      block of their legs (inputs made by ``rand``/``ones``/..., their slices, and every
+      intermediate computed this way): FLOPs and output legs follow from per-leg charge
+      histograms, at a cost set by the number of distinct fused charges, independent of the
+      number of blocks.
+    * ``None`` or ``0`` with an operand restricted to some of its blocks (``struct.mask``, e.g. an
+      input trimmed by the prefilter of a sliced contraction): FLOPs follow from per-sector sums,
+      with memory and time linear in the number of blocks of the tensors involved.
+    * ``> 0`` (lazy trimming): which output blocks exist depends on the individual block pairs,
+      so the full per-pair meta is built, with memory linear in the number of block pairs.
+
+    Sliced :func:`yastn.tensor.oe_blocksparse.contract_with_unroll` counts each combo on
+    structures only, after the same per-combo prefilter that the contraction runs. With ``distributed=True``, 
+    each rank counts its own combos and the counts are summed across ranks. 
+    Multiprocessing (``devices``) is refused while tracing.
     """
     tracer = _FlopTracer()  # created here, discarded on exit -- not a global
     token = _flop_tracer.set(tracer)

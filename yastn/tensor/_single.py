@@ -20,6 +20,7 @@ from typing import Sequence, TYPE_CHECKING, Union
 
 import numpy as np
 
+from .._profile import active_flop_tracer
 from ._auxiliary import _clear_axes, _unpack_axes, get_blocks, argsort_t, get_trimmed_struct, find_matching_indices
 from ._auxiliary import convert_to_tuples_and_slices, _compress_slices
 from ._einsum import ncon
@@ -452,6 +453,8 @@ def consume_transpose(a) -> 'Tensor':
 
     if a.isdiag:
         data = a._data
+    elif active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
     else:
         bl_new = get_blocks(a.config.sym, struct_new)
         bl_old = get_blocks(a.config.sym, a.struct)

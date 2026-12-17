@@ -24,13 +24,14 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
-from ._auxiliary import _encode_rows_shared, _row_keys_pair, _struct, _clear_axes, _unpack_axes, sign_canonical_order, _compress_slices
-from ._auxiliary import find_matching_indices, argsort_t, get_blocks, hash_blocks, get_trimmed_struct, convert_to_tuples_and_slices
+from ._auxiliary import _charge_histogram, _struct, _clear_axes, _unpack_axes, sign_canonical_order, _compress_slices
+from ._auxiliary import find_matching_indices, argsort_t, get_blocks, hash_blocks, convert_to_tuples_and_slices
+from ._auxiliary import locate_rows, unique_rows, get_trimmed_struct, _trimmed_struct_nolazy
 from ._merging import _unfuse_blocks, _fuse_blocks, _mask_tensors_leg_intersection, _meta_mask
 from ._tests import _test_can_be_combined, _unpack_trans_test_axes_pair
 from ._yastnerror import YastnError
 from ..backend import import_backend
-from .._profile import nsys_profile, nvtx_range, active_flop_tracer
+from .._profile import nsys_profile, nvtx_range, active_flop_tracer, _scale_flops
 from .._cache_registry import DEFAULT_CACHE_SIZE
 
 if TYPE_CHECKING:
@@ -125,7 +126,7 @@ def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
     if lazy_threshold is None:
         lazy_threshold = a.config.lazy_threshold
 
-    if active_flop_tracer() is not None:  # tracing forces the metadata GEMM-decomposition path
+    if active_flop_tracer() is not None:  # tracing counts the block GEMMs of the no_fusion decomposition
         data, struct_out = _tensordot_nf(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold)
     elif a.config.backend.BACKEND_ID == 'torch_cutensor' and all(0 < x < 33 for x in (a.ndim_n, b.ndim_n)) and len(hfs_c)<33:
         data, struct_out = _tensordot_cutensor(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold)
@@ -212,11 +213,30 @@ def _tensordot_fc(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
 def _tensordot_nf(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
     r"""
     Perform tensordot directly by permuting blocks and accumulating the result.
+
+    This function supports metadata-only FLOP tracing via :func:`yastn.trace_flops`.
+    The data GEMMs are skipped and their FLOPs accumulated. Without lazy trimming 
+    (``lazy_threshold`` None or 0) the output keeps every allowed
+    block. If both operands carry every allowed block of their legs (no ``struct.mask``), FLOPs
+    follow from leg charge histograms (:func:`_meta_flops_tensordot_nolazy`), at a cost independent
+    of the number of blocks. Otherwise they follow from per-sector sums
+    (:func:`_meta_flops_tensordot_nf`), at a cost linear in the number of blocks. With lazy
+    trimming, which output blocks are produced depends on the individual (a-block, b-block)
+    pairs, so the full per-pair meta of :func:`_meta_tensordot_nf` is built.
     """
+    tracer = active_flop_tracer()
+    if tracer is not None and not lazy_threshold:
+        meta_flops = _meta_flops_tensordot_nolazy if a.struct.mask.array is None and b.struct.mask.array is None \
+            else _meta_flops_tensordot_nf
+        macs, elems, struct_c = meta_flops(a.config.sym, a.struct, b.struct, nout_a, nin_a, nin_b, nout_b)
+        gemm, acc = _scale_flops(macs, elems, 'complex' in a.yastn_dtype)
+        tracer.gemm += gemm
+        tracer.sum += acc
+        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+        return data, struct_c
     meta_dot, reshape_a, reshape_b, size_c, struct_c = _meta_tensordot_nf(a.config.sym, a.struct, b.struct, nout_a, nin_a, nin_b, nout_b,
                                                                           lazy_threshold=lazy_threshold)
-    tracer = active_flop_tracer()
-    if tracer is not None:  # metadata-only tracing: accumulate FLOPs, skip the data GEMM
+    if tracer is not None:  # metadata-only tracing with lazy trimming: FLOPs from the per-pair meta
         gemm, acc = _flops_tensordot_nf(meta_dot, reshape_a, 'complex' in a.yastn_dtype)
         tracer.gemm += gemm
         tracer.sum += acc
@@ -251,7 +271,7 @@ def _flops_tensordot_nf(meta_dot, reshape_a, iscomplex=False):
     K = Dr[ta]
     macs = int((mn * K).sum())   # multiply-accumulate ops of the block GEMMs
     elems = int(mn.sum())        # elements touched by the += accumulation
-    return (8 * macs, 2 * elems) if iscomplex else (2 * macs, elems)
+    return _scale_flops(macs, elems, iscomplex)
 
 
 def _remap_nout_(nout, offset):
@@ -475,6 +495,101 @@ def _meta_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, la
     return meta, reshape_a, reshape_b, bl_c.size, struct_c
 
 
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
+@nsys_profile
+def _meta_flops_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b):
+    r"""
+    Multiply-accumulates and accumulated elements of the no_fusion block GEMMs of a non-lazy
+    tensordot, without enumerating the (a-block, b-block) pairs.
+
+    :func:`_meta_tensordot_nf` pairs every a-block with every b-block of the same contracted
+    charge sector s, and pair (a, b) is an ``(M_a x K_a) . (K_a x N_b)`` GEMM accumulated into
+    an ``(M_a x N_b)`` output block. Summed per sector::
+
+        macs  = sum_s (sum_{a in s} M_a K_a) (sum_{b in s} N_b)
+        elems = sum_s (sum_{a in s} M_a) (sum_{b in s} N_b)
+
+    which equals what :func:`_flops_tensordot_nf` gives for the per-pair meta, at a cost linear
+    in the number of blocks. ``struct_c`` is the non-lazy output struct (every allowed block),
+    the one :func:`_meta_tensordot_nf` returns for ``lazy_threshold`` None or 0.
+
+    Returns ``(macs, elems, struct_c)``, with ``macs`` and ``elems`` exact Python ints.
+    """
+    struct_a_sub, struct_b_sub, struct_c = _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b)
+    bl_a = get_blocks(sym, struct_a_sub)
+    bl_b = get_blocks(sym, struct_b_sub)
+    if bl_a.nblocks == 0 or bl_b.nblocks == 0:
+        return 0, 0, struct_c
+    #
+    M_a = np.prod(bl_a.D[:, nout_a], axis=1, dtype=np.int64)
+    K_a = np.prod(bl_a.D[:, nin_a], axis=1, dtype=np.int64)
+    N_b = np.prod(bl_b.D[:, nout_b], axis=1, dtype=np.int64)
+    #
+    # group blocks by contracted charge sector; unique_rows returns sorted rows, as locate_rows expects
+    ua, inv_a = unique_rows(bl_a.t[:, nin_a, :], return_inverse=True)
+    ub, inv_b = unique_rows(bl_b.t[:, nin_b, :], return_inverse=True)
+    inv_a, inv_b = inv_a.reshape(-1), inv_b.reshape(-1)
+    SMK_a = np.zeros(len(ua), dtype=np.int64)
+    SM_a = np.zeros(len(ua), dtype=np.int64)
+    SN_b = np.zeros(len(ub), dtype=np.int64)
+    np.add.at(SMK_a, inv_a, M_a * K_a)  # int64 scatter-add: exact, unlike float64 bincount weights
+    np.add.at(SM_a, inv_a, M_a)
+    np.add.at(SN_b, inv_b, N_b)
+    #
+    m = locate_rows(ub, ua)  # sector of a -> the same sector in b; len(ub) if b has no block there
+    hit = m < len(ub)
+    SN = SN_b[m[hit]].tolist()
+    # per-sector products summed as Python ints: exact, no int64 overflow for very large steps
+    macs = sum(x * y for x, y in zip(SMK_a[hit].tolist(), SN))
+    elems = sum(x * y for x, y in zip(SM_a[hit].tolist(), SN))
+    return macs, elems, struct_c
+
+
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
+@nsys_profile
+def _meta_flops_tensordot_nolazy(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b):
+    r"""
+    :func:`_meta_flops_tensordot_nf` for operands that both carry every allowed block of their
+    legs, i.e. ``struct.mask.array is None`` or equivalently lazy threshold=0. 
+    It is computed from per-leg charge histograms without enumerating blocks.
+
+    After leg matching, let ``Q`` be the fused charge of ``a``'s contracted legs (with ``a``'s
+    signatures). Every a-block with contracted charges fusing to ``Q`` has open charges fusing to
+    ``n_a - Q``, and the b-blocks with the same contracted charges (on conjugate legs, fusing to
+    ``-Q``) have open charges fusing to ``n_b + Q``. As every such block exists::
+
+        macs  = sum_Q K_el(Q)  A_el(n_a - Q) B_el(n_b + Q)
+        elems = sum_Q K_cnt(Q) A_el(n_a - Q) B_el(n_b + Q)
+
+    with ``K``, ``A`` and ``B`` the histograms (:func:`_charge_histogram`) of the contracted
+    legs, the open legs of ``a`` and the open legs of ``b``. ``el`` sums products of dimensions,
+    ``cnt`` counts charge combinations. This equals the per-sector sums of
+    :func:`_meta_flops_tensordot_nf`, at a cost set by the number of distinct fused charges.
+
+    Returns ``(macs, elems, struct_c)``, with ``macs`` and ``elems`` exact Python ints.
+    """
+    sa, sb, sc = _match_legs_fixpoint(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, trim=_trimmed_struct_nolazy)
+    tK, cK, eK = _charge_histogram(sym, [sa.legs[ax] for ax in nin_a])
+    tA, _, eA = _charge_histogram(sym, [sa.legs[ax] for ax in nout_a])
+    tB, _, eB = _charge_histogram(sym, [sb.legs[ax] for ax in nout_b])
+    if len(tK) == 0 or len(tA) == 0 or len(tB) == 0:
+        return 0, 0, sc
+    nsym = sym.NSYM
+    pair = np.empty((len(tK), 2, nsym), dtype=np.int64)
+    pair[:, 1, :] = tK
+    pair[:, 0, :] = np.array(sa.n, dtype=np.int64).reshape(1, nsym)
+    qa = sym.fuse(pair, np.array([1, -1], dtype=np.int64), 1)  # open charge of a: n_a - Q
+    pair[:, 0, :] = np.array(sb.n, dtype=np.int64).reshape(1, nsym)
+    qb = sym.fuse(pair, np.array([1, 1], dtype=np.int64), 1)  # open charge of b: n_b + Q
+    ia, ib = locate_rows(tA, qa), locate_rows(tB, qb)
+    hit = (ia < len(tA)) & (ib < len(tB))
+    AB = [x * y for x, y in zip(eA[ia[hit]].tolist(), eB[ib[hit]].tolist())]
+    # summed as Python ints: exact, no int64 overflow for very large steps
+    macs = sum(k * ab for k, ab in zip(eK[hit].tolist(), AB))
+    elems = sum(c * ab for c, ab in zip(cK[hit].tolist(), AB))
+    return macs, elems, sc
+
+
 class _cutensor_meta(NamedTuple):
     numSectionsPerMode: np.ndarray
     sectionExtents: np.ndarray
@@ -536,6 +651,16 @@ def _matched_pair_indices(unique_a, count_a, arg_a, unique_b, count_b, arg_b):
 @lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b):
+    return _match_legs_fixpoint(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, trim=get_trimmed_struct)
+
+
+def _match_legs_fixpoint(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, trim):
+    r"""
+    Intersect the contracted legs of ``a`` and ``b`` and trim both operands and the output
+    to the charges that some allowed block uses, repeating until nothing changes.
+    ``trim(sym, struct, sub_legs=None)`` is :func:`get_trimmed_struct`, or
+    :func:`_trimmed_struct_nolazy` for operands that carry every allowed block.
+    """
     assert not struct_a.isdiag, "Sanity check. Contact developers."
     assert not struct_b.isdiag, "Sanity check. Contact developers."
     n_c = sym.add_charges(struct_a.n, struct_b.n)
@@ -551,12 +676,12 @@ def _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b)
             legs_a_new[ia] = leg
             legs_b_new[ib] = leg.conj()
 
-        struct_a_1 = get_trimmed_struct(sym, struct_a_0, legs_a_new)
-        struct_b_1 = get_trimmed_struct(sym, struct_b_0, legs_b_new)
+        struct_a_1 = trim(sym, struct_a_0, legs_a_new)
+        struct_b_1 = trim(sym, struct_b_0, legs_b_new)
 
         legs_c = (*(struct_a_1.legs[ax] for ax in nout_a), *(struct_b_1.legs[ax] for ax in nout_b))
         struct_c_0 = _struct(legs=legs_c, n=n_c, isdiag=False)
-        struct_c_1 = get_trimmed_struct(sym, struct_c_0)
+        struct_c_1 = trim(sym, struct_c_0)
 
         if struct_a_0 == struct_a_1 and struct_b_0 == struct_b_1 and struct_c_0 == struct_c_1:
             break
@@ -593,57 +718,6 @@ def _meta_tensordot_cutensor(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout
             return meta
         # int64 overflow in optimized mask construction; fall back to CPU version
     return _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, lazy_threshold)
-
-
-@nsys_profile
-def locate_rows(tset, query):
-    """
-    Index of each row of ``query`` within ``tset``, or ``len(tset)`` when the row is absent.
-
-    ``tset`` must have unique rows sorted in the same (per-column, lexicographic) order
-    produced by ``np.unique(..., axis=0)``; ``query`` may contain arbitrary/repeated rows.
-    Unlike :func:`yastn.tensor._auxiliary.find_matching_indices`, the result has one entry
-    per row of ``query`` (misses flagged with the sentinel ``len(tset)``), so it maps rows
-    to their class id.
-    """
-    rs, *cs = tset.shape
-    rq, *cq = query.shape
-    assert cs == cq, "Sanity check. Contact developers."
-    cp = np.prod(cs, dtype=np.int64)
-    if rs == 0:  # empty tset: every query row is absent
-        return np.full(rq, rs, dtype=np.int64)
-    if cp == 0:  # zero-width rows collapse to a single (empty) class present in tset
-        return np.zeros(rq, dtype=np.int64)
-    v_t, v_q = _row_keys_pair(tset.reshape(rs, cp), query.reshape(rq, cp))
-    ids = np.searchsorted(v_t, v_q)
-    hit = ids < rs
-    safe_ind = np.where(hit, ids, 0)
-    hit &= v_t[safe_ind] == v_q
-    ids[~hit] = rs  # sentinel for rows absent from tset
-    return ids
-
-
-def unique_rows(t, return_inverse=False, return_counts=False):
-    """
-    Drop-in accelerator for ``np.unique(t, axis=0, ...)`` on integer charge blocks.
-
-    Encodes rows as order-preserving int64 keys and uniques those in 1-D, which is markedly
-    faster than numpy's structured/void ``axis=0`` sort; falls back to ``np.unique(axis=0)``
-    when the key space would overflow. Returns rows in the same order as ``np.unique(axis=0)``
-    and preserves the input's row shape ``t.shape[1:]``.
-    """
-    rs = t.shape[0]
-    cp = int(np.prod(t.shape[1:], dtype=np.int64))
-    enc = _encode_rows_shared([t.reshape(rs, cp)]) if rs > 0 else None
-    if enc is None:
-        return np.unique(t, axis=0, return_inverse=return_inverse, return_counts=return_counts)
-    uk, first, inv, cnt = np.unique(enc[0], return_index=True, return_inverse=True, return_counts=True)
-    res = [t[first]]  # representative row per class, in key-sorted (== structured-sorted) order
-    if return_inverse:
-        res.append(inv.reshape(-1))
-    if return_counts:
-        res.append(cnt)
-    return res[0] if len(res) == 1 else tuple(res)
 
 
 @lru_cache(maxsize=DEFAULT_CACHE_SIZE)

@@ -24,6 +24,7 @@ from operator import itemgetter
 
 import numpy as np
 
+from ._profile import active_flop_tracer
 from .tensor import Tensor, YastnError, ncon
 from .tensor._auxiliary import _clear_axes, _unpack_legs, get_blocks, find_matching_indices, get_trimmed_struct, _struct
 from .tensor._legbasic import LegBasic
@@ -409,7 +410,10 @@ def block(tensors, common_legs=None) -> Tensor:
             Dslcs = tuple(tDslc[tuple(ta[n].tolist())][pa[n]] for n, tDslc in enumerate(ltDslc))
             meta.append((sln, Dn, pa, sla, Da, Dslcs))
 
-    data = tn0.config.backend.merge_super_blocks(tensors, meta, bl_new.size)
+    if active_flop_tracer() is not None:  # tracing: keep the struct of the block tensor, skip the data op
+        data = tn0.config.backend.zeros((0,), dtype=tn0.yastn_dtype, device=tn0.device)
+    else:
+        data = tn0.config.backend.merge_super_blocks(tensors, meta, bl_new.size)
     out = tn0._replace(struct=struct_new, data=data, hfs=tuple(hfs))
     return out
 
