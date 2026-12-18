@@ -13,9 +13,12 @@
 # limitations under the License.
 # ==============================================================================
 from ._env_contractions import *
+from ._env_ctm import EnvCTM
+from .._geometry import is_bond
 from .._evolution import BondMetric, _normalize_metric
 from ...._profile import nsys_profile
-from ....tensor import tensordot, YastnError, ncon
+from ....initialize import eye
+from ....tensor import tensordot, YastnError, ncon, Leg
 
 
 def _normalize_environment(tensor):
@@ -57,6 +60,108 @@ class EnvNTU:
         self._which = which
 
     which = property(fget=_get_which, fset=_set_which)
+
+    def to_envctm(self, bond=None) -> EnvCTM:
+        r"""
+        Return :class:`yastn.tn.fpeps.EnvCTM` carrying an NTU boundary.
+
+        With ``bond=None``, 'NN', 'NNN' and 'NNN+' provide reusable boundaries for
+        CTM measurement methods, including arbitrary rectangular windows. Their
+        nearest-neighbor metrics agree with NTU up to an overall scalar.
+
+        Other variants have bond-dependent boundary approximations and require
+        ``bond``. All NTU variants, including ladders, support this exact conversion
+        without additional truncation. Use ``env.measure_nn(O, P, bond=bond)`` or
+        ``env.measure_nsite_exact_oe(O, P, sites=bond)`` to measure that two-site
+        window. Other windows, single-site measurements, CTMRG iteration and
+        serialization of this temporary bond patch are not supported.
+
+        These are finite-cluster boundaries, not converged infinite environments.
+        Construct a new boundary after changing the PEPS. The PEPS itself is shared.
+
+        Parameters
+        ----------
+        bond: None | Bond | tuple[tuple[int, int], tuple[int, int]]
+            Nearest-neighbor sites in either order, in the original lattice coordinates.
+        """
+        if bond is None:
+            if self.which not in ('NN', 'NNN', 'NNN+'):
+                raise YastnError(f"EnvNTU(which={self.which!r}).to_envctm requires a bond; "
+                                 "use 'NN', 'NNN' or 'NNN+' for a reusable measurement boundary.")
+            return self._envctm_reusable()
+        if not is_bond(bond):
+            raise YastnError("bond should be a Bond or a pair of nearest-neighbor sites.")
+        s0, s1 = (tuple(site) for site in bond)
+        dirn = self.psi.nn_bond_dirn(s0, s1)
+        if dirn in ('rl', 'bt'):
+            s0, s1 = s1, s0
+        dirn = 'h' if dirn in ('lr', 'rl') else 'v'
+        method = self._g_Ladder if 'ladder' in self.which.lower() else getattr(
+            self, '_g_' + self.which.replace('+', 'p'))
+        return method(None, None, s0, s1, dirn, _return_env=True)
+
+    def _envctm_reusable(self):
+        env = EnvCTM(self.psi, init=None)
+        edges = dict(t=edge_t, l=edge_l, b=edge_b, r=edge_r)
+        hairs = dict(t=hair_t, l=hair_l, b=hair_b, r=hair_r)
+        corners = dict(tl=cor_tl, tr=cor_tr, br=cor_br, bl=cor_bl)
+        offsets = dict(t=(-1, 0), l=(0, -1), b=(1, 0), r=(0, 1))
+        for site in self.psi.sites():
+            m = {(x, y): self.psi.nn_site(site, (x, y))
+                 for x in range(-2, 3) for y in range(-2, 3)}
+            tensors_from_psi(m, self.psi)
+            for direction, edge in edges.items():
+                x, y = offsets[direction]
+                kwargs = {'h' + direction: hairs[direction](m[2*x, 2*y])} if self.which == 'NNN+' else {}
+                tensor = edge(m[x, y], **kwargs)
+                setattr(env[site], direction, _normalize_environment(tensor))
+            for direction, corner in corners.items():
+                if self.which == 'NN':
+                    # Close the two neighboring edges independently; omit the diagonal site.
+                    first, second = dict(tl=('l', 't'), tr=('t', 'r'),
+                                         br=('r', 'b'), bl=('b', 'l'))[direction]
+                    leg0 = getattr(env[site], first).get_legs(2).conj()
+                    leg1 = getattr(env[site], second).get_legs(0).conj()
+                    tensor = tensordot(identity_boundary(self.psi.config, leg0),
+                                       identity_boundary(self.psi.config, leg1), axes=((), ()))
+                else:
+                    x = offsets[direction[0]][0]
+                    y = offsets[direction[1]][1]
+                    kwargs = {}
+                    if self.which == 'NNN+':
+                        for d in direction:
+                            dx, dy = offsets[d]
+                            kwargs['h' + d] = hairs[d](m[x+dx, y+dy])
+                    tensor = corner(m[x, y], **kwargs)
+                setattr(env[site], direction, _normalize_environment(tensor))
+        return env
+
+    def _envctm_boundary(self, s0, s1, fields0, fields1):
+        env = EnvCTM(self.psi, init=None)
+        # Keep the two endpoints distinct even when their unit-cell indices coincide.
+        env.env.move_to_patch([s0, s1])
+        for site, fields in ((s0, fields0), (s1, fields1)):
+            for name, tensor in fields.items():
+                setattr(env[site], name, _normalize_environment(tensor))
+        return env
+
+    def _envctm_nn(self, s0, s1, dirn, ctl, ctr, cbr, cbl, h0, h1):
+        leg = Leg(self.psi.config, s=1, t=(self.psi.config.sym.zero(),), D=(1,))
+        corner = eye(self.psi.config, legs=leg, isdiag=False)
+        # Hairs have bra/ket order; CTM physical legs have ket/bra order.
+        h0 = h0.fuse_legs(axes=((0, 1),)).conj().add_leg(axis=0, s=1).add_leg(axis=2, s=-1)
+        h1 = h1.fuse_legs(axes=((0, 1),)).conj().add_leg(axis=0, s=1).add_leg(axis=2, s=-1)
+        if dirn in ('h', 'lr'):
+            fields0 = dict(tl=corner, bl=corner, l=h0,
+                           t=ctl.add_leg(axis=0, s=1), b=cbl.add_leg(axis=2, s=-1))
+            fields1 = dict(tr=corner, br=corner, r=h1,
+                           t=ctr.add_leg(axis=2, s=-1), b=cbr.add_leg(axis=0, s=1))
+        else:
+            fields0 = dict(tl=corner, tr=corner, t=h0,
+                           l=ctl.add_leg(axis=2, s=-1), r=ctr.add_leg(axis=0, s=1))
+            fields1 = dict(bl=corner, br=corner, b=h1,
+                           l=cbl.add_leg(axis=0, s=1), r=cbr.add_leg(axis=2, s=-1))
+        return self._envctm_boundary(s0, s1, fields0, fields1)
 
     def apply_patch(self):
         pass
@@ -178,7 +283,7 @@ class EnvNTU:
 
 
     @nsys_profile
-    def _g_NN(self, Q0, Q1, s0, s1, dirn):
+    def _g_NN(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates metric tensor within "NTU-NN" approximation.
 
@@ -204,29 +309,33 @@ class EnvNTU:
             assert self.psi.nn_site(s0, (0, 1)) == s1
             m = {d: self.psi.nn_site(s0, d=d) for d in [(-1,0), (0,-1), (1,0), (1,1), (0,2), (-1,1)]}
             tensors_from_psi(m, self.psi)
-            env_l = edge_l(Q0, hair_l(m[0, -1]))  # [bl bl'] [rr rr'] [tl tl']
-            env_r = edge_r(Q1, hair_r(m[0,  2]))  # [tr tr'] [ll ll'] [br br']
+            env_l = None if _return_env else edge_l(Q0, hair_l(m[0, -1]))  # [bl bl'] [rr rr'] [tl tl']
+            env_r = None if _return_env else edge_r(Q1, hair_r(m[0,  2]))  # [tr tr'] [ll ll'] [br br']
             ctl = cor_tl(m[-1, 0])
             ctr = cor_tr(m[-1, 1])
             cbr = cor_br(m[ 1, 1])
             cbl = cor_bl(m[ 1, 0])
+            if _return_env:
+                return self._envctm_nn(s0, s1, dirn, ctl, ctr, cbr, cbl, hair_l(m[0, -1]), hair_r(m[0, 2]))
             g = tensordot((cbr @ cbl) @ env_l, (ctl @ ctr) @ env_r, axes=((0, 2), (2, 0)))  # [rr rr'] [ll ll']
         else: # dirn == "v":
             assert self.psi.nn_site(s0, (1, 0)) == s1
             m = {d: self.psi.nn_site(s0, d=d) for d in [(-1,0), (0,-1), (1,-1), (2,0), (1,1), (0,1)]}
             tensors_from_psi(m, self.psi)
-            env_t = edge_t(Q0, hair_t(m[-1, 0]))  # [lt lt'] [bb bb'] [rt rt']
-            env_b = edge_b(Q1, hair_b(m[ 2, 0]))  # [rb rb'] [tt tt'] [lb lb']
+            env_t = None if _return_env else edge_t(Q0, hair_t(m[-1, 0]))  # [lt lt'] [bb bb'] [rt rt']
+            env_b = None if _return_env else edge_b(Q1, hair_b(m[ 2, 0]))  # [rb rb'] [tt tt'] [lb lb']
             cbl = cor_bl(m[1,-1])
             ctl = cor_tl(m[0,-1])
             ctr = cor_tr(m[0, 1])
             cbr = cor_br(m[1, 1])
+            if _return_env:
+                return self._envctm_nn(s0, s1, dirn, ctl, ctr, cbr, cbl, hair_t(m[-1, 0]), hair_b(m[2, 0]))
             g = tensordot((cbl @ ctl) @ env_t, (ctr @ cbr) @ env_b, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
         return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
 
 
     @nsys_profile
-    def _g_NNp(self, Q0, Q1, s0, s1, dirn):
+    def _g_NNp(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates the metric tensor within "NTU-NN+" approximation.
 
@@ -272,8 +381,8 @@ class EnvNTU:
             hr = norm(hair_r(m[0, 3]))
             hl = norm(hair_l(m[0,-1], hl=hl, ht=htl_t, hb=hbl_b))
             hr = norm(hair_r(m[0, 2], hr=hr, ht=htr_t, hb=hbr_b))
-            env_l = norm(edge_l(Q0, hl))  # [bl bl'] [rr rr'] [tl tl']
-            env_r = norm(edge_r(Q1, hr))  # [tr tr'] [ll ll'] [br br']
+            env_l = None if _return_env else norm(edge_l(Q0, hl))  # [bl bl'] [rr rr'] [tl tl']
+            env_r = None if _return_env else norm(edge_r(Q1, hr))  # [tr tr'] [ll ll'] [br br']
 
             hm1p0_t, hm1p1_t = _cut_normalized_hairs(norm(cor_tl(m[-2, 0])) @ norm(cor_tr(m[-2, 1])))
             hp1p1_b, hp1p0_b = _cut_normalized_hairs(norm(cor_br(m[2, 1])) @ norm(cor_bl(m[2, 0])))
@@ -284,6 +393,8 @@ class EnvNTU:
             cbl = norm(cor_bl(m[ 1, 0], hb=hp1p0_b, hl=hbl_l))
             # Overall metric scales cancel from the normalized error, so
             # remove them before the final products can underflow.
+            if _return_env:
+                return self._envctm_nn(s0, s1, dirn, ctl, ctr, cbr, cbl, hl, hr)
             left = norm(norm(cbr @ cbl) @ env_l)
             right = norm(norm(ctl @ ctr) @ env_r)
             g = norm(tensordot(left, right, axes=((0, 2), (2, 0))))  # [rr rr'] [ll ll']
@@ -304,8 +415,8 @@ class EnvNTU:
             hb = norm(hair_b(m[ 3, 0]))
             ht = norm(hair_t(m[-1, 0], ht=ht, hl=htl_l, hr=htr_r))
             hb = norm(hair_b(m[ 2, 0], hb=hb, hl=hbl_l, hr=hbr_r))
-            env_t = norm(edge_t(Q0, ht))  # [lt lt'] [bb bb'] [rt rt']
-            env_b = norm(edge_b(Q1, hb))  # [rb rb'] [tt tt'] [lb lb']
+            env_t = None if _return_env else norm(edge_t(Q0, ht))  # [lt lt'] [bb bb'] [rt rt']
+            env_b = None if _return_env else norm(edge_b(Q1, hb))  # [rb rb'] [tt tt'] [lb lb']
 
             hp1m1_l, hp0m1_l = _cut_normalized_hairs(norm(cor_bl(m[1, -2])) @ norm(cor_tl(m[0, -2])))
             hp0p1_r, hp1p1_r = _cut_normalized_hairs(norm(cor_tr(m[0, 2])) @ norm(cor_br(m[1, 2])))
@@ -314,6 +425,8 @@ class EnvNTU:
             ctl = norm(cor_tl(m[0,-1], hl=hp0m1_l, ht=htl_t))
             ctr = norm(cor_tr(m[0, 1], hr=hp0p1_r, ht=htr_t))
             cbr = norm(cor_br(m[1, 1], hr=hp1p1_r, hb=hbr_b))
+            if _return_env:
+                return self._envctm_nn(s0, s1, dirn, ctl, ctr, cbr, cbl, ht, hb)
             top = norm(norm(cbl @ ctl) @ env_t)
             bottom = norm(norm(ctr @ cbr) @ env_b)
             g = norm(tensordot(top, bottom, axes=((0, 2), (2, 0))))  # [bb bb'] [tt tt']
@@ -321,7 +434,7 @@ class EnvNTU:
 
 
     @nsys_profile
-    def _g_NNpp(self, Q0, Q1, s0, s1, dirn):
+    def _g_NNpp(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates the metric tensor within "NTU-NN++" approximation.
 
@@ -387,11 +500,11 @@ class EnvNTU:
 
             hp0m1_l = hair_l(m[0, -2], hl=hair_l(m[0, -3]), ht=hp0m2_t, hb=hp0m2_b)
             hp0m0_l = hair_l(m[0, -1], hl=hp0m1_l, ht=hp0m1_t, hb=hp0m1_b)
-            env_l = edge_l(Q0, hp0m0_l)  # [bl bl'] [rr rr'] [tl tl']
+            env_l = None if _return_env else edge_l(Q0, hp0m0_l)  # [bl bl'] [rr rr'] [tl tl']
 
             hp0p2_r = hair_r(m[0, 3], hr=hair_r(m[0, 4]), ht=hp0p3_t, hb=hp0p3_b)
             hp0p1_r = hair_r(m[0, 2], hr=hp0p2_r, ht=hp0p2_t, hb=hp0p2_b)
-            env_r = edge_r(Q1, hp0p1_r)  # [tr tr'] [ll ll'] [br br']
+            env_r = None if _return_env else edge_r(Q1, hp0p1_r)  # [tr tr'] [ll ll'] [br br']
 
             hm2p0_t, hm2p1_t = cut_into_hairs(cor_tl(m[-3, 0]) @ cor_tr(m[-3, 1]))
             hm1p0_t, hm1p1_t = cut_into_hairs(cor_tl(m[-2, 0], hl=hm2p0_l, ht=hm2p0_t) @ cor_tr(m[-2, 1], ht=hm2p1_t, hr=hm2p1_r))
@@ -403,6 +516,8 @@ class EnvNTU:
             cbr = cor_br(m[1, 1], hb=hp1p1_b, hr=hp1p1_r)
             cbl = cor_bl(m[1, 0], hb=hp1p0_b, hl=hp1p0_l)
 
+            if _return_env:
+                return self._envctm_nn(s0, s1, dirn, ctl, ctr, cbr, cbl, hp0m0_l, hp0p1_r)
             g = tensordot((cbr @ cbl) @ env_l, (ctl @ ctr) @ env_r, axes=((0, 2), (2, 0)))  # [rr rr'] [ll ll']
         else: # dirn == "v":
             assert self.psi.nn_site(s0, (1, 0)) == s1
@@ -433,11 +548,11 @@ class EnvNTU:
 
             hm1p0_t = hair_t(m[-2, 0], ht=hair_t(m[-3, 0]), hl=hm2p0_l, hr=hm2p0_r)
             hp0p0_t = hair_t(m[-1, 0], ht=hm1p0_t, hl=hm1p0_l, hr=hm1p0_r)
-            env_t = edge_t(Q0, hp0p0_t)  # [lt lt'] [bb bb'] [rt rt']
+            env_t = None if _return_env else edge_t(Q0, hp0p0_t)  # [lt lt'] [bb bb'] [rt rt']
 
             hp2p0_b = hair_b(m[3, 0], hb=hair_b(m[4, 0]), hl=hp3p0_l, hr=hp3p0_r)
             hp1p0_b = hair_b(m[2, 0], hb=hp2p0_b, hl=hp2p0_l, hr=hp2p0_r)
-            env_b = edge_b(Q1, hp1p0_b)  # [rb rb'] [tt tt'] [lb lb']
+            env_b = None if _return_env else edge_b(Q1, hp1p0_b)  # [rb rb'] [tt tt'] [lb lb']
 
             hp1m2_l, hp0m2_l = cut_into_hairs(cor_bl(m[1, -3]) @ cor_tl(m[0, -3]))
             hp1m1_l, hp0m1_l = cut_into_hairs(cor_bl(m[1, -2], hb=hp1m2_b, hl=hp1m2_l) @ cor_tl(m[0, -2], hl=hp0m2_l, ht=hp0m2_t))
@@ -449,12 +564,14 @@ class EnvNTU:
             ctr = cor_tr(m[0, 1], ht=hp0p1_t, hr=hp0p1_r)
             cbr = cor_br(m[1, 1], hb=hp1p1_b, hr=hp1p1_r)
 
+            if _return_env:
+                return self._envctm_nn(s0, s1, dirn, ctl, ctr, cbr, cbl, hp0p0_t, hp1p0_b)
             g = tensordot((cbl @ ctl) @ env_t, (ctr @ cbr) @ env_b, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
         return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
 
 
     @nsys_profile
-    def _g_NNN(self, Q0, Q1, s0, s1, dirn):
+    def _g_NNN(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates the metric tensor within "NTU-NNN" approximation.
 
@@ -485,18 +602,22 @@ class EnvNTU:
             ell = edge_l(m[0, -1])
             clt = cor_tl(m[-1, -1])
             elt = edge_t(m[-1, 0])
-            vecl = append_vec_tl(Q0, Q0, ell @ (clt @ elt))
+            vecl = None if _return_env else append_vec_tl(Q0, Q0, ell @ (clt @ elt))
             elb = edge_b(m[1, 0])
             clb = cor_bl(m[1, -1])
-            vecl = tensordot(elb @ clb, vecl, axes=((2, 1), (0, 1)))
+            vecl = None if _return_env else tensordot(elb @ clb, vecl, axes=((2, 1), (0, 1)))
 
             err = edge_r(m[0, 2])
             crb = cor_br(m[1, 2])
             erb = edge_b(m[1, 1])
-            vecr = append_vec_br(Q1, Q1, err @ (crb @ erb))
+            vecr = None if _return_env else append_vec_br(Q1, Q1, err @ (crb @ erb))
             ert = edge_t(m[-1, 1])
             crt = cor_tr(m[-1, 2])
-            vecr = tensordot(ert @ crt, vecr, axes=((2, 1), (0, 1)))
+            vecr = None if _return_env else tensordot(ert @ crt, vecr, axes=((2, 1), (0, 1)))
+            if _return_env:
+                return self._envctm_boundary(s0, s1,
+                    dict(l=ell, tl=clt, t=elt, b=elb, bl=clb),
+                    dict(r=err, br=crb, b=erb, t=ert, tr=crt))
             g = tensordot(vecl, vecr, axes=((0, 1), (1, 0)))  # [rr rr'] [ll ll']
         else: # dirn == "v":
             assert self.psi.nn_site(s0, (1, 0)) == s1
@@ -507,24 +628,28 @@ class EnvNTU:
             etl = edge_l(m[0, -1])
             ctl = cor_tl(m[-1, -1])
             ett = edge_t(m[-1, 0])
-            vect = append_vec_tl(Q0, Q0, etl @ (ctl @ ett))
+            vect = None if _return_env else append_vec_tl(Q0, Q0, etl @ (ctl @ ett))
             ctr = cor_tr(m[-1, 1])
             etr = edge_r(m[0, 1])
-            vect = tensordot(vect, ctr @ etr, axes=((2, 3), (0, 1)))
+            vect = None if _return_env else tensordot(vect, ctr @ etr, axes=((2, 3), (0, 1)))
 
             ebr = edge_r(m[1, 1])
             cbr = cor_br(m[2, 1])
             ebb = edge_b(m[2, 0])
-            vecb = append_vec_br(Q1, Q1, ebr @ (cbr @ ebb))
+            vecb = None if _return_env else append_vec_br(Q1, Q1, ebr @ (cbr @ ebb))
             cbl = cor_bl(m[2, -1])
             ebl = edge_l(m[1, -1])
-            vecb = tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
+            vecb = None if _return_env else tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
+            if _return_env:
+                return self._envctm_boundary(s0, s1,
+                    dict(l=etl, tl=ctl, t=ett, tr=ctr, r=etr),
+                    dict(r=ebr, br=cbr, b=ebb, bl=cbl, l=ebl))
             g = tensordot(vect, vecb, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
         return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
 
 
     @nsys_profile
-    def _g_NNNp(self, Q0, Q1, s0, s1, dirn):
+    def _g_NNNp(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates the metric tensor within "NTU-NNN+" approximation.
 
@@ -567,19 +692,23 @@ class EnvNTU:
             ell = edge_l(m[0, -1], hl=hair_l(m[0, -2]))
             clt = cor_tl(m[-1, -1], hl=hair_l(m[-1, -2]), ht=hair_t(m[-2, -1]))
             elt = edge_t(m[-1, 0], ht=hair_t(m[-2, 0]))
-            vecl = append_vec_tl(Q0, Q0, ell @ (clt @ elt))
+            vecl = None if _return_env else append_vec_tl(Q0, Q0, ell @ (clt @ elt))
             elb = edge_b(m[1, 0], hb=hair_b(m[2, 0]))
             clb = cor_bl(m[1, -1], hb=hair_b(m[2, -1]), hl=hair_l(m[1, -2]))
-            vecl = tensordot(elb @ clb, vecl, axes=((2, 1), (0, 1)))
+            vecl = None if _return_env else tensordot(elb @ clb, vecl, axes=((2, 1), (0, 1)))
 
             err = edge_r(m[0, 2], hr=hair_r(m[0, 3]))
             crb = cor_br(m[1, 2], hr=hair_r(m[1, 3]), hb=hair_b(m[2, 2]))
             erb = edge_b(m[1, 1], hb=hair_b(m[2, 1]))
-            vecr = append_vec_br(Q1, Q1, err @ (crb @ erb))
+            vecr = None if _return_env else append_vec_br(Q1, Q1, err @ (crb @ erb))
             ert = edge_t(m[-1, 1], ht=hair_t(m[-2, 1]))
             crt = cor_tr(m[-1, 2], ht=hair_t(m[-2, 2]), hr=hair_r(m[-1, 3]))
-            vecr = tensordot(ert @ crt, vecr, axes=((2, 1), (0, 1)))
+            vecr = None if _return_env else tensordot(ert @ crt, vecr, axes=((2, 1), (0, 1)))
 
+            if _return_env:
+                return self._envctm_boundary(s0, s1,
+                    dict(l=ell, tl=clt, t=elt, b=elb, bl=clb),
+                    dict(r=err, br=crb, b=erb, t=ert, tr=crt))
             g = tensordot(vecl, vecr, axes=((0, 1), (1, 0)))  # [rr rr'] [ll ll']
         else: # dirn == "v":
             assert self.psi.nn_site(s0, (1, 0)) == s1
@@ -592,25 +721,29 @@ class EnvNTU:
             etl = edge_l(m[0, -1], hl=hair_l(m[0, -2]))
             ctl = cor_tl(m[-1, -1], hl=hair_l(m[-1, -2]), ht=hair_t(m[-2, -1]))
             ett = edge_t(m[-1, 0], ht=hair_t(m[-2, 0]))
-            vect = append_vec_tl(Q0, Q0, etl @ (ctl @ ett))
+            vect = None if _return_env else append_vec_tl(Q0, Q0, etl @ (ctl @ ett))
             ctr = cor_tr(m[-1, 1], ht=hair_t(m[-2, 1]), hr=hair_r(m[-1, 2]))
             etr = edge_r(m[0, 1], hr=hair_r(m[0, 2]))
-            vect = tensordot(vect, ctr @ etr, axes=((2, 3), (0, 1)))
+            vect = None if _return_env else tensordot(vect, ctr @ etr, axes=((2, 3), (0, 1)))
 
             ebr = edge_r(m[1, 1], hr=hair_r(m[1, 2]))
             cbr = cor_br(m[2, 1], hr=hair_r(m[2, 2]), hb=hair_b(m[3, 1]))
             cbb = edge_b(m[2, 0], hb=hair_b(m[3, 0]))
-            vecb = append_vec_br(Q1, Q1, ebr @ (cbr @ cbb))
+            vecb = None if _return_env else append_vec_br(Q1, Q1, ebr @ (cbr @ cbb))
             cbl = cor_bl(m[2, -1], hb=hair_b(m[3, -1]), hl=hair_l(m[2, -2]))
             ebl = edge_l(m[1, -1], hl=hair_l(m[1, -2]))
-            vecb = tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
+            vecb = None if _return_env else tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
 
+            if _return_env:
+                return self._envctm_boundary(s0, s1,
+                    dict(l=etl, tl=ctl, t=ett, tr=ctr, r=etr),
+                    dict(r=ebr, br=cbr, b=cbb, bl=cbl, l=ebl))
             g = tensordot(vect, vecb, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
         return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
 
 
     @nsys_profile
-    def _g_NNNpp(self, Q0, Q1, s0, s1, dirn):
+    def _g_NNNpp(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates the metric tensor within using "NTU-NNN++" approximation.
 
@@ -705,19 +838,23 @@ class EnvNTU:
             ell = edge_l(m[0, -1], hl=hp0m1_l)
             clt = cor_tl(m[-1, -1], hl=hm1m1_l, ht=hm1m1_t)
             elt = edge_t(m[-1, 0], ht=hm1p0_t)
-            vecl = append_vec_tl(Q0, Q0, ell @ (clt @ elt))
+            vecl = None if _return_env else append_vec_tl(Q0, Q0, ell @ (clt @ elt))
             elb = edge_b(m[1, 0], hb=hp1p0_b)
             clb = cor_bl(m[1, -1], hb=hp1m1_b, hl=hp1m1_l)
-            vecl = tensordot(elb @ clb, vecl, axes=((2, 1), (0, 1)))
+            vecl = None if _return_env else tensordot(elb @ clb, vecl, axes=((2, 1), (0, 1)))
 
             err = edge_r(m[0, 2], hr=hp0p2_r)
             crb = cor_br(m[1, 2], hr=hp1p2_r, hb=hp1p2_b)
             erb = edge_b(m[1, 1], hb=hp1p1_b)
-            vecr = append_vec_br(Q1, Q1, err @ (crb @ erb))
+            vecr = None if _return_env else append_vec_br(Q1, Q1, err @ (crb @ erb))
             ert = edge_t(m[-1, 1], ht=hm1p1_t)
             crt = cor_tr(m[-1, 2], ht=hm1p2_t, hr=hm1p2_r)
-            vecr = tensordot(ert @ crt, vecr, axes=((2, 1), (0, 1)))
+            vecr = None if _return_env else tensordot(ert @ crt, vecr, axes=((2, 1), (0, 1)))
 
+            if _return_env:
+                return self._envctm_boundary(s0, s1,
+                    dict(l=ell, tl=clt, t=elt, b=elb, bl=clb),
+                    dict(r=err, br=crb, b=erb, t=ert, tr=crt))
             g = tensordot(vecl, vecr, axes=((0, 1), (1, 0)))  # [rr rr'] [ll ll']
         else: # dirn == "v":
             assert self.psi.nn_site(s0, (1, 0)) == s1
@@ -777,25 +914,29 @@ class EnvNTU:
             etl = edge_l(m[0, -1], hl=hp0m1_l)
             ctl = cor_tl(m[-1, -1], hl=hm1m1_l, ht=hm1m1_t)
             ett = edge_t(m[-1, 0], ht=hm1p0_t)
-            vect = append_vec_tl(Q0, Q0, etl @ (ctl @ ett))
+            vect = None if _return_env else append_vec_tl(Q0, Q0, etl @ (ctl @ ett))
             ctr = cor_tr(m[-1, 1], ht=hm1p1_t, hr=hm1p1_r)
             etr = edge_r(m[0, 1], hr=hp0p1_r)
-            vect = tensordot(vect, ctr @ etr, axes=((2, 3), (0, 1)))
+            vect = None if _return_env else tensordot(vect, ctr @ etr, axes=((2, 3), (0, 1)))
 
             ebr = edge_r(m[1, 1], hr=hp1p1_r)
             cbr = cor_br(m[2, 1], hr=hp2p1_r, hb=hp2p1_b)
             cbb = edge_b(m[2, 0], hb=hp2p0_b)
-            vecb = append_vec_br(Q1, Q1, ebr @ (cbr @ cbb))
+            vecb = None if _return_env else append_vec_br(Q1, Q1, ebr @ (cbr @ cbb))
             cbl = cor_bl(m[2, -1], hb=hp2m1_b, hl=hp2m1_l)
             ebl = edge_l(m[1, -1], hl=hp1m1_l)
-            vecb = tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
+            vecb = None if _return_env else tensordot(vecb, cbl @ ebl, axes=((2, 3), (0, 1)))
 
+            if _return_env:
+                return self._envctm_boundary(s0, s1,
+                    dict(l=etl, tl=ctl, t=ett, tr=ctr, r=etr),
+                    dict(r=ebr, br=cbr, b=cbb, bl=cbl, l=ebl))
             g = tensordot(vect, vecb, axes=((0, 2), (2, 0)))  # [bb bb'] [tt tt']
         return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))
 
 
     @nsys_profile
-    def _g_Ladder(self, Q0, Q1, s0, s1, dirn):
+    def _g_Ladder(self, Q0, Q1, s0, s1, dirn, _return_env=False):
         r"""
         Calculates metric tensor within "NTU-NN" approximation.
 
@@ -833,8 +974,8 @@ class EnvNTU:
             m = {d: self.psi.nn_site(s0, d=d) for d in sites}
             tensors_from_psi(m, self.psi)
 
-            env_l = edge_l(Q0, hair_l(m[0, -1]))  # [bl bl'] [rr rr'] [tl tl']
-            env_r = edge_r(Q1, hair_r(m[0,  2]))  # [tr tr'] [ll ll'] [br br']
+            env_l = None if _return_env else edge_l(Q0, hair_l(m[0, -1]))  # [bl bl'] [rr rr'] [tl tl']
+            env_r = None if _return_env else edge_r(Q1, hair_r(m[0,  2]))  # [tr tr'] [ll ll'] [br br']
 
             ctl = cor_tl(m[-nn, 0])
             ctr = cor_tr(m[-nn, 1])
@@ -851,6 +992,11 @@ class EnvNTU:
             for ii in range(1, nn):
                 et = ncon([et, env_tl[ii], env_tr[ii]], [[1, 3], [-0, 2, 1], [3, 2, -1]])
                 eb = ncon([eb, env_br[ii], env_bl[ii]], [[1, 3], [-0, 2, 1], [3, 2, -1]])
+            if _return_env:
+                ctl, st, ctr = et.svd(sU=-1)
+                cbr, sb, cbl = eb.svd(sU=1)
+                return self._envctm_nn(s0, s1, dirn, ctl, st @ ctr, cbr, sb @ cbl,
+                                       hair_l(m[0, -1]), hair_r(m[0, 2]))
             g = ncon([eb, env_l, et, env_r], [[3, 2], [2, -0, 1], [1, 4], [4, -1, 3]])
 
         else: # dirn == "v":
@@ -861,8 +1007,8 @@ class EnvNTU:
 
             m = {d: self.psi.nn_site(s0, d=d) for d in sites}
             tensors_from_psi(m, self.psi)
-            env_t = edge_t(Q0, hair_t(m[-1, 0]))  # [lt lt'] [bb bb'] [rt rt']
-            env_b = edge_b(Q1, hair_b(m[ 2, 0]))  # [rb rb'] [tt tt'] [lb lb']
+            env_t = None if _return_env else edge_t(Q0, hair_t(m[-1, 0]))  # [lt lt'] [bb bb'] [rt rt']
+            env_b = None if _return_env else edge_b(Q1, hair_b(m[ 2, 0]))  # [rb rb'] [tt tt'] [lb lb']
 
             env_tl = {ii: edge_t(m[0, -ii]) for ii in range(1, nn)}
             env_bl = {ii: edge_b(m[1, -ii]) for ii in range(1, nn)}
@@ -878,6 +1024,11 @@ class EnvNTU:
             for ii in range(1, nn):
                 el = ncon([el, env_bl[ii], env_tl[ii]], [[1, 3], [-0, 2, 1], [3, 2, -1]])
                 er = ncon([er, env_tr[ii], env_br[ii]], [[1, 3], [-0, 2, 1], [3, 2, -1]])
+            if _return_env:
+                cbl, sl, ctl = el.svd(sU=1)
+                ctr, sr, cbr = er.svd(sU=-1)
+                return self._envctm_nn(s0, s1, dirn, sl @ ctl, ctr, sr @ cbr, cbl,
+                                       hair_t(m[-1, 0]), hair_b(m[2, 0]))
             g = ncon([el, env_t, er, env_b], [[4, 1], [1, -0, 2], [2, 3], [3, -1, 4]])
 
         return BondMetric(g=g.unfuse_legs(axes=(0, 1)).fuse_legs(axes=((1, 3), (0, 2))))

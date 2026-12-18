@@ -19,6 +19,7 @@ from typing import NamedTuple
 from tqdm import tqdm
 
 from ._env_contractions import *
+from ._env_ctm import EnvCTM
 from ._env_dataclasses import EnvBP_local
 from .._evolution import BipartiteBondMetric, BondMetric
 from .._gates_auxiliary import gate_fix_swap_gate, match_ancilla, clear_projectors, clear_operator_input
@@ -328,12 +329,10 @@ class EnvBP():
                 tensors[Site(minx, miny)].add_charge_swaps_(ops[pos].n, axes=["k2", "k4"])
 
         def corner(pos, exterior):
-            ten = tensors[pos].fuse_layers()
-            # Contract external BP messages in reverse axis order so the
-            # remaining legs stay in canonical t,l,b,r order.
-            for direction, axis in sorted(exterior, key=lambda item: item[1], reverse=True):
-                ten = tensordot(ten, messages[pos][direction], axes=(axis, 0))
-            return ten
+            (dir0, axis0), (dir1, axis1) = exterior
+            boundary = tensordot(messages[pos][dir0], messages[pos][dir1], axes=((), ())).add_leg(axis=2, s=1)
+            # Close the exterior before fusing layers to avoid a D**8 intermediate.
+            return tensordot(tensors[pos], boundary, axes=((axis0, axis1), (0, 1))).remove_leg(axis=2)
 
         def contract():
             tl, tr = Site(minx, miny), Site(minx, miny + 1)
@@ -359,6 +358,26 @@ class EnvBP():
             tensors[pos] = type(ten)(ten.bra, ten.ket, trans=ten.trans, swaps=ten.swaps)
         val_no = contract()
         return sign * val_op.to_number() / val_no.to_number()
+
+    def to_envctm(self) -> EnvCTM:
+        r"""
+        Return :class:`yastn.tn.fpeps.EnvCTM` of bond dimension one that carries the BP messages.
+
+        Corners are trivial and each edge tensor is the BP message entering the site
+        from that direction, so the boundary factorizes over the cut bonds.
+        Measurements of the returned environment contract their window of PEPS tensors
+        exactly and close it with BP messages. This gives access to, e.g.,
+        :meth:`yastn.tn.fpeps.EnvCTM.measure_nsite_exact_oe` with a BP boundary.
+
+        The messages are taken as they are; the returned environment is not updated
+        by subsequent BP iterations, and it should not be iterated with CTMRG.
+        """
+        env = EnvCTM(self.psi, init='eye')
+        for site in self.sites():
+            for dirn in 'tlbr':
+                msg = getattr(self[site], dirn).fuse_legs(axes=((0, 1),)).conj()
+                setattr(env[site], dirn, msg.add_leg(axis=0, s=1).add_leg(axis=2, s=-1))
+        return env
 
     @nsys_profile
     def update_(self) -> float:

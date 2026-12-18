@@ -165,3 +165,36 @@ def test_iterate_measure_2x1(config_kwargs):
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
+
+
+def test_bp_to_envctm(config_kwargs):
+    """ EnvCTM carrying BP messages reproduces BP measurements. """
+    ops = yastn.operators.SpinfulFermions(sym='U1xU1xZ2', **config_kwargs)
+    n, cp, c = ops.n('u'), ops.cp('u'), ops.c('u')
+    for boundary, dims in [('obc', (2, 3)), ('infinite', (2, 2))]:
+        g = fpeps.SquareLattice(dims=dims, boundary=boundary)
+        occs = [(1, 0), (0, 1), (0, 0), (1, 1)]
+        vectors = {s: ops.vec_n(occs[(s[0] + 2 * s[1]) % 4]) for s in g.sites()}
+        psi = fpeps.product_peps(g, vectors)
+        for bond in g.bonds():
+            psi.apply_gate_(fpeps.gates.gate_nn_hopping(t=1, step=0.3j, I=ops.I(), c=c, cdag=cp, bond=bond))
+
+        bp = fpeps.EnvBP(psi, init='eye')
+        bp.iterate_(max_sweeps=5)
+        env = bp.to_envctm()
+        assert isinstance(env, fpeps.EnvCTM)
+        assert all(env[s].tl.get_shape() == (1, 1) for s in g.sites())
+        assert all(env[s].t.get_shape()[::2] == (1, 1) for s in g.sites())
+
+        n_bp, n_ctm = bp.measure_1site(n), env.measure_1site(n)
+        assert all(0.1 < n_bp[s].real < 0.9 for s in g.sites())  # state is not a product
+        assert all(abs(n_bp[s] - n_ctm[s]) < tol for s in g.sites())
+        for bond in g.bonds():
+            v_bp = bp.measure_nn(cp, c, bond=bond)
+            assert abs(v_bp) > 0.1
+            assert abs(v_bp - env.measure_nn(cp, c, bond=bond)) < tol
+
+        # exact window of two sites, closed by BP messages
+        bond = g.bonds()[0]
+        v_bp = bp.measure_nn(cp, c, bond=bond)
+        assert abs(v_bp - env.measure_nsite_exact_oe(cp, c, sites=bond)) < tol

@@ -26,6 +26,7 @@ import torch.multiprocessing as mp
 mp.set_start_method('spawn', force=True) # to avoid issues with ''fork' and sharing CUDA tensors in some environments
 
 from .linalg.torch_eig_sym import SYMEIG
+from .._profile import nsys_profile
 
 from ._backend_torch_backwards import kernel_svd, kernel_svds_scipy
 from ._backend_torch_backwards import kernel_dot, kernel_transpose_dot_sum, kernel_negate_blocks
@@ -676,10 +677,12 @@ def vdot(Adata, Bdata, meta):
     return torch.sum(tmp)
 
 
+@nsys_profile("backend_torch.dot")
 def dot(Adata, Bdata, meta_dot, Dsize):
     return kernel_dot.apply(Adata, Bdata, meta_dot, Dsize)
 
 
+@nsys_profile("backend_torch.transpose_dot_sum")
 def transpose_dot_sum(Adata, Bdata, meta_dot, Areshape, Breshape, Aorder, Border, Dsize):
     return kernel_transpose_dot_sum.apply(Adata, Bdata, meta_dot, Areshape, Breshape, Aorder, Border, Dsize)
 

@@ -61,6 +61,7 @@ def __matmul__(a, b) -> 'Tensor':
     return tensordot(a, b, axes=(a.ndim - 1, 0))
 
 
+@nsys_profile
 def tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None) -> 'Tensor':
     r"""
     Compute tensor dot product of two tensors along specified axes.
