@@ -214,7 +214,7 @@ def entropy(data, alpha, tol):
     Snorm = torch.sum(data) if len(data) > 0 else 0.
     if Snorm.abs() > 0:
         data = data / Snorm
-        data = data[data.abs() > tol]
+        data = data[data.real > tol]
         if alpha == 1:
             return -1 * torch.sum(data * torch.log2(data))
         return torch.log2(torch.sum(data ** alpha)) / (1 - alpha)

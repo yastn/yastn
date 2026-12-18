@@ -42,8 +42,8 @@ def test_addition_example(config_kwargs, tol=1e-12):
     nresA, nresB, nresC = resA.norm(), resB.norm(), resC.norm()
     assert abs(mps.vdot(resA, resB) / (nresA * nresB) - 1) < tol
     assert abs(mps.vdot(resA, resC) / (nresA * nresC) - 1) < tol
-    assert (x.get_bond_dimensions() == (1, 8, 8, 8, 8, 8, 8, 8, 1)
-            for x in (resA, resB, resC))
+    assert all(x.get_bond_dimensions() == (1, 8, 8, 8, 8, 8, 8, 8, 1)
+               for x in (resA, resB, resC))
 
 
 def test_add(config_kwargs, tol=1e-8):
@@ -85,11 +85,11 @@ def test_multiply(config_kwargs):
 
     H1psi = H1 @ psi
     assert H1psi.get_bond_dimensions() == (1, 15, 15, 15, 1)
-    assert (H1psi[n].s == (-1, 1, 1) for n in H1psi.sweep())
+    assert all(H1psi[n].s == (-1, 1, 1) for n in H1psi.sweep())
     assert H1psi.nr_phys == 1
     H1H2 = H1 @ H2
     assert H1H2.get_bond_dimensions() == (1, 12, 12, 12, 1)
-    assert (H1H2[n].s == (-1, 1, 1, -1) for n in H1H2.sweep())
+    assert all(H1H2[n].s == (-1, 1, 1, -1) for n in H1H2.sweep())
     assert H1H2.nr_phys == 2
 
 
@@ -118,10 +118,6 @@ def test_multiplication_example_gs(config_kwargs, tol=1e-12):
     for i in range(N):
         terms.append(mps.Hterm(mu, [i], [ops.cp() @ ops.c()]))
     H = mps.generate_mpo(I, terms)
-    #
-    # To standardize this test we fix a seed for random MPS we use.
-    #
-    ops.random_seed(seed=0)
     #
     # In this example we use yastn.Tensor with U1 symmetry.
     #
@@ -188,14 +184,14 @@ def test_add_multiply_raise(config_kwargs):
     H8 = mps.random_mpo(mps.product_mpo(I, N=8), D_total=3)
     psi7 = mps.random_mps(mps.product_mpo(I, N=7), D_total=7)
 
-     # numpy is creating some issues with __mul__ that has to be circumvented
+    # numpy is creating some issues with __mul__ that has to be circumvented
     assert H8.factor == 1
     tmp = np.int64(4) * H8
     assert tmp.factor == 4
 
     with pytest.raises(yastn.YastnError):
         H8 @ 1
-        # multiply requres two MpsMpoOBC-s.
+        # multiply requires two MpsMpoOBC-s.
     with pytest.raises(yastn.YastnError):
         np.int64(4) + H8
         # Only np.float * Mps is supported; add was called.
@@ -216,6 +212,8 @@ def test_add_multiply_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.add(H8c, H8c)
         #  Absorb central block of MpsMpoOBC-s before calling add.
+    with pytest.raises(TypeError):
+        mps.add(psi8, psi8, amplitude=[1, 2])  # misspelled keyword is not silently ignored
 
     with pytest.raises(yastn.YastnError):
         H8 @ psi7

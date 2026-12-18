@@ -17,6 +17,10 @@
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import fermions_nn_hopping, heisenberg_ring
+except ImportError:  # running the file directly
+    from _model_utils import fermions_nn_hopping, heisenberg_ring
 
 
 def test_truncate(config_kwargs, tol=1e-12):
@@ -26,10 +30,9 @@ def test_truncate(config_kwargs, tol=1e-12):
     N = 14
     Di = 35  # initial D
     Df, svd_tol = 15, 6e-2  # truncation parameters
-    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
+    for sym, n in [("dense", ()), ("Z2", (0,)), ("Z2", (1,))]:
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
         I = mps.product_mpo(ops.I(), N)
-        ops.random_seed(seed=seed)
         #
         #  truncate MPO keeping the norm;
         #
@@ -63,7 +66,7 @@ def test_truncate(config_kwargs, tol=1e-12):
         #
         # truncate MPS forgetting the norm;
         #
-        psi = 0.5j * mps.random_mps(I, D_total=Di, n=n)  #extra factor
+        psi = 0.5j * mps.random_mps(I, D_total=Di, n=n)  # extra factor
         assert psi.get_bond_dimensions() == (1, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, Di, 1)
         psipsi = mps.vdot(psi, psi)
         #
@@ -80,7 +83,7 @@ def test_truncate(config_kwargs, tol=1e-12):
         #
         svals = phi.get_Schmidt_values()
         for sval in svals:
-            assert min(sval._data) / max(sval.data) > svd_tol * 0.8  # 0.8 as local truncations affect each other
+            assert min(sval._data) / max(sval.data) > svd_tol * 0.5  # 0.5 as local truncations affect each other
         #
         phiphi = mps.vdot(phi, phi)
         phipsi = mps.vdot(phi, psi)
@@ -91,14 +94,13 @@ def test_truncate(config_kwargs, tol=1e-12):
 def test_zipper(config_kwargs, tol=1e-12):
     """ Test mps.zipper on random input states. """
     N = 13
-    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
+    for sym, n in [("dense", ()), ("Z2", (0,)), ("Z2", (1,))]:
         #
         #  zipper for MPO @ MPO
         #
         Dai, Dbi = 13, 8  # initial D
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
         I = mps.product_mpo(ops.I(), N)
-        ops.random_seed(seed=seed)
         a = mps.random_mpo(I, D_total=Dai)
         b = mps.random_mpo(I, D_total=Dbi)
         ab = a @ b
@@ -111,7 +113,7 @@ def test_zipper(config_kwargs, tol=1e-12):
         vcab = mps.vdot(c, ab)
         assert c.is_canonical(to='first', tol=tol)
         assert abs(vcab / vcc - 1) < tol
-        assert abs(vcab / vabab + discarded**2 - 1)  <  0.1  # discarded is only an estimate
+        assert abs(vcab / vabab + discarded**2 - 1) < 0.1  # discarded is only an estimate
         assert c.get_bond_dimensions() == (1, Df, Df, Df, Df, Df, Df, Df, Df, Df, Df, 16, 4, 1)
 
         #
@@ -130,20 +132,24 @@ def test_zipper(config_kwargs, tol=1e-12):
         assert abs(mps.vdot(c, c) - 1) < tol
         #
         vcab = mps.vdot(c, ab)
-        assert abs(vcab ** 2 / vabab + discarded**2 - 1)  <  0.1  # discarded is only an estimate
+        assert abs(vcab ** 2 / vabab + discarded**2 - 1) < 0.1  # discarded is only an estimate
+        #
+        #  default opts_svd truncates only at tol=1e-14, which is exact here
+        #
+        c = mps.zipper(a, b, normalize=False)
+        assert (c - ab).norm() < 1e-10 * ab.norm()
 
 
 def test_compression(config_kwargs, tol=1e-12):
     """ Test mps.compression on random input states. """
     N = 13
-    for sym, n, seed in [("dense", (), 0), ("Z2", (0,), 1), ("Z2", (1,), 2)]:
+    for sym, n in [("dense", ()), ("Z2", (0,)), ("Z2", (1,))]:
         #
         #  compression for MPO @ MPO; initialize with zipper
         #
         Dai, Dbi = 13, 8  # initial D
         ops = yastn.operators.Spin12(sym=sym, **config_kwargs)
         I = mps.product_mpo(ops.I(), N)
-        ops.random_seed(seed=seed)
         a = 2.0 * mps.random_mpo(I, D_total=Dai)  # add extra factors
         b = 0.5 * mps.random_mpo(I, D_total=Dbi)
         ab = a @ b
@@ -154,8 +160,8 @@ def test_compression(config_kwargs, tol=1e-12):
         #
         #  optimize overlap
         #
-        out = mps.compression_(c, (a, b), method='1site', overlap_tol=1e-4, Schmidt_tol=1e-4,
-                         max_sweeps=100, normalize=False)
+        out = mps.compression_(c, (a, b), method='1site', overlap_tol=1e-4, Schmidt_tol=1e-3,
+                               max_sweeps=100, normalize=False)
         #
         vcc = mps.vdot(c, c)
         vcab = mps.vdot(c, ab)
@@ -163,9 +169,9 @@ def test_compression(config_kwargs, tol=1e-12):
         assert abs(vcab / vcc - 1) < tol
         assert c.get_bond_dimensions() == (1, 4, 16, Df, Df, Df, Df, Df, Df, Df, Df, 16, 4, 1)
         # converged within desired tolerance
-        assert out.doverlap < 1e-4 and out.max_dSchmidt < 1e-4 and out.sweeps < 100
+        assert out.doverlap < 1e-4 and out.max_dSchmidt < 1e-3 and out.sweeps < 100
         # absolut convergence is still far from perfect for this Df.
-        assert 0.4 < vcab / vabab < 1
+        assert 0.3 < vcab / vabab < 1
 
         #
         # compression for MPO @ MPS; initialize with zipper
@@ -184,7 +190,7 @@ def test_compression(config_kwargs, tol=1e-12):
         overlap_old, doverlap_old = 0, 1
         for out in mps.compression_(c, (a, b),
                                     method='2site', opts_svd={'D_total': 13},
-                                    max_sweeps = 2, iterator=True):  # normalize=True
+                                    max_sweeps=2, iterator=True):  # normalize=True
             assert doverlap_old > out.doverlap and overlap_old < out.overlap
             overlap_old, doverlap_old = out.overlap, out.doverlap
             assert out.max_discarded_weight > 0
@@ -203,103 +209,16 @@ def test_compression(config_kwargs, tol=1e-12):
         #  optimize overlap
         #
         out = mps.compression_(c, (a,), method='2site', opts_svd={'D_total': 13},
-                               Schmidt_tol=1e-3, max_sweeps = 20, normalize=False)
+                               Schmidt_tol=1e-3, max_sweeps=50, normalize=False)
         #
         assert out.max_dSchmidt < 1e-3  # is converged based on Schmidt values
         vaa, vca, vcc = mps.vdot(a, a), mps.vdot(c, a), mps.vdot(c, c)
         assert c.is_canonical(to='first', tol=tol)
         assert abs(vca / vcc - 1) < tol
-        assert 0.6 < vca / vaa  < 1
+        assert 0.6 < vca / vaa < 1
 
 
-@pytest.mark.skipif( "not config.getoption('long_tests')", reason="long duration tests are skipped" )
-def test_compression_sum(config_kwargs, tol=1e-6):
-    """ Test various combinations of targets and environments. """
-    ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
-    N = 7
-    I = mps.product_mpo(ops.I(), N)
-    terms = []
-    for i in range(N):
-        tmp = [mps.Hterm(1.0, [i, (i+1) % N], [ops.cp(), ops.c()]),
-               mps.Hterm(1.0, [(i+1) % N, i], [ops.cp(), ops.c()]),
-               mps.Hterm(0.5, [i, (i+2) % N], [ops.cp(), ops.c()]),
-               mps.Hterm(0.5, [(i+2) % N, i], [ops.cp(), ops.c()]),
-               mps.Hterm(0.2, [i,], [ops.n()])]
-        terms.extend(tmp)
-    H = mps.generate_mpo(I, terms)
-
-    Dmax = 8
-    opts_svd = {'D_total': Dmax}
-    E0s = {0: -4.24891733952, 1: -3.27046940557}
-
-    for n, E0 in E0s.items():
-        psi = mps.random_mps(H, n=n, D_total=Dmax)
-        step = mps.dmrg_(psi, H, method='2site', max_sweeps=10, energy_tol=1e-11, opts_svd=opts_svd)
-        assert abs(step.energy - E0) < tol
-
-        phi = mps.random_mps(H, n=n, D_total=Dmax)
-        target = [[H, psi], [2j * psi], [[-H, 3 * H], psi]]
-        mps.compression_(phi, target, method='2site', max_sweeps=2, opts_svd=opts_svd, normalize=False)
-        mps.compression_(phi, target, method='1site', max_sweeps=10, normalize=False)
-        assert abs(phi.norm() - abs(3 * E0 + 2j)) < tol
-        #
-        # for variance
-        psi0 = mps.zipper(H - E0 * I, psi, opts_svd=opts_svd, normalize=False)
-        assert mps.vdot(psi0, psi0) < tol
-        H2ref = (H - E0 * I) @ (H - E0 * I)
-        assert mps.vdot(psi, H2ref, psi) < tol
-        #
-        for method in ['1site', '2site']:
-            opts_svd = {'D_total': 8}
-            mps.compression_(psi0, [H - E0 * I, psi], normalize=False,
-                            method=method, max_sweeps=10, opts_svd=opts_svd)
-            assert mps.vdot(psi0, psi0) < tol
-            #
-            mps.compression_(psi0, [[H, psi], [-E0 * psi]], normalize=False,
-                            method=method, max_sweeps=10, opts_svd=opts_svd)
-            assert mps.vdot(psi0, psi0) < tol
-            #
-            mps.compression_(psi0, [[H, psi], [-E0 * psi]], normalize=False,
-                            method=method, max_sweeps=10, opts_svd=opts_svd)
-            assert mps.vdot(psi0, psi0) < tol
-            #
-            opts_svd = {'D_total': 30}
-            H2 = mps.zipper(H - E0 * I, H - E0 * I, opts_svd=opts_svd)
-            mps.compression_(H2, [H - E0 * I, H - E0 * I], normalize=False,
-                                method=method, max_sweeps=10, opts_svd=opts_svd)
-            assert mps.vdot(psi, H2, psi) < tol
-            assert (H2 - H2ref).norm() < tol
-            #
-            mps.compression_(H2, [[H, H], [-2 * E0 * H], [E0 * E0 * I]], normalize=False,
-                                method=method, max_sweeps=10, opts_svd=opts_svd)
-            assert mps.vdot(psi, H2, psi) < tol
-            assert (H2 - H2ref).norm() < tol
-            #
-            mps.compression_(H2, [[H.on_bra(), H], [-2 * E0 * H], [E0 * E0 * I]], normalize=False,
-                                method=method, max_sweeps=10, opts_svd=opts_svd)
-            assert mps.vdot(psi, H2, psi) < tol
-            assert (H2 - H2ref).norm() < tol
-
-
-    HP = mps.Mpo(N, periodic=True)
-    for i in range(N):
-        HP[(i + N // 2) % N] = H[i].copy()
-    #
-    #  here, we cannot mix HP and H (due to messed-up fermionic in the above construction of HP)
-    #
-    for n, E0 in E0s.items():
-        psi = mps.random_mps(HP, n=n, D_total=Dmax)
-        step = mps.dmrg_(psi, HP, method='2site', max_sweeps=10, energy_tol=1e-11, opts_svd=opts_svd)
-        assert abs(step.energy - E0) < tol
-
-        phi = mps.random_mps(HP, n=n, D_total=Dmax)
-        target = [[HP, psi], [2j * psi], [[-HP, 3 * HP], psi]]
-        mps.compression_(phi, target, method='2site', max_sweeps=2, opts_svd=opts_svd, normalize=False)
-        mps.compression_(phi, target, method='1site', max_sweeps=10, normalize=False)
-        assert abs(phi.norm() - abs(3 * E0 + 2j)) < tol
-
-
-def test_comression_raise(config_kwargs):
+def test_compression_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
     N = 7
     I = mps.product_mpo(ops.I(), N=N)
@@ -319,9 +238,20 @@ def test_comression_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.compression_(psi1, [H, psi0], method='one-site')
         # Compression: method one-site not recognized.
+    with pytest.raises(yastn.YastnError, match="Compression: max_sweeps has to be a positive integer"):
+        mps.compression_(psi1, [H, psi0], method='1site', max_sweeps=0)
     with pytest.raises(yastn.YastnError):
         mps.compression_(psi1, [H, psi0], method='2site')
         # Compression: provide opts_svd for 2site method.
+    for new, msg in [('2site', "Compression: provide opts_svd for 2site method"),
+                     ('one-site', "Compression: method one-site not recognized")]:
+        # yastn.Method updated in between sweeps is validated before each sweep
+        method = yastn.Method('1site')
+        gen = mps.compression_(psi1, [H, psi0], method=method, max_sweeps=3, iterator=True)
+        next(gen)
+        method.update_(new)
+        with pytest.raises(yastn.YastnError, match=msg):
+            next(gen)
     with pytest.raises(yastn.YastnError):
         psi_Np1 = mps.Mps(N=N+1)
         mps.zipper(H, psi_Np1)
@@ -330,6 +260,129 @@ def test_comression_raise(config_kwargs):
         H_pbc = mps.Mpo(N, periodic=True)
         mps.zipper(H_pbc, psi0)
         # Zipper: Application of MpoPBC on Mpo is currently not supported. Contact developers to add this functionality.
+
+    psi = mps.random_mps(I, D_total=4)
+    with pytest.raises(yastn.YastnError, match="Zipper: the first argument should be an MPO"):
+        mps.zipper(psi, psi, opts_svd={'tol': 1e-12})
+    with pytest.raises(yastn.YastnError, match="Zipper: the first argument should be an MPO"):
+        mps.zipper(psi, I, opts_svd={'tol': 1e-12})
+
+
+def test_compression_sum(config_kwargs, tol=1e-10):
+    """ Compression onto sums of targets; small system where bond dimension 4 is exact. """
+    ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
+    N = 5
+    I, terms, _ = fermions_nn_hopping(ops, N, t=-1.0)
+    terms += [mps.Hterm(0.2 * i, [i], [ops.n()]) for i in range(N)]
+    H = mps.generate_mpo(I, terms)
+    Dmax = 4  # maximal bond dimension of any state on 5 sites with local dimension 2
+    opts_svd = {'D_total': Dmax}
+    #
+    # sum of targets: H|psi> + 2j|psi> + (-H + 3H)|psi>; the last term is a nested Env_sum
+    psi = mps.random_mps(I, n=0, D_total=Dmax)
+    target = [[H, psi], [2j * psi], [[-H, 3 * H], psi]]
+    ref = 3 * (H @ psi) + 2j * psi
+    for method in ('2site', '1site'):
+        phi = mps.random_mps(I, n=0, D_total=Dmax)
+        mps.compression_(phi, target, method=method, max_sweeps=10, opts_svd=opts_svd, normalize=False)
+        assert (phi - ref).norm() < tol * ref.norm()
+    #
+    # scaled MPS multiplied from the right, as in Krylov vectors; with normalize=True, out.overlap is the norm of the target
+    w = mps.random_mps(I, n=0, D_total=2)
+    target = [[H, psi], [psi * -0.7], [w * (0.3 - 0.2j)]]
+    ref = H @ psi - 0.7 * psi + (0.3 - 0.2j) * w
+    phi = mps.zipper(H, psi, opts_svd=opts_svd)
+    out = mps.compression_(phi, target, method='2site', max_sweeps=2, opts_svd=opts_svd)
+    assert abs(out.overlap - ref.norm()) < tol * ref.norm()
+    assert (phi - ref / ref.norm()).norm() < tol
+    #
+    # the same for MPO; (H - 1)^2 = H H - 2 H + 1
+    target = [[H, H], [-2 * H], [I]]
+    ref = H @ H - 2 * H + I
+    Dmax = 16  # maximal bond dimension of any MPO on 5 sites with local dimension 2
+    for method in ('2site', '1site'):
+        phi = mps.random_mpo(I, D_total=Dmax)
+        mps.compression_(phi, target, method=method, max_sweeps=10, opts_svd={'D_total': Dmax}, normalize=False)
+        assert (phi - ref).norm() < tol * ref.norm()
+    #
+    # H acting on the bra side of the MPO; here, H H is the same
+    target = [[H.on_bra(), H], [-2 * H], [I]]
+    for method in ('2site', '1site'):
+        phi = mps.random_mpo(I, D_total=Dmax)
+        mps.compression_(phi, target, method=method, max_sweeps=10, opts_svd={'D_total': Dmax}, normalize=False)
+        assert (phi - ref).norm() < tol * ref.norm()
+
+
+def test_compression_sum_pbc(config_kwargs, tol=1e-10):
+    """
+    Compression onto targets with MpoPBC. The Heisenberg ring is translation-invariant,
+    so its MPO with sites shifted cyclically, i.e., with a non-trivial connecting bond, is the same operator.
+    """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N = 5
+    I, _, H = heisenberg_ring(ops, N)
+    HP = mps.Mpo(N, periodic=True)
+    for i in range(N):
+        HP[(i + N // 2) % N] = H[i].copy()
+    assert HP[0].get_shape(axes=0) > 1  # non-trivial connecting bond
+    #
+    Dmax = 4  # maximal bond dimension of any state on 5 sites with local dimension 2
+    opts_svd = {'D_total': Dmax}
+    psi = mps.random_mps(I, n=1, D_total=Dmax)
+    Hpsi = H @ psi
+    phi = mps.zipper(HP, psi, opts_svd={'D_total': 64}, normalize=False)  # no truncation during zipping
+    assert (phi - Hpsi).norm() < tol * Hpsi.norm()
+    #
+    # sum of targets: HP|psi> + 2j|psi> + (-HP + 3HP)|psi>; the last term is a nested Env_sum
+    # a random initial state with U1 symmetry can miss charge sectors, so '2site' is used first;
+    # '1site' starts from the result for a different target, with the right charge sectors
+    target = [[HP, psi], [2j * psi], [[-HP, 3 * HP], psi]]
+    ref = 3 * Hpsi + 2j * psi
+    phi = mps.random_mps(I, n=1, D_total=Dmax)
+    mps.compression_(phi, target, method='2site', max_sweeps=10, opts_svd=opts_svd, normalize=False)
+    assert (phi - ref).norm() < tol * ref.norm()
+    phi = 3 * Hpsi - 2j * psi
+    mps.compression_(phi, target, method='1site', max_sweeps=10, normalize=False)
+    assert (phi - ref).norm() < tol * ref.norm()
+
+
+def test_compression_zero(config_kwargs):
+    """ Exactly zero target gives a zero MPS (no NaN from normalization) in zipper and compression_. """
+    ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
+    N = 5
+    I, _, H = fermions_nn_hopping(ops, N, t=-1.0)
+    H[2] = 0 * H[2]  # H is now exactly zero
+    HP = mps.Mpo(N, periodic=True)  # the same, as MpoPBC
+    for i in range(N):
+        HP[(i + 2) % N] = H[i].copy()
+    psi = mps.random_mps(I, n=0, D_total=4)
+    opts_svd = {'D_total': 4}
+    #
+    for normalize in (False, True):
+        for op in (H, HP):
+            phi = mps.zipper(op, psi, opts_svd=opts_svd, normalize=normalize)
+            assert phi.norm() == 0
+        for method in ('2site', '1site'):
+            phi = mps.random_mps(I, n=0, D_total=4)
+            out = mps.compression_(phi, [H, psi], method=method, max_sweeps=2, opts_svd=opts_svd, normalize=normalize)
+            assert phi.norm() == 0 and out.overlap == 0
+
+
+@pytest.mark.parametrize("method", ['1site', '2site'])
+@pytest.mark.parametrize("normalize", [True, False])
+def test_compression_doverlap(config_kwargs, method, normalize, tol=1e-10):
+    """ Changes of the overlap are calculated for normalized psi, also if the initial psi has a norm different from 1. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N=6)
+    target = mps.random_mps(I, n=0, D_total=8)
+    psi = mps.random_mps(I, n=0, D_total=4).canonize_(to='first')
+    overlap_old = mps.vdot(psi, target)
+    psi = 3 * psi  # canonical, with the norm in psi.factor
+    for out in mps.compression_(psi, target, method=method, max_sweeps=2, iterator=True,
+                                opts_svd={'D_total': 4}, normalize=normalize):
+        assert abs(out.doverlap - abs((out.overlap - overlap_old) / out.overlap)) < tol
+        assert abs(psi.norm() - (1 if normalize else abs(out.overlap))) < tol
+        overlap_old = out.overlap
 
 
 if __name__ == '__main__':

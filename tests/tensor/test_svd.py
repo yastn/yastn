@@ -265,6 +265,46 @@ def test_svd_truncate_lowrank(config_kwargs):
     assert yastn.norm(a1 - a2) < tol
 
 
+def test_svd_return_discarded(config_kwargs):
+    """Check the discarded weight returned by svd_with_truncation."""
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3)),
+            yastn.Leg(config_U1, s=1, t=(-1, 0), D=(2, 3)),
+            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 2, 3)),
+            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 2, 3))]
+    a = yastn.rand(config=config_U1, n=1, legs=legs)
+    U, S, V = yastn.linalg.svd(a, axes=((0, 1), (2, 3)), sU=-1)
+
+    # Fix the singular values explicitly, so that the discarded weight is known.
+    vals = {}
+    for t, D in zip(S.get_blocks_charge(), S.get_blocks_shape()):
+        vals[t] = [2. ** (-ii - sum(t[:1]) - 1) for ii in range(D[0])]
+        S.set_block(ts=t, Ds=D[0], val=vals[t])
+    a = yastn.ncon([U, S, V], [(-1, -2, 1), (1, 2), (2, -3, -4)])
+    all_vals = sorted((x for v in vals.values() for x in v), reverse=True)
+    norm_all = sum(x ** 2 for x in all_vals) ** 0.5
+
+    for D_total in (1, 4, 7, len(all_vals), 100):
+        opts = {'D_total': D_total}
+        U1, S1, V1 = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), sU=-1, **opts)
+        U2, S2, V2, discarded = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), sU=-1, **opts,
+                                                                 return_discarded=True)
+        assert all(yastn.norm(x - y) < tol for x, y in [(U1, U2), (S1, S2), (V1, V2)])
+        ref = sum(x ** 2 for x in all_vals[D_total:]) ** 0.5 / norm_all
+        assert abs(discarded - ref) < tol
+        assert yastn.norm(a - U2 @ S2 @ V2) / yastn.norm(a) < ref + tol
+
+    # Also as a Tensor method, with the new leg placed elsewhere.
+    U, S, V, discarded = a.svd_with_truncation(axes=((0, 1), (2, 3)), sU=-1, Uaxis=0, Vaxis=2, tol=0.3,
+                                               return_discarded=True)
+    assert U.ndim == 3 and V.ndim == 3 and 0 < discarded < 1
+
+    # The discarded weight of a zero tensor is 0.
+    a0 = yastn.zeros(config=config_U1, n=1, legs=legs)
+    _, S0, _, discarded = yastn.linalg.svd_with_truncation(a0, axes=((0, 1), (2, 3)), D_total=2, return_discarded=True)
+    assert discarded == 0
+
+
 @pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False)
 def test_svd_ill_conditioned(config_kwargs):
     """ test svd on ill-conditioned matrix """

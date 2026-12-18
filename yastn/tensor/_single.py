@@ -371,7 +371,7 @@ def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
         # case leg is not fused:
         if not leg.is_fused():
             tDconj= np.array(leg.t, dtype=np.int64)
-            tDconj= a.config.sym.fuse(tDconj.reshape((-1,1,leg.sym.NSYM)), (leg.s,), -leg.s)
+            tDconj= a.config.sym.fuse(tDconj.reshape((len(leg.t), 1, leg.sym.NSYM)), (leg.s,), -leg.s)
             tDconj= tuple(map(tuple, tDconj))
             tDs= dict(zip(tDconj, leg.D))
             return Leg(a.config.sym, -leg.s, t= tuple(tDs.keys()), D= tuple(tDs.values()))
@@ -645,7 +645,7 @@ def diag(a) -> 'Tensor':
     #
     new_legs = a.struct.legs
     if a.trans == (1, 0):  # sufficient for the transpose, to have consistent signature flow
-        new_legs == new_legs[::-1]
+        new_legs = new_legs[::-1]
     #
     struct_new = a.struct._replace(isdiag=not a.isdiag)
     bl_new = get_blocks(a.config.sym, struct_new)

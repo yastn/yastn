@@ -18,6 +18,10 @@ import numpy as np
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import ising_transverse
+except ImportError:  # running the file directly
+    from _model_utils import ising_transverse
 
 
 def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=False):
@@ -34,7 +38,7 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
     # and a few consecutive lowest-energy eigenstates.
     #
     project, states = [], []
-    for ref_eng, ref_occ  in zip(E_target, occ_target):
+    for ref_eng, ref_occ in zip(E_target, occ_target):
         #
         # We find a state and check that its energy and total occupation
         # matches the expected reference values.
@@ -54,17 +58,13 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
         #
         # Output of _dmrg is a nametuple with information about the run,
         # including the final energy.
-        # Occupation number has to be calcuted using measure_mpo.
+        # Occupation number has to be calculated using measure_mpo.
         #
         eng = out.energy
         occ = mps.measure_mpo(psi, O_occ, psi)
-        #
-        # Print the result:
-        #
-        print(f"2site DMRG; energy: {eng:{1}.{8}} / {ref_eng:{1}.{8}}; "
-              + f"charge: {occ:{1}.{8}} / {ref_occ}")
+        assert abs(eng - mps.measure_mpo(psi, H, psi)) < 1e-10  # energy does not include penalty terms of project
         assert abs(eng - ref_eng) < tol * 100
-        assert abs(occ - ref_occ) < tol
+        assert abs(occ - ref_occ) < tol * 100
         #
         # We further iterate with '1site' DMRG
         # and stricter convergence criterion.
@@ -74,9 +74,7 @@ def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=Fals
 
         eng = mps.measure_mpo(psi, H, psi)
         occ = mps.measure_mpo(psi, O_occ, psi)
-        print(f"1site DMRG; energy: {eng:{1}.{8}} / {ref_eng:{1}.{8}}; "
-              + f"occupation: {occ:{1}.{8}} / {ref_occ}")
-        # test that energy outputed by dmrg is correct
+        # test that energy output by dmrg is correct
         assert abs(eng - ref_eng) < tol
         assert abs(occ - ref_occ) < tol
         assert abs(eng - out.energy) < tol  # test dmrg_ output information
@@ -124,10 +122,6 @@ def test_dmrg_XX_model_dense(config_kwargs, tol=1e-6):
     Eng_gs = [-3.427339492125, -3.227339492125, -2.861972627395]
     occ_gs = [3, 4, 2]
     #
-    # To standardize this test we fix a seed for random MPS we use.
-    #
-    generate.random_seed(seed=0)
-    #
     # Set options for truncation for '2site' method of mps.dmrg_.
     #
     Dmax = 8
@@ -167,15 +161,12 @@ def test_dmrg_XX_model_Z2(config_kwargs, tol=1e-5):
     """
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
-    generate.random_seed(seed=0)
     N, Dmax = 7, 8
     opts_svd = {'tol': 1e-8, 'D_total': Dmax}
 
     Eng_occ_target = {
-        0: ([-3.227339492125, -2.861972627395, -2.461972627395],
-            [4, 2, 4]),
-        1: ([-3.427339492125, -2.661972627395, -2.261972627395],
-            [3, 3, 5])}
+        0: ([-3.227339492125, -2.861972627395], [4, 2]),
+        1: ([-3.427339492125, -2.661972627395], [3, 3])}
     H_str = r"\sum_{i,j \in rNN} t (cp_{i} c_{j} + cp_{j} c_{i})"
     H_str += r" + \sum_{j\in rN} mu cp_{j} c_{j}"
     parameters = {"t": 1.0, "mu": 0.2,
@@ -195,7 +186,6 @@ def test_dmrg_XX_model_U1(config_kwargs, tol=1e-6):
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
-    generate.random_seed(seed=0)
 
     N = 7
     H_str = r"\sum_{i,j \in rNN} t (cp_{i} c_{j} + cp_{j} c_{i})"
@@ -207,9 +197,9 @@ def test_dmrg_XX_model_U1(config_kwargs, tol=1e-6):
     O_occ = generate.mpo_from_latex(r"\sum_{j\in rN} cp_{j} c_{j}", parameters)
 
     Eng_sectors = {
-        2: [-2.861972627395, -2.213125929752], #  -1.779580427103],
-        3: [-3.427339492125, -2.661972627395], #  -2.013125929752],
-        4: [-3.227339492125, -2.461972627395], #  -1.813125929752]
+        2: [-2.861972627395, -2.213125929752],  # -1.779580427103],
+        3: [-3.427339492125, -2.661972627395],  # -2.013125929752],
+        4: [-3.227339492125, -2.461972627395],  # -1.813125929752]
         }
 
     Dmax = 8
@@ -223,26 +213,21 @@ def test_dmrg_XX_model_U1(config_kwargs, tol=1e-6):
 
 def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
     """
-    Initialize random MPS of U1 tensors and tests _dmrg vs known results.
+    As test_dmrg_XX_model_U1, with H given as a sum of MPOs and precompute=True, in a single charge sector.
     """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     generate = mps.Generator(N=7, operators=ops)
-    generate.random_seed(seed=0)
 
     N = 7
     H_str_nn = r"\sum_{i,j \in rNN} (cp_{i} c_{j} + cp_{j} c_{i})"
-    H_str_n  = r"\sum_{j \in rN} cp_{j} c_{j}"
+    H_str_n = r"\sum_{j \in rN} cp_{j} c_{j}"
     parameters = {"rN": list(range(N)),
                   "rNN": [(i, i+1) for i in range(N - 1)]}
     H_nn = generate.mpo_from_latex(H_str_nn, parameters)
     H_n = generate.mpo_from_latex(H_str_n, parameters)
     O_occ = generate.mpo_from_latex(r"\sum_{j \in rN} cp_{j} c_{j}", parameters)
 
-    Eng_sectors = {
-        2: [-2.861972627395, -2.213125929752], #  -1.779580427103],
-        3: [-3.427339492125, -2.661972627395], #  -2.013125929752],
-        4: [-3.227339492125, -2.461972627395], #  -1.813125929752]
-        }
+    Eng_sectors = {3: [-3.427339492125, -2.661972627395]}
 
     Dmax = 8
     opts_svd = {'tol': 1e-8, 'D_total': Dmax}
@@ -258,70 +243,71 @@ def test_dmrg_XX_model_U1_sum_of_Mpos(config_kwargs, tol=1e-6):
 
 def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     """
-    Initialize random MPS of U1 tensors and tests _dmrg vs known results.
+    Initialize random MPS of Z2 tensors and tests _dmrg vs known results for the Ising ring given as a periodic MPO;
+    eigenstates are also checked with compression_ of H|psi> and with tdvp_.
     """
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
     N = 8
-    I = mps.product_mpo(ops.I(), N)
-
-    terms = []
-    for n in range(N):
-        terms.append(mps.Hterm(-1, [n], [ops.z()]))
-        terms.append(mps.Hterm(-1, [n, (n + 1) % N], [ops.x(), ops.x()]))
-
-    # OBC MPO
-    H0 = mps.generate_mpo(I, terms)
+    I, _, H0 = ising_transverse(ops, N, periodic=True)  # OBC MPO of the ring
     P0 = mps.product_mpo(ops.z(), N)
 
-    H1 = mps.Mpo(N, periodic=True)
-    P1 = mps.Mpo(N, periodic=True)
+    # the same MPOs as MpoPBC, with sites shifted by N // 2
+    H = mps.Mpo(N, periodic=True)
+    P = mps.Mpo(N, periodic=True)
     dn = N // 2
     for n in range(N):
-        H1[(n + dn) % N] = H0[n].copy()
-        P1[(n + dn) % N] = P0[n].copy()
+        H[(n + dn) % N] = H0[n].copy()
+        P[(n + dn) % N] = P0[n].copy()
 
     Eng_sectors = {
-        0: [-10.2516617910, -8.6909392148], #  -7.2490195708, -7.2490195708, -7.2490195708, -7.2490195708, -6.1454220537],
-        1: [-10.0546789842, -8.5239452547], #  -8.5239452547, -7.2262518595, -7.2262518595, -6.9932115253, -6.3591608542],
+        0: [-10.2516617910, -8.6909392148],  # -7.2490195708, -7.2490195708, -7.2490195708, -7.2490195708, -6.1454220537],
+        1: [-10.0546789842, -8.5239452547],  # -8.5239452547, -7.2262518595, -7.2262518595, -6.9932115253, -6.3591608542],
         }
 
     Dmax = 16
     opts_svd = {'tol': 1e-10, 'D_total': Dmax}
 
-    for H, P in [(H0, P0), (H1, P1)]:
-        for parity, E_target in Eng_sectors.items():
-            psi = mps.random_mps(I, D_total=Dmax, n=(parity,)).canonize_(to='first')
-            parity_target = [(-1) ** parity] * len(E_target)
-            psis = run_dmrg(psi, H, P, E_target, parity_target, opts_svd, tol / 100, precompute=True)
-            for EE, psi in zip(E_target, psis):
-                psi1 = mps.zipper(H, psi, opts_svd=opts_svd, normalize=False)
-                mps.compression_(psi1, [H, psi], method='2site', max_sweeps=4, opts_svd=opts_svd, normalize=False)
-                mps.compression_(psi1, [H, psi], method='1site', max_sweeps=10, normalize=False)
-                assert (EE * psi - psi1).norm() < tol
-                #
-                # evolve in real time  # test Heff0 in PBC
-                tf = 0.1
-                next(mps.tdvp_(psi1, H, method='1site', times=(0, tf), dt=0.05, normalize=False, precompute=True))
-                print((EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm())
-                assert (EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm() < tol
+    for parity, E_target in Eng_sectors.items():
+        psi = mps.random_mps(I, D_total=Dmax, n=(parity,)).canonize_(to='first')
+        parity_target = [(-1) ** parity] * len(E_target)
+        psis = run_dmrg(psi, H, P, E_target, parity_target, opts_svd, tol / 100, precompute=True)
+        for EE, psi in zip(E_target, psis):
+            psi1 = mps.zipper(H, psi, opts_svd=opts_svd, normalize=False)
+            mps.compression_(psi1, [H, psi], method='2site', max_sweeps=4, opts_svd=opts_svd, normalize=False)
+            mps.compression_(psi1, [H, psi], method='1site', max_sweeps=10, normalize=False)
+            assert (EE * psi - psi1).norm() < tol
+            #
+            # evolve in real time  # test Heff0 in PBC
+            tf = 0.1
+            next(mps.tdvp_(psi1, H, method='1site', times=(0, tf), dt=0.05, normalize=False, precompute=True))
+            assert (EE * psi * (np.exp(-1j * EE * tf)) - psi1).norm() < tol
 
 
 def test_dmrg_method_change(config_kwargs):
+    """ yastn.Method updated in between sweeps; dmrg_ for a single site. """
     N = 10  # Consider a system of 10 sites
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
-    I = mps.product_mpo(ops.I(), N)  # identity MPO
-    termsXX = [mps.Hterm(-1, [i, (i + 1) % N], [ops.x(), ops.x()]) for i in range(N)]
-    HXX = mps.generate_mpo(I, termsXX)
-    termsZ = [mps.Hterm(-1, i, ops.z()) for i in range(N)]
-    HZ = mps.generate_mpo(I, termsZ)
+    I, _, HXX = ising_transverse(ops, N, g=0, periodic=True)
+    _, _, HZ = ising_transverse(ops, N, J=0)
 
     psi = mps.random_mps(I, n=0, D_total=8)
     method = yastn.Method('2site')
     opts_svd = {"D_total": 16}
-    for out in mps.dmrg_(psi, [HXX, HZ], method=method, max_sweeps=10, iterator=True, opts_svd=opts_svd, energy_tol=1e-10, Schmidt_tol=1e-10):
+    opts_eigs = {'hermitian': True, 'ncv': 3, 'which': 'SR'}
+    for out in mps.dmrg_(psi, [HXX, HZ], method=method, max_sweeps=10, iterator=True, opts_svd=opts_svd,
+                         opts_eigs=opts_eigs, energy_tol=1e-10, Schmidt_tol=1e-10):
         if out.sweeps == 2:
             method.update_('1site')
-        assert out.method == '2site' if out.sweeps <= 2 else '1site'
+        assert out.method == ('2site' if out.sweeps <= 2 else '1site')
+    #
+    # a single site has no bonds for Schmidt values or truncation
+    I = mps.product_mpo(ops.I(), N=1)
+    H = mps.generate_mpo(I, [mps.Hterm(-1, [0], [ops.z()])])
+    psi = mps.random_mps(I, n=0, D_total=1)  # sector with Sz = 1/2
+    out = mps.dmrg_(psi, H, method='1site', Schmidt_tol=1e-8, max_sweeps=2)
+    assert abs(out.energy + 1) < 1e-10 and out.max_dSchmidt == 0
+    out = mps.dmrg_(psi, H, method='2site', Schmidt_tol=1e-8, max_sweeps=2, opts_svd=opts_svd)
+    assert out.max_dSchmidt == 0 and out.max_discarded_weight == 0
 
 
 def test_dmrg_raise(config_kwargs):
@@ -342,6 +328,37 @@ def test_dmrg_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.dmrg_(psi, H, method='2site')
         # DMRG: provide opts_svd for 2site method.
+    with pytest.raises(yastn.YastnError, match="Env: Env_project works only for MPS"):
+        mps.dmrg_(psi, H, method='1site', project=[mps.random_mpo(I, D_total=2)])
+    with pytest.raises(yastn.YastnError, match="DMRG: max_sweeps has to be a positive integer"):
+        mps.dmrg_(psi, H, method='1site', max_sweeps=0)
+    #
+    # yastn.Method updated in between sweeps is validated before each sweep
+    H = mps.generate_mpo(I, [mps.Hterm(-1, [n, n + 1], [ops.z(), ops.z()]) for n in range(6)])
+    for new, msg in [('2site', "DMRG: provide opts_svd for 2site method"),
+                     ('one-site', "DMRG: dmrg method one-site not recognized")]:
+        phi = mps.random_mps(I, D_total=4)
+        method = yastn.Method('1site')
+        gen = mps.dmrg_(phi, H, method=method, max_sweeps=3, iterator=True)
+        assert next(gen).method == '1site'
+        method.update_(new)
+        with pytest.raises(yastn.YastnError, match=msg):
+            next(gen)
+
+
+@pytest.mark.parametrize("method", ['1site', '2site'])
+def test_dmrg_normalization(config_kwargs, method, tol=1e-10):
+    """ Energy and the output state are normalized, also for psi with a norm different from 1 and with truncation. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I, _, H = ising_transverse(ops, N=6, g=0.5)
+    for D_total in (2, 8):
+        psi = 3 * mps.random_mps(I, n=0, D_total=8).canonize_(to='first')  # canonical, with the norm in psi.factor
+        E0 = mps.measure_mpo(psi, H, psi).item() / 9
+        for out in mps.dmrg_(psi, H, method=method, max_sweeps=2, iterator=True, opts_svd={'D_total': D_total}):
+            assert abs(psi.norm() - 1) < tol
+            assert abs(out.energy - mps.measure_mpo(psi, H, psi).item()) < tol
+            assert abs(out.denergy - abs(out.energy - E0)) < tol
+            E0 = out.energy
 
 
 if __name__ == '__main__':

@@ -17,7 +17,6 @@ import pytest
 import numpy as np
 import yastn
 import yastn.tn.mps as mps
-import time
 
 
 def mpo_hopping_Hterm(config_kwargs, sym='U1', J=[[1, 1, 1], [0, 1, 1], [0, 0, 1]]):
@@ -67,22 +66,6 @@ def mpo_hopping_Hterm(config_kwargs, sym='U1', J=[[1, 1, 1], [0, 1, 1], [0, 0, 1
     return H
 
 
-def bench_mpo_generator(config_kwargs={}, N=64):
-    J = np.triu(np.random.rand(N, N))
-    #
-    # we make it hermitian
-    J += np.tril(J.T, 1).conj()
-
-    # N^2 terms in Hamiltonian makes it expensive for this generator.
-    t0 = time.time()
-    H = mpo_hopping_Hterm(config_kwargs, 'U1', J)
-    t1 = time.time()
-
-    print("N =", N)
-    print("Bond dimensions:", H.get_bond_dimensions())
-    print("Time [sek]:", t1 - t0)
-
-
 def test_mpo_hopping_Hterm(config_kwargs, tol=1e-12):
     """ test example generating mpo using Hterm """
     N = 25
@@ -119,7 +102,8 @@ def test_generate_mpo_basic(config_kwargs):
     I2 = mps.generate_mpo([ops.I(), ops.I()], N=4)  # no terms provided; identity as a list
     I3 = mps.generate_mpo([ops.I(), ops.I(), ops.I(), ops.I()], terms=[])  # empty terms; identity as a list; N not provided
     I4 = mps.generate_mpo(ops.I(), terms=[mps.Hterm(amplitude=4)], N=4)  # single term with no operators
-    I5 = mps.generate_mpo([ops.I(), ops.I(), ops.I(), ops.I()], terms=[mps.Hterm(amplitude=4)])  # single term with no operators
+    # single term with no operators
+    I5 = mps.generate_mpo([ops.I(), ops.I(), ops.I(), ops.I()], terms=[mps.Hterm(amplitude=4)])
 
     assert (I1 - I2).norm() < 1e-12
     assert (I1 - I3).norm() < 1e-12
@@ -151,7 +135,7 @@ def test_generate_mpo_basic(config_kwargs):
 
     # make O hetmitian
     Hterms = [mps.Hterm(1., positions=[2, 3, 0, 3], operators=[c, cp, cp, c]),
-               mps.Hterm(1., positions=[0, 3, 2, 3], operators=[c, cp, cp, c])]
+              mps.Hterm(1., positions=[0, 3, 2, 3], operators=[c, cp, cp, c])]
     O = mps.generate_mpo(I1, Hterms)
     assert abs(mps.vdot(psi, O, psi) + 2) < 1e-12
     psir = mps.random_mps(I1, n=2, D_total=16, dtype='complex128')
@@ -164,8 +148,8 @@ def test_generate_mpo_basic(config_kwargs):
     v0110 = mps.product_mps([v0, v1, v1, v0])
     psi2 = v1100 - v1001 - 1j * v0110
     # psi = v0111 + v1101
-    Hterms = [mps.Hterm(1., positions=[2, 0, 1], operators=[c, cp, c]), # 0111 + 1101 -> 0011 - 1001 -> 1011 -> -1001
-              mps.Hterm(1j, positions=[0, 2, 3], operators=[cp, c, c]), # 0111 + 1101 -> 0110 + 1100 -> -0100 -> -1100
+    Hterms = [mps.Hterm(1., positions=[2, 0, 1], operators=[c, cp, c]),  # 0111 + 1101 -> 0011 - 1001 -> 1011 -> -1001
+              mps.Hterm(1j, positions=[0, 2, 3], operators=[cp, c, c]),  # 0111 + 1101 -> 0110 + 1100 -> -0100 -> -1100
               mps.Hterm(1, positions=[2, 3, 2], operators=[cp, c, c])]  # 0111 + 1101 -> -0101 -> 0100 -> -0110
 
     O23 = mps.generate_mpo(I1, Hterms)
@@ -177,29 +161,29 @@ def test_generate_mpo_raise(config_kwargs):
     I = mps.product_mpo(ops.I(), N=7)
 
     with pytest.raises(yastn.YastnError,
-                       match="Hterm: positions should be in 0, 1, ..., N-1."):
-        Hterms = [mps.Hterm(1., positions=[20], operators=[ops.sz()])]
+                       match="Hterm: positions should be in"):
+        Hterms = [mps.Hterm(1., positions=[7], operators=[ops.sz()])]
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,
-                       match="Hterm: numbers of provided positions and operators do not match."):
+                       match="Hterm: numbers of provided positions and operators"):
         Hterms = [mps.Hterm(1., positions=[2], operators=[ops.sz(), ops.sz()])]
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,
-                       match="Hterm: operator should be a Tensor with ndim=2 and signature matching identity I at the corresponding site."):
+                       match="Hterm: operator should be a Tensor with ndim=2"):
         Hterms = [mps.Hterm(1., positions=[2], operators=[ops.sz().conj()])]
         mps.generate_mpo(I, Hterms)
 
     with pytest.raises(yastn.YastnError,
-                       match="generate_mpo: provided terms do not all add up to the same total charge."):
+                       match="generate_mpo: .*same total charge"):
         Hterms = [mps.Hterm(1., positions=[3], operators=[ops.sp()]),
                   mps.Hterm(1., positions=[3], operators=[ops.sm()])]
         mps.generate_mpo(I, Hterms)
 
 
 def test_generate_mpo_vs_fkron(config_kwargs):
-    """ test generate_mpo on simple fermionic examples """
+    """ generate_mpo of a product of fermionic operators agrees with yastn.fkron. """
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     #
     cp, c, I = ops.cp(), ops.c(), ops.I()
@@ -219,4 +203,3 @@ def test_generate_mpo_vs_fkron(config_kwargs):
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
-    bench_mpo_generator(N=64)

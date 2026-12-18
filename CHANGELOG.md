@@ -1,10 +1,65 @@
-15-11-2026
-- new `to_nonsymmetric(native=False, key=None)` for `mps.MpsMpoOBC`/`MpoPBC`, `fpeps.Peps`, `fpeps.EnvCTM`
-  and `fpeps.EnvBoundaryMPS`, converting all tensors with `Tensor.to_nonsymmetric`. Hard-fused physical legs
-  (and ket-bra legs of environment tensors) keep their fusion; connected CTM environment legs are filled in
-  to a common set of charge sectors. Raises `YastnError` for fermionic configs (swap gates act trivially on
-  non-symmetric tensors) and for MPS/MPO with fused virtual legs.
+14-12-2026
+- new `yastn.tn.mps.mutual_information_2site` calculating mutual information between pairs of sites.
 
+13-12-2026
+- new `yastn.tn.mps.rdm_1site` and `yastn.tn.mps.rdm_2site` calculating reduced density matrices for many sites
+  or pairs of sites, reusing environments.
+- `yastn.tn.mps.rdm` is normalized to unit trace, also when `psi` is not normalized.
+
+02-12-2026
+- new `yastn.tn.mps.tdvp_Kraus_` combining 1-site or 2-site TDVP with local Kraus maps to simulate open-system dynamics of a purification.
+
+30-11-2026
+- `yastn.linalg.svd_with_truncation` (also `yastn.Tensor.svd_with_truncation`) has a new argument `return_discarded`;
+  if `True`, it also returns the discarded weight, i.e., the norm of truncated singular values divided by the norm of all.
+- `yastn.tn.mps.MpsMpoOBC.conj` and `conjugate_transpose` have a new argument `keep_virtual_signature`;
+  if `True`, signatures of virtual legs are switched back to the original ones, e.g., to allow `H + H.conjugate_transpose(keep_virtual_signature=True)`.
+
+26-11-2026
+- new `yastn.is_full_rank` (also `yastn.Tensor.is_full_rank`) checking if a tensor, as a matrix between two groups of legs,
+  spans the space of the legs on one side, including charge sectors allowed by the legs but without blocks in the tensor.
+
+25-11-2026
+- `yastn.tn.mps.tdvp_` with `method='12site'` for MPS decides between 1-site and 2-site updates from the part of `H|psi>`
+  in the two-site tangent space at a bond, instead of the Schmidt values; bonds now grow also without `opts_svd['tol']`,
+  or with a large `tol`, as in `method='2site'`.
+- `yastn.expmv` no longer limits the size of the Krylov space by the number of elements of the input vector,
+  which did not converge when the linear map adds blocks absent in that vector.
+
+22-11-2026
+- `yastn.tn.mps.tdvp_` has a new argument `opts_expand` for bond expansion in `method='1site'`;
+  the first variant is controlled bond expansion (CBE). `TDVP_out.info` is also filled for steps with expansion.
+
+19-11-2026
+- new `yastn.tn.mps.projection_error` estimating the projection error of 1-site TDVP for MPS and splitting it into
+  the part captured by the two-site tangent space and the remainder.
+- `yastn.tn.mps.tdvp_` supports `method='krylov'` (global Krylov time step with MPS Krylov vectors), controlled by
+  the new argument `opts_krylov`. `TDVP_out` has new trailing fields `method` and `info`, the latter filled for `'krylov'` steps.
+- `yastn.tn.mps.tdvp_` reads `method` before each time step, so that `yastn.Method` updated in place in between
+  the yielded snapshots switches the method (previously, the method was fixed at the start).
+
+18-11-2026
+- remove `yastn.tn.mps.MpsMpoOBC.save_to_hdf5`, as HDF5 is no longer supported; use `to_dict` / `from_dict`.
+- `yastn.tn.mps.MpsMpoOBC.virtual_leg` has its argument renamed from `ind` to `to`, and raises `YastnError` for `to`
+  other than `'first'` or `'last'` (previously returned `None`).
+- `yastn.tn.mps.MpsMpoOBC.from_dict` raises `YastnError` for an unsupported `dict_ver` (previously returned `None`).
+- `yastn.truncation_mask` with the default `tol` / `tol_block` (no tolerance) keeps an all-zero spectrum up to
+  `D_total` / `D_block`; previously `-inf * 0` gave `nan` (with a numpy `RuntimeWarning`) and all values were truncated.
+
+16-11-2026
+- new `yastn.operators.ColorfulFermions` with predefined operators for fermions with three color species
+  (`'r'`, `'g'`, `'b'`; 8-dimensional local space) in `Z2`, `U1`, `U1xU1xU1` (distinguishable species) and
+  `U1xU1xU1xZ2` (indistinguishable species) symmetries: `I`, `n`, `cp`, `c`, `vec_n`, `space`, `key`,
+  Gell-Mann operators `gell_mann(k)` and SU(3) generators `su3(k) = gell_mann(k) / 2`
+  (off-diagonal ones only for `Z2` and `U1`).
+- new symmetries `yastn.sym.sym_U1xU1xU1` and `yastn.sym.sym_U1xU1xU1xZ2`, available in `make_config`
+  as `sym='U1xU1xU1'` and `sym='U1xU1xU1xZ2'`.
+- new `yastn.sym.SYMMETRIES` registry mapping names to predefined symmetries; `make_config(sym=<str>)`
+  resolves names there, and its error message lists the registered names.
+
+15-11-2026
+- new `to_nonsymmetric(native=False, key=None)` for `yastn.tn.mps.MpsMpoOBC` / `MpoPBC`, `yastn.tn.fpeps.Peps`,
+  `EnvCTM` and `EnvBoundaryMPS`, converting all tensors with `Tensor.to_nonsymmetric`; not supported for fermionic configs.
 
 10-10-2026
 - license changed from Apache-2.0 to GPL-3.0-or-later; LICENSE, package metadata and

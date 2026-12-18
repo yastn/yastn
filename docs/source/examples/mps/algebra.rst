@@ -19,7 +19,7 @@ The cheapest way is by application of :meth:`QR <yastn.linalg.qr>` decomposition
         # Generate random MPS with no symmetry
         psi = mps.random_dense_mps(N=16, D=15, d=2)
 
-        # rigth canonical form
+        # right canonical form
         #
         # --A*--    --
         #   |   | =   |Identity
@@ -47,18 +47,18 @@ Canonical form by SVD
 
 Bringing MPS/MPO into canonical form through :meth:`SVD decomposition<yastn.linalg.svd>`
 is computationally more expensive than QR, but allows for truncation.
-Truncation is governed by options passed as :code:`opts_dict`
+Truncation is governed by options passed as :code:`opts_svd`
 to :meth:`yastn.linalg.truncation_mask` that is applied
 after each SVD during the sweep through MPS/MPO.
 
 .. note::
-        Faithfull SVD truncation requires MPS/MPO to be in the canonical form
+        Faithful SVD truncation requires MPS/MPO to be in the canonical form
         of the opposite direction to the direction of the truncation sweep.
 
 ::
 
         # There are different options which we can pass, see `truncation_mask`.
-        # Defaults are assumed for options not explictly specified.
+        # Defaults are assumed for options not explicitly specified.
         #
         opts_svd = {
                 'D_total': 4,      # total number of singular values to keep
@@ -66,8 +66,8 @@ after each SVD during the sweep through MPS/MPO.
                                    # to keep in a single block
                 'tol': 1e-6,       # relative tolerance of singular values
                                    # below which to truncate across all blocks
-                'tol_blocks': 1e-6 # relative tolerance of singular values
-                                   # within individual blocks below which to
+                'tol_block': 1e-6  # relative tolerance of singular values
+                                   # below which to truncate within individual blocks
         }
 
         # Generate random MPS with no symmetry

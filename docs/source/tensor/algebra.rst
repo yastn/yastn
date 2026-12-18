@@ -205,6 +205,7 @@ See examples at :ref:`examples/tensor/decomposition:decompositions of symmetric 
 .. autofunction:: yastn.linalg.eigh_with_truncation
 .. autofunction:: yastn.linalg.truncation_mask
 .. autofunction:: yastn.linalg.entropy
+.. autofunction:: yastn.linalg.is_full_rank
 
 .. _tensor-aux:
 

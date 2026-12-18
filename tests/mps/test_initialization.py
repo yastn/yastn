@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ product and random Mps initialization """
-import re
 import numpy as np
 import pytest
 import yastn
@@ -35,7 +34,7 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
     #
     #  directly assigning tensors to sites
     config = yastn.make_config(sym='none', **config_kwargs)
-    T3 = yastn.ones(config , s=(-1, 1, 1), D=(2, 3, 4))
+    T3 = yastn.ones(config, s=(-1, 1, 1), D=(2, 3, 4))
     T4 = yastn.ones(config, s=(-1, 1, 1, -1), D=(2, 3, 4, 5))
     psi3[1] = T3
     psi4[1] = T4
@@ -43,35 +42,35 @@ def test_MpsMpoOBC_getitem_setitem(config_kwargs):
     #
     #  raising in getitem setitem
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: Tensor rank should be 3."):
+                       match="MpsMpoOBC: Tensor rank should be 3"):
         psi3[5] = T4
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: Tensor rank should be 4."):
+                       match="MpsMpoOBC: Tensor rank should be 4"):
         psi4[5] = T3
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: n should be an integer in 0, 1, ..., N-1."):
+                       match="MpsMpoOBC: n should be an integer"):
         psi4[5.] = T4
     with pytest.raises(yastn.YastnError,
-                       match="MpsMpoOBC: n should be an integer in 0, 1, ..., N-1."):
+                       match="MpsMpoOBC: n should be an integer"):
         psi3[9] = T3
     with pytest.raises(yastn.YastnError,
-                       match=re.escape("MpsMpoOBC does not have site with index (4, 5).")):
+                       match="MpsMpoOBC: does not have site with index"):
         psi3[(4, 5)]
     #
     #  raising in MpsMpoOBC
     with pytest.raises(yastn.YastnError,
-                       match="Number of Mps sites N should be a positive integer."):
+                       match="MpsMpoOBC: number of sites N should be a positive integer"):
         mps.Mps(N=0)
     with pytest.raises(yastn.YastnError,
-                       match="Number of Mps sites N should be a positive integer."):
+                       match="MpsMpoOBC: number of sites N should be a positive integer"):
         mps.Mps(N=3.)
     with pytest.raises(yastn.YastnError,
-                       match="Number of physical legs, nr_phys, should be 1 or 2."):
+                       match="MpsMpoOBC: number of physical legs"):
         mps.MpsMpoOBC(N=5, nr_phys=3)
     #
     #  raising in sweep
     with pytest.raises(yastn.YastnError,
-                       match='"to" in sweep should be in "first" or "last".'):
+                       match="MpsMpoOBC.sweep: to should be 'first' or 'last'"):
         psi = mps.Mps(5)
         psi.sweep(to='center')
 
@@ -84,7 +83,7 @@ def test_product_mps(config_kwargs, tol=1e-12):
         vp1 = ops.vec_z(val=+1)
         vm1 = ops.vec_z(val=-1)
 
-        psi = mps.product_mps(vectors=[vp1, vm1], N=7)  #  mps of [vp1, vm1, vp1, vm1, vp1, vm1, vp1]
+        psi = mps.product_mps(vectors=[vp1, vm1], N=7)  # mps of [vp1, vm1, vp1, vm1, vp1, vm1, vp1]
 
         assert pytest.approx(mps.vdot(psi, psi).item(), rel=tol) == 1.0
         assert psi.virtual_leg('first').t == (nl,)
@@ -110,13 +109,13 @@ def test_product_mps(config_kwargs, tol=1e-12):
         assert mps.measure_1site(psi, ops.n(), psi) == {0: 1.0, 1: 0.0, 2: 1.0, 3: 0.0, 4: 0.0, 5: 1.0, 6: 1.0}
 
         with pytest.raises(yastn.YastnError,
-                           match="Vector should have ndim = 1."):
+                           match="product_mps: vector should have ndim = 1"):
             psi = mps.product_mps(v1.add_leg(), N=4)
 
     psi = mps.random_dense_mps(N=5, D=4, d=3, **config_kwargs)
     assert len(psi) == 5
     assert psi.get_bond_dimensions() == (1, 4, 4, 4, 4, 1)
-    assert (leg.D == (3,) for leg in psi.get_physical_legs())
+    assert all(leg.D == (3,) for leg in psi.get_physical_legs())
     assert config_kwargs["default_device"] in psi[0].device
     assert config_kwargs["backend"] == psi.config.backend.BACKEND_ID
 
@@ -137,14 +136,17 @@ def test_product_mpo(config_kwargs, tol=1e-12):
         assert all(I[site].s == (-1, 1, 1, -1) for site in I.sweep())
 
         with pytest.raises(yastn.YastnError,
-                           match="Operator should have ndim = 2."):
-            mps.product_mpo(ops.vec_z(val=1), N=8)
+                           match="MpsMpoOBC.virtual_leg: to should be 'first' or 'last'"):
+            I.virtual_leg('middle')
 
+        with pytest.raises(yastn.YastnError,
+                           match="product_mpo: operator should have ndim = 2"):
+            mps.product_mpo(ops.vec_z(val=1), N=8)
 
     H = mps.random_dense_mpo(N=5, D=4, d=3, **config_kwargs)
     assert len(H) == 5
     assert H.get_bond_dimensions() == (1, 4, 4, 4, 4, 1)
-    assert (leg[0].D == (3,) and leg[1].D == (3,) for leg in H.get_physical_legs())
+    assert all(leg[0].D == (3,) and leg[1].D == (3,) for leg in H.get_physical_legs())
     assert config_kwargs["default_device"] in H[0].device
     assert config_kwargs["backend"] == H.config.backend.BACKEND_ID
 
@@ -234,18 +236,18 @@ def test_generate_random_mps(config_kwargs):
     assert psi.get_bond_charges_dimensions() != phi.get_bond_charges_dimensions()
     #
     with pytest.raises(yastn.YastnError,
-                       match="Random mps is a zero state. Check parameters, or try running again in this is due to randomness of the initialization."):
+                       match="random_mps: random mps is a zero state"):
         # Impossible number of particles for given N.
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=20)
 
     with pytest.raises(yastn.YastnError,
-                       match=re.escape("Wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")):
+                       match="random_mps: wrong number of elements in 'n'"):
         n_profile = [5, 4, 3]
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
         # Profile should speficy the first, or all virtual charges.
 
     with pytest.raises(yastn.YastnError,
-                       match="The charge on the last virtual leg should be zero."):
+                       match="random_mps: .*last virtual leg should be zero"):
         n_profile = [0, 0.5, 1, 1, 1.5, 2]
         random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
         # correct profile is e.g., [2, 1.5, 1, 1, 1, 0]
@@ -254,18 +256,17 @@ def test_generate_random_mps(config_kwargs):
     random_mps_spinless_fermions(config_kwargs, 'U1', N=5, D_total=4, n=n_profile)
 
     with pytest.raises(yastn.YastnError,
-                       match="Charge on the first virtual leg is not consistent with tensor symmetry."):
+                       match="random_mps: charge on the first virtual leg is not consistent"):
         n_profile = [2, 1.5, 1, 1, 1, 0]
         random_mps_spinless_fermions(config_kwargs, 'Z2', N=5, D_total=4, n=n_profile)
         # for Z2 symmetry, the charge on first virtual leg should be 0 or 1.
 
     with pytest.raises(yastn.YastnError,
-                       match="Random mpo is a zero state. Check parameters, or try running again in this is due to randomness of the initialization."):
+                       match="random_mpo: random mpo is a zero state"):
         ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
-        ops.random_seed(seed=0)  # fix seed
+        ops.random_seed(seed=0)  # fixed seed: for a few seeds, the random MPO is not zero
         I = mps.product_mpo(ops.I(), 100)  # identity MPS
-        mps.random_mpo(I, D_total=1, sigma=4, method='rand')
-
+        mps.random_mpo(I, D_total=1, sigma=5, method='rand')
 
 
 @pytest.mark.parametrize('sym', ['Z2', 'U1'])
@@ -278,6 +279,26 @@ def test_product_mpo_fermionic(config_kwargs, sym):
         ref = mps.generate_mpo(mps.product_mpo(I, N=N), [mps.Hterm(1, list(range(N)), term)])
         H = mps.product_mpo(term)
         assert (H.to_tensor() - ref.to_tensor()).norm() < 1e-12 * ref.to_tensor().norm()
+
+
+def test_conj_keep_virtual_signature(config_kwargs):
+    """ conj() and conjugate_transpose() with keep_virtual_signature=True, for fermionic MPS/MPO with a central block. """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 5
+    I = mps.product_mpo(ops.I(), N)
+    for psi in [mps.random_mps(I, n=2, D_total=4, dtype='complex128'),
+                mps.random_mpo(I, D_total=4, dtype='complex128')]:
+        psi.orthogonalize_site_(2, to='last', normalize=False)  # central block A[pC] is present
+        for f in ['conj', 'conjugate_transpose']:
+            phi = getattr(psi, f)(keep_virtual_signature=True)
+            ref = getattr(psi, f)()
+            # signatures of virtual legs are kept; their charges are flipped, as phi carries the conjugate charge
+            assert all(phi[n].s[ax] == psi[n].s[ax] for n in psi.sweep() for ax in (0, 2))
+            assert phi[phi.pC].s == psi[psi.pC].s
+            phi.absorb_central_(to='last')
+            ref.absorb_central_(to='last')
+            assert (phi.to_tensor() - ref.to_tensor()).norm() < 1e-12 * ref.norm()
+
 
 def test_mixed_dims_mpo_and_transpose(config_kwargs):
     N = 5
@@ -316,6 +337,12 @@ def test_mixed_dims_mpo_and_transpose(config_kwargs):
     assert abs(tmp.imag) < 1e-7
     assert (H.conj().T - H.H).norm() < 1e-12 * H.norm()
     assert (psi_bra.conj() - psi_bra.H).norm() < 1e-12 * psi_bra.norm()
+    #
+    # with keep_virtual_signature=True, the result can be combined with the original MPS/MPO
+    Hc = H.conjugate_transpose(keep_virtual_signature=True)
+    assert all(Hc[n].s[ax] == H[n].s[ax] for n in H.sweep() for ax in (0, 2))
+    assert (H.conj(keep_virtual_signature=True).T - Hc).norm() < 1e-12 * H.norm()
+    assert (Hc.to_tensor() - H.H.to_tensor()).norm() < 1e-12 * H.norm()
     assert (psi_bra.T - psi_bra).norm() < 1e-12 * psi_bra.norm()
     #
     # final tests of transpose
@@ -388,6 +415,9 @@ def test_MpsMpoOBC_copy(config_kwargs):
     assert psi.A is not phi.A and psi is not phi
     assert all(psi[n] is phi[n] for n in psi.A)
 
+    phi = psi.on_bra().shallow_copy()  # shallow copy keeps the flag
+    assert phi.flag == 'on_bra' and not hasattr(psi, 'flag')
+
 
 @pytest.mark.parametrize('N', [6, 1])
 def test_MpsMpoOBC_to_tensor(config_kwargs, N):
@@ -412,6 +442,10 @@ def test_MpsMpoOBC_to_tensor(config_kwargs, N):
         assert (psi - psi2).norm() < 1e-10
         assert psi2.is_canonical(to=to)
 
+    psi2 = mps.mps_from_tensor(tpsi, opts_svd={'tol': 1e-13})  # explicit truncation; canonize = 'first'
+    assert (psi - psi2).norm() < 1e-10
+    assert psi2.is_canonical(to='first')
+
     for to in ['first', 'last']:
         op2 = mps.mpo_from_tensor(top, canonize=to)
         assert (op - op2).norm() < 1e-10
@@ -422,11 +456,13 @@ def test_MpsMpoOBC_to_tensor(config_kwargs, N):
     if N > 1:
         assert all(not op2.is_canonical(to=to) for to in ['first', 'last'])
 
+    with pytest.raises(yastn.YastnError, match="mps_from_tensor: canonize should be"):
+        mps.mps_from_tensor(tpsi, canonize='left')
 
 
 def test_MpoPBC_to_tensor(config_kwargs):
     """ Test turning MPS/MPO into a single tensor and back. """
-    config = yastn.make_config(syn='dense', **config_kwargs)
+    config = yastn.make_config(sym='dense', **config_kwargs)
     op = mps.MpoPBC(N=3)
     op[0] = yastn.rand(config, s=(-1, 1, 1, -1), D=(2, 3, 4, 5))
     op[1] = yastn.rand(config, s=(-1, 1, 1, -1), D=(4, 6, 3, 7))
@@ -443,6 +479,8 @@ def test_MpoPBC_to_tensor(config_kwargs):
     mop = op.to_matrix()
     assert mop.shape == (3, 5)
 
+    with pytest.raises(yastn.YastnError, match="MpoPBC: nr_phys should be 2"):
+        mps.MpoPBC(N=3, nr_phys=1)
 
 
 if __name__ == '__main__':

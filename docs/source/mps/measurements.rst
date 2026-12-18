@@ -26,7 +26,7 @@ of the same or different MPS. Works also for three MPOs.
 Shorthand notation
 ------------------
 
-The above function can be also executed by
+Both functions above can also be executed by
 
 .. autofunction:: yastn.tn.mps.vdot
 
@@ -56,7 +56,19 @@ The entropy is counted in bits, i.e., using base-2 logarithm.
 
 .. automethod:: yastn.tn.mps.MpsMpoOBC.get_entropy
 
+Reduced density matrix
+----------------------
+
+.. autofunction:: yastn.tn.mps.rdm
+.. autofunction:: yastn.tn.mps.rdm_1site
+.. autofunction:: yastn.tn.mps.rdm_2site
+
+Mutual information
+------------------
+
+.. autofunction:: yastn.tn.mps.mutual_information_2site
+
 Sampling
 --------
 
-.. automethod:: yastn.tn.mps.sample
+.. autofunction:: yastn.tn.mps.sample

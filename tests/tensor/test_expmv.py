@@ -107,5 +107,36 @@ def test_expmv_tm(config_kwargs, t, tol):
     assert err < tol
 
 
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_new_blocks(config_kwargs, hermitian, tol=1e-10):
+    """
+    f(v) has blocks absent in v, so the Krylov space is larger than v.size.
+    Regression test: expmv used to cap the Krylov space at v.size and did not converge.
+    """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    L, tau = 40, 4.
+    #
+    # a particle hopping on L sites; site k is the block (k, -k) of a tensor with legs (a, b) and total charge 0
+    A = yastn.Tensor(config=config_U1, s=(1, 1, -1, -1), dtype='complex128')  # legs (a, b, a*, b*)
+    for k in range(L - 1):
+        A.set_block(ts=(k + 1, -k - 1, k, -k), Ds=(1, 1, 1, 1), val=1)
+        A.set_block(ts=(k, -k, k + 1, -k - 1), Ds=(1, 1, 1, 1), val=1)
+    f = lambda x: yastn.tensordot(A, x, axes=((2, 3), (0, 1)))
+    #
+    v = yastn.Tensor(config=config_U1, s=(1, 1), dtype='complex128')
+    v.set_block(ts=(0, 0), Ds=(1, 1), val=1)  # particle on site 0
+    assert v.size == 1
+    #
+    out = yastn.expmv(f, v, -1j * tau, tol=tol, hermitian=hermitian)
+    #
+    Hn = np.diag(np.ones(L - 1), 1) + np.diag(np.ones(L - 1), -1)
+    wn = scipy.linalg.expm(-1j * tau * Hn)[:, 0]
+    legs = {0: yastn.Leg(config_U1, s=1, t=range(L), D=(1,) * L),
+            1: yastn.Leg(config_U1, s=1, t=range(-L + 1, 1), D=(1,) * L)}
+    w = np.fliplr(out.to_numpy(legs=legs)).diagonal()  # charge -k of leg b is at position L - 1 - k
+    assert np.linalg.norm(w - wn) < tol
+    assert out.size > 10  # more blocks than v, and than the default ncv
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

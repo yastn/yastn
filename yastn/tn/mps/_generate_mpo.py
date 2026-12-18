@@ -38,12 +38,13 @@ class Hterm(NamedTuple):
 
     Parameters
     ----------
-    amplitude: number
-        numerical multiplier in front of the operator product.
-    positions: Sequence[int]
-        positions of the local operators :math:`o_i` in the product different than identity.
-    operators: Sequence[yastn.Tensor]
-        local operators in the product that are different than the identity.
+    amplitude : Number
+        Numerical multiplier in front of the operator product.
+    positions : Sequence[int] | int
+        Positions of the local operators :math:`o_i` in the product different than identity.
+        For a single operator, an int can be provided here, together with a single tensor in ``operators``.
+    operators : Sequence[yastn.Tensor] | yastn.Tensor
+        Local operators in the product that are different than the identity.
         *i*-th operator is acting at ``positions[i]``.
         Each operator should have ``ndim=2`` and signature matching local identity.
     """
@@ -71,7 +72,7 @@ def ind_list(el, unique):
     return ind
 
 
-def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
+def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
     r"""
     Generate MPO provided a list of :class:`Hterm`\-s and identity operator ``I``.
 
@@ -86,27 +87,25 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
 
     Parameters
     ----------
-    I: yastn.tn.mps.MpsMpoOBC | yastn.Tensor | Sequence[yastn.Tensor]
+    I : yastn.tn.mps.MpsMpoOBC | yastn.Tensor | Sequence[yastn.Tensor]
         Identity MPO, which specifies local identity operators at each site and the number of sites.
         It is also possible to provide a local identity operator or list of such operators, together with ``N``,
         following the syntax of :meth:`mps.product_mpo<yastn.tn.mps.product_mpo>`.
-
-    terms: Sequence[yastn.tn.mps.Hterm]
-        Product operators making up MPO.
-
-    opts_svd: dict
+    terms : Sequence[yastn.tn.mps.Hterm] | None
+        Product operators making up MPO. If empty, return the identity MPO.
+    opts_svd : dict | None
         Options passed to :meth:`yastn.linalg.svd_with_truncation`.
         The function employs SVD while compressing the MPO bond dimensions.
-        Default ``None`` sets truncation ``tol`` close to the numerical precision,
+        Default ``None`` sets truncation ``tol=1e-13``, close to the numerical precision,
         which typically results in lossless compression.
-
-    N: int
+    N : int | None
         Number of MPO sites.
         If identity MPO is provided, it is overridden by ``I.N``.
 
-    f_map: Sequence[int] | None
-        A map between the site index and its position in the fermionic order.
-        The default is ``None``, in which case fermionic order coincides with the linear order of site indices.
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPO representing the sum of ``terms``.
     """
 
     if not terms:
@@ -155,13 +154,13 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
     f_ordered = lambda s0, s1: s0 <= s1
     signs, sitess, opss, op_patterns = [], [], [], []
     for term in terms:
-        if any(site < 0 or site > N or not isinstance(site, numbers.Integral) for site in term.positions):
+        if any(not isinstance(site, numbers.Integral) or site < 0 or site >= N for site in term.positions):
             raise YastnError("Hterm: positions should be in 0, 1, ..., N-1.")
         if any(op.s != unique_ops[Iind[site]].s for op, site in zip(term.operators, term.positions)):
-            raise YastnError("Hterm: operator should be a Tensor with ndim=2 and signature matching identity I at the corresponding site.")
+            raise YastnError("Hterm: operator should be a Tensor with ndim=2 "
+                             "and signature matching identity I at the corresponding site.")
         #
-        f_positions = term.positions if f_map is None else [f_map[site] for site in term.positions]
-        signs.append(sign_canonical_order(*term.operators, sites=f_positions, f_ordered=f_ordered))
+        signs.append(sign_canonical_order(*term.operators, sites=term.positions, f_ordered=f_ordered))
         sites_ops = sorted(zip(term.positions, term.operators), key=itemgetter(0))
         sites, ops = [], []
         for site, group in groupby(sites_ops, key=itemgetter(0)):
@@ -178,24 +177,21 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
     acc_n_patterns = [[sym.add_charges(*ns[n:]) for n in range(len(ns) + 1)] for ns in n_patterns]
 
     # encoding local operators for each term and each site in range(N)
-    # include information about charges connecing local operators
+    # include information about charges connecting local operators
     mapH = np.zeros((M, N), dtype=np.int64)
     charges_ops = []
     for mH, sites, ind in zip(mapH, sitess, opss):
-        ops, acc_n_pattern, n_pattern = op_patterns[ind], acc_n_patterns[ind], n_patterns[ind]
+        ops, acc_n_pattern = op_patterns[ind], acc_n_patterns[ind]
         ii = 0
         site, tl = sites[ii], acc_n_pattern[ii]
         for n in range(N):
             if n == site:
                 op, tr = ops[ii], acc_n_pattern[ii + 1]
-                f_charge = tr if f_map is None else sym.add_charges(*[nn for st, nn in zip(sites, n_pattern) if f_map[n] < f_map[st]])
-                # fermionic charge to swap
-                mH[n] = ind_list((tl, op, tr, f_charge), charges_ops)
+                mH[n] = ind_list((tl, op, tr, tr), charges_ops)  # the last one is the fermionic charge to swap
                 ii += 1
                 site, tl = sites[ii], acc_n_pattern[ii]
             else:
-                f_charge = tl if f_map is None else sym.add_charges(*[nn for st, nn in zip(sites, n_pattern) if f_map[n] < f_map[st]])
-                mH[n] = ind_list((tl, Iind[n], tl, f_charge), charges_ops)
+                mH[n] = ind_list((tl, Iind[n], tl, tl), charges_ops)
 
     # turn 2-leg local operators into 4-legs local operators that will build MPO
     dressed_ops = []
@@ -205,7 +201,7 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
         op = op.add_leg(axis=1, s=1, t=tr)
         op = op.add_leg(axis=0, s=-1, t=tl)
         dressed_ops.append(op)
-        assert op.n == sym.zero(), "Should not have happen if charges are correctly added."
+        assert op.n == sym.zero(), "Should not happen if charges are correctly added."
 
     # is a product state
     if M == 1:
@@ -248,16 +244,10 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None, f_map=None) -> MpsMpoOBC:
             tmp = i2bs[t2bs[n][mapH0[rr]]]
             tmp[ii] = len(tmp)
 
-        i1bs = {t: 0 for t in t1bs[n].values()}
-        for ii, rr in enumerate(mapH0):
-            i1bs[t1bs[n][rr]] += 1
-
-        # leg1 = Leg(config, s=-1, t=list(i1bs.keys()), D=list(i1bs.values()))
         leg2 = Leg(config, s=1, t=list(i2bs.keys()), D=[len(x) for x in i2bs.values()])
         leg3 = basis[n].get_legs(axes=0).conj()
 
         reshape = []
-        #zeros(config=config, legs=[leg1, leg2, leg3])
 
         li = {x: -1 for x in t1bs[n].values()}
         for bl, br in zip(mapH0, iind):
