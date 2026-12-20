@@ -261,7 +261,7 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
         reshapes.append((leg2, leg3, sorted(reshape)))
 
     amplitudes = [term.amplitude * sign for term, sign in zip(terms, signs)]
-    dtype = 'complex128' if any(isinstance(a, complex) for a in amplitudes) else config.default_dtype
+    dtype = 'complex128' if any(isinstance(a, numbers.Complex) and not isinstance(a, numbers.Real) for a in amplitudes) else config.default_dtype
     J = Tensor(config=config, s=(-1, 1), dtype=dtype)
     J.set_block(ts=(tleft, tleft), Ds=(1, M), val=amplitudes)
 
@@ -272,7 +272,7 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
     for n in O.sweep():
         leg1 = J.get_legs(axes=0)
         leg2, leg3, reshape = reshapes[n]
-        nJ = zeros(config=config, legs=[leg1, leg2, leg3], dtype=dtype)
+        nJ = zeros(config=config, legs=[leg1, leg2, leg3], dtype=J.yastn_dtype)
         for (lt, rt, ft), group in groupby(reshape, key=itemgetter(0)):
             if lt in leg1.t:
                 Jblock = J[lt + lt]

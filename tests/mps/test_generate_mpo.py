@@ -201,5 +201,30 @@ def test_generate_mpo_vs_fkron(config_kwargs):
     assert (O.to_tensor() - Q).norm() < 1e-12
 
 
+def test_generate_mpo_complex_operator(config_kwargs):
+    """ complex operators with real amplitudes give a complex MPO """
+    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+    H = ops.z() + 0.4 * ops.y()  # complex Hermitian operator
+    I = mps.product_mpo(ops.I(), N=3)
+
+    for terms in ([mps.Hterm(1.0, [1], [H])],  # single term
+                  [mps.Hterm(1.0, [n], [H]) for n in range(3)] + [mps.Hterm(0.5, [0, 2], [H, H])]):
+        O = mps.generate_mpo(I, terms)
+        ref_terms = [mps.Hterm(term.amplitude + 0j, term.positions, term.operators) for term in terms]
+        Oref = mps.generate_mpo(I, ref_terms)
+        assert O.to_tensor().yastn_dtype == 'complex128'
+        assert (O.to_tensor() - Oref.to_tensor()).norm() < 1e-12
+
+    # all real stays real
+    O = mps.generate_mpo(I, [mps.Hterm(1.0, [n], [ops.z()]) for n in range(3)])
+    assert all(O[n].yastn_dtype == 'float64' for n in O.sweep())
+
+    # numpy complex amplitude
+    O = mps.generate_mpo(I, [mps.Hterm(np.complex64(1j), [n], [ops.z()]) for n in range(3)])
+    assert all(O[n].yastn_dtype == 'complex128' for n in O.sweep())
+    Oref = mps.generate_mpo(I, [mps.Hterm(1j, [n], [ops.z()]) for n in range(3)])
+    assert (O - Oref).norm() < 1e-6
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
