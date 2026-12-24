@@ -23,6 +23,7 @@ from typing import NamedTuple, TYPE_CHECKING
 
 import numpy as np
 from .._profile import nsys_profile
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 from ._auxiliary import _struct, _flatten, _clear_axes, _unpack_legs, get_blocks, _product_indices
 from ._auxiliary import find_matching_indices, get_trimmed_struct, convert_to_tuples_and_slices
@@ -231,7 +232,7 @@ def _fuse_blocks(config, data, struct, axes, struct_sub=None, connector_first=Tr
     return data, struct_mrg, tuple(hfs)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_fuse_hard(sym, struct, axes, legs_sub=None, connector_first=True, lazy_threshold=None):
     r"""Prepare backend metadata for hard-fusing the selected legs."""
@@ -457,7 +458,7 @@ def _unfuse_blocks(config, data, struct, axes, hfsm, return_hfs=False, lazy_thre
     return data, struct
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
     r"""Prepare backend metadata for hard-unfusing the selected legs."""
@@ -526,7 +527,7 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
 #  =========== masks ======================
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_mask(sym, struct, mask_t, mask_D, axis):
     r"""Prepare backend metadata and the resulting tensor structure for masking."""
     leg_a = struct.legs[axis]
@@ -620,7 +621,7 @@ def _embed_tensor(a, legs, legs_new):
 #  =========== auxiliary functions handling fusion logic ======================
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _leg_structure_combine_charges_prod(sym, legs_in, t_out, s_out):
     r"""
     Combine effective charges and dimensions from a list of charges and dimensions for a few legs,
@@ -762,7 +763,7 @@ def _mask_falsify_mismatches_(ms1, ms2):
     return ms1, ms2
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _masks_hfs_intersection(sym, lega, legb, hfa, hfb):
     r"""
     Calculate two masks that project onto intersection of two spaces.
@@ -783,16 +784,15 @@ def _masks_hfs_intersection(sym, lega, legb, hfa, hfb):
     msk_a = [{t: np.ones(D, dtype=bool) for t, D in zip(hfa.legs[i].t, hfa.legs[i].D)} for i, l in enumerate(tree[1:]) if l == 1]
     msk_b = [{t: np.ones(D, dtype=bool) for t, D in zip(hfb.legs[i].t, hfb.legs[i].D)} for i, l in enumerate(tree[1:]) if l == 1]
 
-    keeped_ts, keeped_Ds = [], []
-    for ma0, ma1 in zip(msk_a, msk_b):
-        keeped_t, keeped_D = [], []
-        for t in set(ma0) & set(ma1):
-            if ma0[t].size != ma1[t].size:
-                raise YastnError('Bond dimensions of fused legs do not match.')
-            keeped_t.append(t)
-            keeped_D.append(ma0[t].size)
-        keeped_ts.append(tuple(keeped_t))
-        keeped_Ds.append(tuple(keeped_D))
+    # intersected original legs (leafs) and their (trivial) fusion data
+    leafs_s = [leg.s for leg, l in zip(hfa.legs, tree[1:]) if l == 1]
+    legs_k, hfs_k = [], []
+    for ma0, ma1, s in zip(msk_a, msk_b, leafs_s):
+        t_k = tuple(sorted(set(ma0) & set(ma1)))
+        if any(ma0[t].size != ma1[t].size for t in t_k):
+            raise YastnError('Bond dimensions of fused legs do not match.')
+        legs_k.append(LegBasic(s=s, t=t_k, D=tuple(ma0[t].size for t in t_k)))
+        hfs_k.append(_Fusion())
         _mask_falsify_mismatches_(ma0, ma1)
 
     # lists to be consumed during parsing of the tree
@@ -800,7 +800,7 @@ def _masks_hfs_intersection(sym, lega, legb, hfa, hfb):
     legsa = [lega.trim(teff)] + list(hfa.legs)
     legsb = [legb.trim(teff)] + list(hfb.legs)
 
-    # parse the tree, building masks
+    # parse the tree, building masks and fusion data of the intersection
     while len(tree) > 1:
         it, io, no = _tree_cut_contiguous_leafs_(tree)
         # Remove original leafs to be fused; collect info for fusion
@@ -809,32 +809,38 @@ def _masks_hfs_intersection(sym, lega, legb, hfa, hfb):
         legs_in_b = tuple(legsb.pop(it) for _ in range(no))
         ms_a = [msk_a.pop(io) for _ in range(no)]
         ms_b = [msk_b.pop(io) for _ in range(no)]
+        legs_in_k = tuple(legs_k.pop(io) for _ in range(no))
+        hfs_in_k = [hfs_k.pop(io) for _ in range(no)]
+        # it - 1 is the index of new fused space in the tree
+        s_out = legsa[it - 1].s
         assert op[it - 1] in 'sp', 'Sanity check. Contact developers.'
         if op[it - 1] == 'p':
-            ls_a = _leg_structure_combine_charges_prod(sym, legs_in_a, legsa[it - 1].t, legsa[it - 1].s)
+            ls_a = _leg_structure_combine_charges_prod(sym, legs_in_a, legsa[it - 1].t, s_out)
             ls_b = _leg_structure_combine_charges_prod(sym, legs_in_b, legsb[it - 1].t, legsb[it - 1].s)
             ma = _merge_masks_prod(sym, ls_a, ms_a)
             mb = _merge_masks_prod(sym, ls_b, ms_b)
-            legs_in = tuple(LegBasic(s=leg.s, t=t, D=D) for leg, t, D in zip(legsa, keeped_ts[:no], tuple(keeped_Ds[:no])))
-            reduced_ls = _leg_structure_combine_charges_prod(sym, legs_in, legsa[it - 1].t, legsa[it - 1].s)
+            t_out = tuple(sorted(set(legsa[it - 1].t) & set(legsb[it - 1].t)))
+            ls_k = _leg_structure_combine_charges_prod(sym, legs_in_k, t_out, s_out)
+            hf_k = _combine_hfs_prod(hfs_in_k, legs_in_k)
         else:  # op[it - 1] == 's':
             ls_a = _leg_structure_combine_charges_sum(legs_in_a)
             ls_b = _leg_structure_combine_charges_sum(legs_in_b)
             ma = _merge_masks_sum(ls_a, ms_a)
             mb = _merge_masks_sum(ls_b, ms_b)
-            legs_in = tuple(LegBasic(s=leg.s, t=t, D=D) for leg, t, D in zip(legsa, keeped_ts[:no], tuple(keeped_Ds[:no])))
-            reduced_ls = _leg_structure_combine_charges_sum(legs_in)
+            ls_k = _leg_structure_combine_charges_sum(legs_in_k)
+            hf_k = _combine_hfs_sum(hfs_in_k, legs_in_k)
         _mask_falsify_mismatches_(ma, mb)
         msk_a.insert(io, ma)
         msk_b.insert(io, mb)
+        legs_k.insert(io, LegBasic(s=s_out, t=ls_k.t, D=ls_k.D))
+        hfs_k.insert(io, hf_k)
+    # Only the final leaf is left in msk_a, msk_b, and hfs_k
 
-        keeped_ts.insert(0, reduced_ls.t)
-        keeped_Ds.insert(0, reduced_ls.D)
-    # Only the final leaf is left in msks[0] and msks[1]
-
-    legs = tuple(LegBasic(s=leg.s, t=t, D=D) for leg, t, D in zip(hfa.legs, tuple(keeped_ts[1:]), tuple(keeped_Ds[1:])))
-    new_hfa = _Fusion(tree=hfa.tree, op=hfa.op, legs=legs)
-    new_hfb = _Fusion(tree=hfb.tree, op=hfb.op, legs=legs)
+    new_hfa = hfs_k.pop()
+    assert new_hfa.tree == hfa.tree and new_hfa.op == hfa.op, 'Sanity check. Contact developers.'
+    # hfb has the same fusion tree; keep its own signatures
+    legs_b = tuple(LegBasic(s=lb.s, t=lk.t, D=lk.D) for lk, lb in zip(new_hfa.legs, hfb.legs))
+    new_hfb = _Fusion(tree=hfb.tree, op=hfb.op, legs=legs_b)
     return msk_a.pop(), msk_b.pop(), new_hfa, new_hfb
 
 

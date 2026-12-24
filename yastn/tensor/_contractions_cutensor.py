@@ -32,6 +32,7 @@ from functools import lru_cache
 import numpy as np
 
 from .._profile import nsys_profile, nvtx_range
+from .._cache_registry import DEFAULT_CACHE_SIZE
 from ._auxiliary import (get_blocks, hash_blocks,
                          _struct, HashedMask, get_blocks_charges_all, find_matching_indices)
 from ._contractions import (_convert_bl_for_cutensor, _cutensor_meta,)
@@ -195,7 +196,7 @@ def _find_matching_indices_gpu(tset1, tset2, both=True, device=None, backend=Non
 # --- v3-local copies of the trimming path (shared versions in _contractions / _auxiliary are
 # --- left untouched); the only change is find_matching_indices -> _find_matching_indices_gpu.
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _get_trimmed_struct_engine_gpu(sym, taxes_full, saxes, n, mask, taxes_sub, device, backend_id):
     backend = import_backend(backend_id)
@@ -280,7 +281,7 @@ def _get_blocks_and_subslices_gpu(sym, struct_sub, struct_full, device, backend)
     return bl, slc
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, 
                                  lazy_threshold:float=None, device:str=None, backend_id:str=None):

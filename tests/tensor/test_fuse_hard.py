@@ -467,6 +467,62 @@ def test_auxiliary_merging_functions(config_kwargs):
     assert (new_mf1, new_mf2, new_mf3) == new_mfs
 
 
+def test_hard_intersection_fusion_data(config_kwargs):
+    """
+    Fusion data returned by _masks_hfs_intersection, for nested hard fusions of legs with different
+    charge content, matches the one of a tensor built directly from the intersected legs.
+    """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    intersection = yastn.tensor._merging._masks_hfs_intersection
+    X = yastn.Leg(config_U1, s=-1, t=tuple(range(-8, 9)), D=(1,) * 17)  # all blocks are present
+
+    def leg(t, D):
+        return yastn.Leg(config_U1, s=1, t=t, D=D)
+
+    La = [leg((-1, 0, 1), (1, 2, 1)), leg((0, 1), (2, 3)), leg((0, 2), (1, 2)), leg((-1, 0), (2, 1)), leg((0, 1, 2), (1, 1, 1))]
+    Lb = [leg((0, 1, 2), (2, 1, 3)), leg((-1, 0, 1), (4, 2, 3)), leg((0, 1, 2), (1, 5, 2)), leg((-1, 0), (2, 1)), leg((1, 2), (1, 1))]
+    Lc = [leg((0, 1), (2, 1)), leg((0, 1), (2, 3)), leg((0, 2), (1, 2)), leg((-1, 0), (2, 1)), leg((1, 2), (1, 1))]
+
+    def fused(legs, tree):
+        T = yastn.rand(config_U1, legs=legs + [X])
+        if tree == 'pp':  # ((o, o), (o, o), o)
+            T = T.fuse_legs(axes=((0, 1), (2, 3), 4, 5), mode='hard')
+            return T.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
+        # tree == 'nested':  (o, ((o, o), o), o)
+        T = T.fuse_legs(axes=(0, (1, 2), 3, 4, 5), mode='hard')
+        T = T.fuse_legs(axes=(0, (1, 2), 3, 4), mode='hard')
+        return T.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
+
+    for tree in ('pp', 'nested'):
+        a, b, c = fused(La, tree), fused(Lb, tree).conj(), fused(Lc, tree)
+        _, _, hfa, hfb = intersection(config_U1.sym, a.struct.legs[0], b.struct.legs[0], a.hfs[0], b.hfs[0])
+        assert hfa == c.hfs[0]
+        assert hfb == c.conj().hfs[0]
+        # contraction of the fused legs agrees with the one of unfused legs
+        r = yastn.tensordot(a, b, axes=(0, 0))
+        au, bu = a.unfuse_legs(axes=0), b.unfuse_legs(axes=0)
+        nf = au.ndim - 1
+        ref = yastn.tensordot(au, bu, axes=(tuple(range(nf)), tuple(range(nf))))
+        while ref.ndim != 2:
+            au, bu = au.unfuse_legs(axes=tuple(range(nf))), bu.unfuse_legs(axes=tuple(range(nf)))
+            nf = au.ndim - 1
+            ref = yastn.tensordot(au, bu, axes=(tuple(range(nf)), tuple(range(nf))))
+        assert (r - ref).norm() < tol
+
+    # leg being a direct sum of (o, o) and o
+    def summed(l0, l1, l2):
+        A = yastn.rand(config_U1, legs=[l0, l1, X]).fuse_legs(axes=((0, 1), 2), mode='hard')
+        B = yastn.rand(config_U1, legs=[l2, X])
+        return yastn.block({(0,): A, (1,): B}, common_legs=(1,))
+
+    a = summed(leg((0, 1), (1, 2)), leg((0, 1), (2, 1)), leg((-1, 0, 2), (1, 2, 1)))
+    b = summed(leg((1, 2), (2, 3)), leg((-1, 0, 1), (1, 2, 1)), leg((0, 2), (2, 1))).conj()
+    c = summed(leg((1,), (2,)), leg((0, 1), (2, 1)), leg((0, 2), (2, 1)))
+    _, _, hfa, hfb = intersection(config_U1.sym, a.struct.legs[0], b.struct.legs[0], a.hfs[0], b.hfs[0])
+    assert hfa == c.hfs[0]
+    assert hfb == c.conj().hfs[0]
+
+
 def test_fuse_hard_dense(config_kwargs):
     # for dense
     config_dense = yastn.make_config(sym='none', **config_kwargs)

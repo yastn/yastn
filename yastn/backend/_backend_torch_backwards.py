@@ -21,7 +21,7 @@ import numpy as np
 import torch
 
 from .._profile import nsys_profile
-from .._cache_registry import register_cache
+from .._cache_registry import DEFAULT_CACHE_SIZE, register_cache
 
 from .linalg.torch_svd_gesdd import SVDGESDD
 from .linalg.torch_svds_scipy import SVDS_SCIPY
@@ -419,7 +419,7 @@ def _strides1(D):
 
 
 @register_cache
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def pack_transpose_and_merge_params(order, meta, size_in):
     r"""

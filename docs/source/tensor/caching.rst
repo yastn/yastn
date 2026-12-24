@@ -31,6 +31,31 @@ Controlling the caches
 
 .. autofunction:: yastn.get_cache_info
 
+Default size
+------------
+
+Every metadata cache, the backend-side ones included, is built with the same ``maxsize``,
+read once when YASTN is imported:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 14 54
+
+   * - Variable
+     - Default
+     - Effect
+   * - ``YASTN_DEFAULT_CACHE_SIZE``
+     - ``1024``
+     - ``maxsize`` of every metadata cache, and the size a bare :func:`yastn.set_cache_maxsize`
+       restores. ``0`` switches caching off; ``none`` makes the caches unbounded.
+
+A negative or non-integer value is reported through :mod:`warnings` and ``1024`` is used
+instead. :func:`yastn.set_cache_maxsize` acts on the calling process only, whereas the
+variable is inherited by every process that imports YASTN — in particular by the spawned
+workers of the distributed CTM — which makes it the way to size their caches::
+
+    export YASTN_DEFAULT_CACHE_SIZE=none
+
 Reading the statistics
 ----------------------
 
@@ -66,9 +91,9 @@ The entries, grouped by the area they serve:
    * - Fusion
      - ``fuse_hard``, ``unfuse_hard``, ``intersect_hfs``, ``combine_leg_structure``
    * - Contraction
-     - ``tensordot_f2m``, ``tensordot_fc``, ``tensordot_nf``, ``tensordot_cutensor_cpu``,
-       ``tensordot_cutensor_gpu``, ``broadcast``, ``mask``, ``trace``, ``vdot``,
-       ``swap_gate``, ``swap_gate_charge``, ``ncon``
+     - ``tensordot_f2m``, ``tensordot_fc``, ``tensordot_nf``, ``match_legs_tensordot``,
+       ``tensordot_cutensor_cpu``, ``tensordot_cutensor_gpu``, ``broadcast``, ``mask``,
+       ``trace``, ``vdot``, ``swap_gate``, ``swap_gate_charge``, ``ncon``
    * - Algebra
      - ``addition``
    * - Block structure
