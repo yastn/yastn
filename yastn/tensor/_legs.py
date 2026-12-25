@@ -400,6 +400,7 @@ def legs_union(*legs) -> Leg:
         nsym = legs[0].sym.NSYM
         t = tuple(sorted(set.union(*(set(leg.t) for leg in legs))))
         Dt = [tuple(leg[x[n * nsym: (n + 1) * nsym]] for n, leg in enumerate(new_legs)) for x in t]
+        Dt = np.array(Dt, dtype=np.int64).reshape((len(t), len(new_legs)))  # t can be empty
         D = tuple(np.prod(Dt, axis=1, dtype=np.int64).tolist())
         return LegMeta(sym=legs[0].sym, s=legs[0].s, t=t, D=D, mf=legs[0].mf, legs=new_legs)
     raise YastnError('All arguments of legs_union should have consistent fusions.')

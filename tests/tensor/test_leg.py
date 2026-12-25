@@ -189,6 +189,28 @@ def test_leg_meta_fusion(config_kwargs):
     assert not ll[0].are_consistent(leg)
 
 
+def test_leg_meta_fusion_no_charges(config_kwargs):
+    """ union of meta-fused legs of a tensor without blocks """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.ones(config=config_U1, legs=[leg, leg, leg.conj(), leg.conj()])
+    b = a.remove_zero_blocks(atol=2)  # removes all blocks
+    assert b.size == 0
+
+    # single and nested meta-fusion
+    a1, b1 = [x.fuse_legs(axes=((0, 1), (2, 3)), mode='meta') for x in (a, b)]
+    a2, b2 = [x.fuse_legs(axes=(0, (1, 2), 3), mode='meta').fuse_legs(axes=((0, 1), 2), mode='meta') for x in (a, b)]
+    for af, bf in [(a1, b1), (a2, b2)]:
+        la, lb = af.get_legs(axes=0), bf.get_legs(axes=0)
+        assert lb.t == () and lb.D == ()
+        assert yastn.legs_union(lb, lb) == lb
+        assert yastn.legs_union(la, lb) == yastn.legs_union(lb, la) == la
+
+    # legs_union is used in to_numpy
+    assert b1.to_numpy(legs=dict(enumerate(b1.get_legs()))).shape == (0, 0)
+    assert b1.to_numpy(legs=dict(enumerate(a1.get_legs()))).shape == (25, 25)
+
+
 def test_leg_hard_fusion(config_kwargs):
     """ legs with hard fusion """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
