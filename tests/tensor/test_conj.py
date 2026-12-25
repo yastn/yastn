@@ -157,6 +157,50 @@ def test_switch_signature(config_kwargs, remove_blocks):
         # Cannot flip charges of a diagonal tensor. Use diag() first.
 
 
+def test_switch_signature_meta_fusion(config_kwargs):
+    """ switch_signature supports meta-fused legs, including those containing hard-fused ones. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 2), D=(1, 2, 3))
+    a = yastn.rand(config=config_U1, n=1, legs=[leg, leg, leg.conj(), leg.conj(), leg])
+
+    b = a.fuse_legs(axes=(3, (4, 0), (2, 1)), mode='meta')
+    c = a.fuse_legs(axes=(3, (4, 0), 2, 1), mode='hard').fuse_legs(axes=(0, (1, 2), 3), mode='meta')
+    c = c.transpose(axes=(2, 1, 0))
+    # legs of a that get switched, for given axes of b and c
+    for x, axes, axes_a in ((b, 0, (3,)), (b, 1, (4, 0)), (b, (2, 0), (1, 2, 3)), (b, 'all', 'all'),
+                            (c, 0, (1,)), (c, 1, (4, 0, 2)), (c, (1, 2), (4, 0, 2, 3)), (c, 'all', 'all')):
+        y = x.switch_signature(axes=axes)
+        assert y.is_consistent()
+        assert y.mfs == x.mfs
+        assert y.n == x.n
+        assert (y.switch_signature(axes=axes) - x).norm() < tol
+        #
+        ref = a.switch_signature(axes=axes_a)
+        assert (y.s != x.s) and (ref.s != a.s)
+        if x is b:
+            ref = ref.transpose(axes=(3, 4, 0, 2, 1))
+            y = y.unfuse_legs(axes=(1, 2))
+        else:
+            ref = ref.transpose(axes=(1, 4, 0, 2, 3))
+            y = y.unfuse_legs(axes=1).unfuse_legs(axes=1)
+        assert y.get_legs() == ref.get_legs()
+        assert (y - ref).norm() < tol
+
+
+def test_switch_signature_dense(config_kwargs):
+    """ switch_signature for a tensor with no symmetry changes only signatures. """
+    config_dense = yastn.make_config(sym='none', **config_kwargs)
+    a = yastn.rand(config=config_dense, s=(1, -1, 1), D=(2, 3, 4))
+    b = a.switch_signature(axes=(0, 1))
+    assert b.is_consistent()
+    assert b.s == (-1, 1, 1)
+    assert np.allclose(a.to_numpy(), b.to_numpy())
+    #
+    c = a.fuse_legs(axes=((0, 1), 2), mode='hard').switch_signature(axes=0)
+    assert c.s == (-1, 1)
+    assert (c.unfuse_legs(axes=0) - b).norm() < tol
+
+
 def test_conj_Z2xU1(config_kwargs):
     #
     # create random complex-valued symmetric tensor with symmetry Z2 x U1

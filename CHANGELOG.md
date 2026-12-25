@@ -1,3 +1,7 @@
+25-12-2026
+- `Tensor.switch_signature` supports meta-fused legs.
+
+
 15-11-2026
 - new `to_nonsymmetric(native=False, key=None)` for `mps.MpsMpoOBC`/`MpoPBC`, `fpeps.Peps`, `fpeps.EnvCTM`
   and `fpeps.EnvBoundaryMPS`, converting all tensors with `Tensor.to_nonsymmetric`. Hard-fused physical legs

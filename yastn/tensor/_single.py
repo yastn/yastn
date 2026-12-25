@@ -346,7 +346,7 @@ def flip_charges(a, axes=None) -> 'Tensor':
 def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
     r"""
     Flip signature (and hence also charges) on specified legs.
-    This function supports flipping signature of hard-fused legs.
+    This function supports flipping signature of hard-fused and meta-fused legs.
 
     Parameters
     ----------
@@ -366,12 +366,15 @@ def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
     if len(axes)==0: return a
     if not (all([type(x)==int for x in axes]) and len(set(axes))==len(axes)):
         raise YastnError("Invalid axes: all elements must be integers and no repeating axes are allowed.")
+    mfs = a.mfs
+    axes, = _unpack_axes(mfs, axes)
+    a = a._replace(mfs=None)  # operate on native legs; meta-fusions are restored at the end
     def _conj_completion(leg):
         # new leg with sectors from both leg and leg.conj()
         # case leg is not fused:
         if not leg.is_fused():
             tDconj= np.array(leg.t, dtype=np.int64)
-            tDconj= a.config.sym.fuse(tDconj.reshape((-1,1,leg.sym.NSYM)), (leg.s,), -leg.s)
+            tDconj= a.config.sym.fuse(tDconj.reshape((len(leg.t), 1, leg.sym.NSYM)), (leg.s,), -leg.s)
             tDconj= tuple(map(tuple, tDconj))
             tDs= dict(zip(tDconj, leg.D))
             return Leg(a.config.sym, -leg.s, t= tuple(tDs.keys()), D= tuple(tDs.values()))
@@ -380,7 +383,8 @@ def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
     symbols_1j= tuple(eye(a.config, legs=(a.get_legs(x).conj(), _conj_completion(a.get_legs(x))), isdiag=False) for x in axes)
     outi_a= [i+1 if i in axes else -(i+1) for i in range(len(a.get_legs()))] # shift by 1 to avoid 0,0 ambiguity
     contractedi= [[x+1,-(x+1)] for x in axes ]
-    return ncon( (a,)+symbols_1j, [outi_a,]+contractedi )
+    out = ncon((a,) + symbols_1j, [outi_a,] + contractedi)
+    return out._replace(mfs=mfs)
 
 
 def drop_leg_history(a, axes=None) -> 'Tensor':
