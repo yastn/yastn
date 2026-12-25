@@ -452,6 +452,9 @@ def to_nonsymmetric(a, legs=None, native=False, key=None) -> 'Tensor':
         YASTN structure is redundant since resulting tensor is effectively just
         a single dense block. To obtain this single dense block directly, use :meth:`yastn.Tensor.to_dense`.
 
+    .. note::
+        For a diagonal tensor, the result is diagonal, unless ``legs`` make its two legs different.
+
     Parameters
     ----------
     legs : dict[int, yastn.Leg]
@@ -480,6 +483,8 @@ def to_nonsymmetric(a, legs=None, native=False, key=None) -> 'Tensor':
             a = _embed_tensor(a, legs_a, legs_new)  # mask needed
         for n, leg in legs_new.items():
             legs_a[n] = leg
+        if a.isdiag and legs_a[0] != legs_a[1].conj():  # a rectangular matrix
+            a = a.diag()
 
     legs_n = []  # native legs
     legs_m = []  # number of legs forming LegMeta

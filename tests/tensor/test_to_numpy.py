@@ -135,6 +135,33 @@ def test_to_nonsymmetric_diag(config_kwargs):
     assert pytest.approx(an.trace().item(), rel=tol) == np.trace(da)
 
 
+def test_to_nonsymmetric_diag_legs(config_kwargs):
+    """ extra charges on one or both legs of a diagonal tensor """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.rand(config=config_U1, isdiag=True, legs=yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2)))
+    l0 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 1, 2))
+    l1 = yastn.Leg(config_U1, s=-1, t=(0, 1, 2), D=(1, 2, 4))
+    na = a.to_numpy()
+
+    for legs, shape, slcs in [({0: l0}, (6, 3), (slice(3, 6), slice(0, 3))),
+                              ({1: l1}, (3, 7), (slice(0, 3), slice(0, 3))),
+                              ({0: l0, 1: l1}, (6, 7), (slice(3, 6), slice(0, 3))),
+                              ({0: l0, 1: l0.conj()}, (6, 6), (slice(3, 6), slice(3, 6)))]:
+        ref = np.zeros(shape)
+        ref[slcs] = na
+        assert np.array_equal(a.to_numpy(legs=legs), ref)
+        for key in (None, "reverse"):
+            assert np.array_equal(a.to_numpy(legs=legs, key=key), a.diag().to_numpy(legs=legs, key=key))
+        # swapping legs of a diagonal tensor
+        legsT = {1 - n: leg for n, leg in legs.items()}
+        assert np.array_equal(a.transpose(axes=(1, 0)).to_numpy(legs=legsT), ref.T)
+        #
+        an = a.to_nonsymmetric(legs=legs)
+        assert an.is_consistent()
+        assert an.get_shape() == shape
+        assert an.isdiag == (shape[0] == shape[1])  # it is not diagonal, if legs do not match
+
+
 def test_to_nonsymmetric_basic(config_kwargs):
     """ test to_nonsymmetric() """
     # dense to dense (trivial)
