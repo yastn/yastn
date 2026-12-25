@@ -561,6 +561,53 @@ def test_add_transposed_mask_needed(config_kwargs):
             assert (r.unfuse_legs(axes=(0, 1, 2)) - ref.transpose(axes=axes)).norm() < tol
 
 
+def test_block_leg_with_lost_charge(config_kwargs):
+    """
+    Leg resulting from block() can lose a charge, e.g., in a contraction, while its fusion data still include that charge.
+    Test operations that require masks for such a leg, and for its product with another leg.
+    """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+
+    def leg(t, D, s=1):
+        return yastn.Leg(config_U1, s=s, t=t, D=D)
+
+    X = leg((-2, -1, 0, 1, 2), (1, 2, 2, 2, 1), s=-1)
+    P = yastn.ones(config_U1, legs=[leg((0, 2), (2, 1)), leg((0, 2), (2, 1), s=-1)])  # removes charge 1
+
+    a0, a1 = [yastn.rand(config_U1, legs=[l, X]) for l in (leg((0, 1), (2, 1)), leg((0, 1, 2), (1, 3, 2)))]
+    b0, b1 = [yastn.rand(config_U1, legs=[l, X]) for l in (leg((0, 1), (2, 1)), leg((0, 1), (1, 3)))]
+    a = yastn.block({(0,): a0, (1,): a1}, common_legs=(1,)) @ P
+    b = yastn.block({(0,): b0, (1,): b1}, common_legs=(1,))
+    a0, a1 = a0 @ P, a1 @ P
+    assert a.get_legs(axes=0).t == ((0,), (2,))  # charge 1 is lost
+    assert b.get_legs(axes=0).t == ((0,), (1,))
+
+    # contraction over a block leg is a sum of contractions of individual blocks
+    ab = yastn.tensordot(a0, b0, axes=(0, 0), conj=(0, 1)) + yastn.tensordot(a1, b1, axes=(0, 0), conj=(0, 1))
+    assert (yastn.tensordot(a, b, axes=(0, 0), conj=(0, 1)) - ab).norm() < tol
+
+    # block leg fused with another leg
+    c = yastn.rand(config_U1, legs=[leg((0, 1, 2), (1, 2, 1)), X])
+    d = yastn.rand(config_U1, legs=[leg((0, 1), (1, 2)), X])
+    ac = yastn.tensordot(a, c, axes=((), ())).fuse_legs(axes=((0, 2), 1, 3), mode='hard')
+    bd = yastn.tensordot(b, d, axes=((), ())).fuse_legs(axes=((0, 2), 1, 3), mode='hard')
+    cd = yastn.tensordot(c, d, axes=(0, 0), conj=(0, 1))
+    ref = yastn.tensordot(ab, cd, axes=((), ())).transpose(axes=(0, 2, 1, 3))
+    assert ref.norm() > tol
+    assert (yastn.tensordot(ac, bd, axes=(0, 0), conj=(0, 1)) - ref).norm() < tol
+    #
+    r = ac + bd
+    assert r.is_consistent()
+    assert (r.unfuse_legs(axes=0) - ac.unfuse_legs(axes=0) - bd.unfuse_legs(axes=0)).norm() < tol
+    assert abs(yastn.vdot(r, r) - yastn.vdot(ac, ac) - yastn.vdot(bd, bd) - 2 * yastn.vdot(ac, bd).real) < tol * yastn.vdot(r, r).real
+
+    # union does not reintroduce a charge that is not present in any of the legs
+    e = b @ yastn.ones(config_U1, legs=[leg((0,), (2,)), leg((0,), (2,), s=-1)])
+    union = yastn.legs_union(a.get_legs(axes=0), e.get_legs(axes=0))
+    assert union.t == ((0,), (2,))
+    assert union.D == (3, 2)
+
+
 def test_fuse_hard_dense(config_kwargs):
     # for dense
     config_dense = yastn.make_config(sym='none', **config_kwargs)

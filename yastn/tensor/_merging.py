@@ -662,10 +662,10 @@ def _leg_structure_combine_charges_prod(sym, legs_in, t_out, s_out):
     return _leg_structure_merge(teff, tlegs, Deff, Dlegs)
 
 
-def _leg_structure_combine_charges_sum(legs_in, pos=None):
+def _leg_structure_combine_charges_sum(legs_in, t_out, pos=None):
     r"""
     Combine effective charges and dimensions from a list of charges and dimensions for a few legs,
-    forming direct sum of spaces.
+    forming direct sum of spaces. Only charges present in t_out are kept.
     """
     t_in = [leg.t for leg in legs_in]
     D_in = [leg.D for leg in legs_in]
@@ -675,10 +675,11 @@ def _leg_structure_combine_charges_sum(legs_in, pos=None):
     teff, plegs, Deff, Dlegs = [], [], [], []
     for n, tns, Dns in zip(pos, t_in, D_in):
         for tn, Dn in zip(tns, Dns):
-            plegs.append(n)
-            teff.append(tn)
-            Deff.append(Dn)
-            Dlegs.append((Dn,))
+            if tn in t_out:
+                plegs.append(n)
+                teff.append(tn)
+                Deff.append(Dn)
+                Dlegs.append((Dn,))
     return _leg_structure_merge(teff, plegs, Deff, Dlegs)
 
 
@@ -817,21 +818,21 @@ def _masks_hfs_intersection(sym, lega, legb, hfa, hfb):
         hfs_in_k = [hfs_k.pop(io) for _ in range(no)]
         # it - 1 is the index of new fused space in the tree
         s_out = legsa[it - 1].s
+        t_out = tuple(sorted(set(legsa[it - 1].t) & set(legsb[it - 1].t)))
         assert op[it - 1] in 'sp', 'Sanity check. Contact developers.'
         if op[it - 1] == 'p':
             ls_a = _leg_structure_combine_charges_prod(sym, legs_in_a, legsa[it - 1].t, s_out)
             ls_b = _leg_structure_combine_charges_prod(sym, legs_in_b, legsb[it - 1].t, legsb[it - 1].s)
             ma = _merge_masks_prod(sym, ls_a, ms_a)
             mb = _merge_masks_prod(sym, ls_b, ms_b)
-            t_out = tuple(sorted(set(legsa[it - 1].t) & set(legsb[it - 1].t)))
             ls_k = _leg_structure_combine_charges_prod(sym, legs_in_k, t_out, s_out)
             hf_k = _combine_hfs_prod(hfs_in_k, legs_in_k)
         else:  # op[it - 1] == 's':
-            ls_a = _leg_structure_combine_charges_sum(legs_in_a)
-            ls_b = _leg_structure_combine_charges_sum(legs_in_b)
+            ls_a = _leg_structure_combine_charges_sum(legs_in_a, legsa[it - 1].t)
+            ls_b = _leg_structure_combine_charges_sum(legs_in_b, legsb[it - 1].t)
             ma = _merge_masks_sum(ls_a, ms_a)
             mb = _merge_masks_sum(ls_b, ms_b)
-            ls_k = _leg_structure_combine_charges_sum(legs_in_k)
+            ls_k = _leg_structure_combine_charges_sum(legs_in_k, t_out)
             hf_k = _combine_hfs_sum(hfs_in_k, legs_in_k)
         _mask_falsify_mismatches_(ma, mb)
         msk_a.insert(io, ma)
@@ -878,7 +879,7 @@ def _mask_embed_in_union(sym, leg0, hf0, hfu):
             ls = _leg_structure_combine_charges_prod(sym, legs_in, legs_u[it - 1].t, legs_u[it - 1].s)
             ma = _merge_masks_prod(sym, ls, ms_in)
         else:  # op[it - 1] == 's':
-            ls = _leg_structure_combine_charges_sum(legs_in)
+            ls = _leg_structure_combine_charges_sum(legs_in, legs_u[it - 1].t)
             ma = _merge_masks_sum(ls, ms_in)
 
         for t in ma.keys():
@@ -955,7 +956,7 @@ def _hfs_union(legs):
             ls = _leg_structure_combine_charges_prod(sym, legs_in, t_out, s_out)
             hf = _combine_hfs_prod(hf_in, legs_in)
         else:  # op[it - 1] == 's':
-            ls = _leg_structure_combine_charges_sum(legs_in)
+            ls = _leg_structure_combine_charges_sum(legs_in, t_out)
             hf = _combine_hfs_sum(hf_in, legs_in)
         legsu.insert(io, LegBasic(s=s_out, t=ls.t, D=ls.D))
         hfu.insert(io, hf)
