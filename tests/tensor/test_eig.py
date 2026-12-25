@@ -36,14 +36,14 @@ def eig_combine(a):
     assert yastn.norm(S - onlyS) < tol
 
     # changes signature of new leg; and position of new leg
-    U, S, V = yastn.linalg.eig(a, axes=((3, 1), (2, 0)), sU=1, nU=False, Uaxis=0, Vaxis=-1, fix_signs=True)
+    U, S, V = yastn.linalg.eig(a, axes=((3, 1), (2, 0)), sU=1, Uaxis=0, Vaxis=-1, fix_signs=True)
     US = yastn.tensordot(S, U, axes=(0, 0))
     USV = yastn.tensordot(US, V, axes=(0, 2))
     USV = USV.transpose(axes=(3, 1, 2, 0))
     assert yastn.norm(a - USV) < tol  # == 0.0
     assert all(x.is_consistent() for x in (U, S, V))
 
-    onlyS = yastn.linalg.eig(a, axes=((3, 1), (2, 0)), sU=1, nU=False, compute_uv=False)
+    onlyS = yastn.linalg.eig(a, axes=((3, 1), (2, 0)), sU=1, compute_uv=False)
     assert yastn.norm(S - onlyS) < tol
 
 
@@ -190,6 +190,15 @@ def test_eig_exceptions(config_kwargs):
     with pytest.raises(yastn.YastnError):
         _ = yastn.eig(a, axes=((0, 1), 2), policy='lowrank')
         # lowrank policy in svd requires passing argument D_block
+
+    # blocks of a tensor with nonzero charge connect different charge sectors
+    config_Z2 = yastn.make_config(sym='Z2', **config_kwargs)
+    leg = yastn.Leg(config_Z2, s=1, t=(0, 1), D=(2, 2))
+    a = yastn.rand(config=config_Z2, n=1, legs=[leg, leg.conj()])
+    for compute_uv in (True, False):
+        with pytest.raises(yastn.YastnError, match="eig requires tensor charge to be zero"):
+            yastn.eig(a, axes=(0, 1), compute_uv=compute_uv)
+
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"]) #, "--backend", "torch"])

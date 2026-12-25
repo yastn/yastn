@@ -409,13 +409,14 @@ def _meta_svd(sym, struct, sU, nU, k_block):
     return meta, sizes, struct_U, struct_S, struct_V
 
 
-def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
+def eig(a, axes=(0, 1), sU=1, compute_uv=True,
         Uaxis=-1, Vaxis=0, policy='fullrank', which='LM', **kwargs) -> tuple['Tensor', 'Tensor', 'Tensor'] | 'Tensor':
     r"""
     Split a tensor into :math:`a = U S V` using an exact eigenvalue decomposition (ED),
     where the columns of `U` and the rows of `V` satisfy biorthogonality, i.e. `V @ U = I`,
     and `S` is a diagonal matrix. Unlike in the symmetric/Hermitian case, `U` and `V`
     are not necessarily related and need not form orthonormal bases.
+    The charge of ``a`` has to be zero.
 
     Parameters
     ----------
@@ -426,10 +427,6 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     sU: int
         Signature of the new leg in `U`; equal to 1 or -1. The default is 1.
         `V` is going to have the opposite signature on the connecting leg.
-
-    nU: bool
-        Whether or not to attach the charge of ``a`` to `U`.
-        If ``False``, it is attached to `V`. The default is ``True``.
 
     compute_uv: bool
         If ``True``, compute and return `U`, `S`, `V`.  If ``False``, compute and return only `S`.
@@ -465,14 +462,16 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     out_hl = tuple(a.trans[ax] for ax in out_hl)
     out_hr = tuple(a.trans[ax] for ax in out_hr)
     #
+    if not a.n == sym.zero():
+        raise YastnError('eig requires tensor charge to be zero.')
+    #
     data, struct_am, hfsm = _fuse_blocks(a.config, a._data, a.struct, (out_hl, out_hr))
     #
     if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj() \
         or not _is_content_matching(a, out_hl, out_hr):
         raise YastnError("Legs of effective square blocks do not match.")
 
-    k_block = None
-    meta, sizes, struct_Um, struct_S, struct_Vm = _meta_svd(sym, struct_am, sU, nU, k_block)
+    meta, sizes, struct_Um, struct_S, struct_Vm = _meta_svd(sym, struct_am, sU, nU=True, k_block=None)
 
     if compute_uv and policy == 'fullrank':
         Udata, Sdata, Vdata = a.config.backend.eig(data, meta, sizes, which=which, diagnostics=kwargs.get('diagnostics', None))
