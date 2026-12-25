@@ -844,5 +844,55 @@ def test_initialize_eye_many_fused_legs(config_kwargs, default_fusion):
             assert (yastn.tensordot(e, f, axes=(0, 0)) - f).norm() < tol
 
 
+def test_initialize_eye_fused_legs_charges(config_kwargs):
+    """ eye() for hard-fused legs has the requested total charge, and only those charges on legs that were provided. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2))
+
+    # fused legs with a subset of charges {0, 1, 2} that follow from the product
+    f0 = yastn.leg_product(leg, leg, t_allowed=[(1,)])
+    f1 = yastn.leg_product(leg, leg, t_allowed=[(0,), (1,)])
+    f3 = yastn.leg_product(leg, f1, leg, t_allowed=[(1,), (3,)])
+    for f in (f0, f1, f3):
+        for n in (None, 0, (0,)):
+            e = yastn.eye(config_U1, legs=[f, f.conj()], isdiag=False, n=n)
+            assert e.is_consistent()
+            assert e.n == (0,)
+            assert e.get_legs() == (f, f.conj())
+            assert np.allclose(e.to_numpy(), np.eye(sum(f.D)))
+        a = yastn.rand(config_U1, legs=[f, leg, leg.conj(), leg.conj()])
+        assert (yastn.tensordot(e, a, axes=(1, 0)) - a).norm() < tol
+
+    # nonzero total charge; each allowed block is an identity matrix, as for legs that are not fused
+    g0, g1 = yastn.leg_product(leg, leg), yastn.leg_product(leg, leg).conj()
+    e = yastn.eye(config_U1, legs=[g0, g1], isdiag=False, n=1)
+    ref = yastn.eye(config_U1, legs=[g0.drop_history(), g1.drop_history()], isdiag=False, n=1)
+    for x in (e, ref):
+        assert x.is_consistent()
+        assert x.n == (1,)
+        assert x.get_blocks_charge() == ((1, 0), (2, 1))
+        assert x.get_blocks_shape() == ((4, 1), (4, 4))
+    assert e.get_legs(axes=0).history() == e.get_legs(axes=1).history() == 'p(oo)'
+    assert (e.drop_leg_history() - ref).norm() < tol
+    assert abs(e.norm() ** 2 - 5) < tol
+
+    # sub-legs of two legs have different charges; elements are 1 for matching elements of sub-legs
+    l0 = yastn.leg_product(leg, leg)
+    l1 = yastn.leg_product(leg, yastn.Leg(config_U1, s=1, t=(0,), D=(1,))).conj()
+    e = yastn.eye(config_U1, legs=[l0, l1], isdiag=False)
+    assert e.is_consistent()
+    assert e.get_legs(axes=1) == l1
+    assert abs(e.norm() ** 2 - 3) < tol
+    b = yastn.rand(config_U1, n=1, legs=[l1.conj()])
+    assert (yastn.tensordot(b, e, axes=(0, 1)).unfuse_legs(axes=0) - b.unfuse_legs(axes=0)).norm() < tol
+
+    # both legs with the same signature
+    e = yastn.eye(config_U1, legs=[yastn.leg_product(leg, leg.conj(), t_allowed=[(0,)])] * 2, isdiag=False)
+    assert e.is_consistent()
+    assert e.get_signature() == (1, 1)
+    assert e.get_blocks_charge() == ((0, 0),)
+    assert abs(e.norm() ** 2 - 1) < tol  # only charges (0, 0) of sub-legs match (0, 0)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])

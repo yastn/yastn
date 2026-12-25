@@ -26,6 +26,7 @@ import numpy as np
 
 from .tensor import Tensor, YastnError, ncon
 from .tensor._auxiliary import _clear_axes, _unpack_legs, get_blocks, find_matching_indices, get_trimmed_struct, _struct
+from .tensor._contractions import _apply_mask_axes
 from .tensor._legbasic import LegBasic
 from .tensor._legs import Leg, LegMeta, legs_union, _legs_mask_needed
 from .tensor._merging import _embed_tensor, _combine_hfs_sum
@@ -229,6 +230,9 @@ def eye(config=None, legs=(), isdiag=True, **kwargs) -> Tensor:
         Specify by bool whether to return explicitly diagonal tensor.
         If :code:`True`, the signatures of the legs have to be opposite, and fused legs are not supported.
         If :code:`False`, it supports having fused legs and any combination of signatures.
+    n: int | Sequence[int]
+        Total charge of the tensor; used only for :code:`isdiag=False`. The default is zero charge.
+        For nonzero charge, each allowed block is filled with an identity matrix, irrespectively of the fusion of legs.
     device: str
         Device on which the tensor should be initialized. Overrides attribute :code:`default_device`
         specified in configuration.
@@ -254,24 +258,27 @@ def eye(config=None, legs=(), isdiag=True, **kwargs) -> Tensor:
     if any(isinstance(leg, LegMeta) for leg in legs):
         raise YastnError("eye() does not support 'meta'-fused legs")
 
-    if legs[0].is_fused():
+    tmp = _fill(config=config, legs=legs, val='zeros', **kwargs)
+    if legs[0].is_fused() and tmp.n == tmp.config.sym.zero():
         ulegs0 = legs[0].unfuse_leg()
         ulegs1 = legs[1].unfuse_leg()
         tens = [eye(config=config, legs=(l0, l1), isdiag=False, **kwargs)
                     for l0, l1 in zip(ulegs0, ulegs1)]
         lt = len(tens)
         inds = [[-i, -i - lt] for i in range(lt)]
-        tmp = ncon(tens, inds)
+        prod = ncon(tens, inds)
         axes = (tuple(range(lt)), tuple(range(lt, 2 * lt)))
-        return tmp.fuse_legs(axes=axes, mode='hard')
-    else:
-        tmp = _fill(config=config, legs=legs, val='zeros', **kwargs)
-        bl = get_blocks(tmp.config.sym, tmp.struct)
-        for t, D in zip(bl.t, bl.D):
-            blk = tmp[t]
-            for i in range(min(D)):
-                blk[i, i] = 1
-        return tmp
+        prod = prod.fuse_legs(axes=axes, mode='hard')
+        # product can have charges that are not present in legs
+        masks = [{t: np.arange(D) for t, D in pleg.tD.items() if t in leg.t} for pleg, leg in zip(prod.get_legs(), legs)]
+        return tmp + _apply_mask_axes(prod, (0, 1), masks)
+
+    bl = get_blocks(tmp.config.sym, tmp.struct)
+    for t, D in zip(bl.t, bl.D):
+        blk = tmp[t]
+        for i in range(min(D)):
+            blk[i, i] = 1
+    return tmp
 
 
 # def load_from_hdf5(config, file, path) -> Tensor:
