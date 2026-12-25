@@ -265,6 +265,25 @@ def test_svd_truncate_lowrank(config_kwargs):
     assert yastn.norm(a1 - a2) < tol
 
 
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi'])
+@pytest.mark.parametrize('sym, ts', [('U1', (-2, -1, 0, 1, 2)), ('Z3', (0, 1, 2))])
+def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
+    """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=ts, D=(8,) * len(ts))
+    D_block = {(t,): t + 4 for t in range(-3, 4)}  # a different limit for each charge
+    for s, n, sU, nU in product((1, -1), (0, 1), (1, -1), (True, False)):
+        a = yastn.rand(config=config, legs=[leg if s == 1 else leg.conj(), leg.conj() if s == 1 else leg], n=n)
+        U0, S0, V0 = yastn.svd_with_truncation(a, sU=sU, nU=nU, D_block=D_block)
+        U1, S1, V1 = yastn.svd_with_truncation(a, sU=sU, nU=nU, D_block=D_block, policy=policy)
+        l0, l1 = S0.get_legs(axes=1), S1.get_legs(axes=1)
+        assert l0.s == sU
+        assert l0.tD == {t: D_block[t] for t in l0.t}
+        assert l0 == l1
+        assert yastn.norm(S0 - S1) < tol
+        assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < tol
+
+
 @pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False)
 def test_svd_ill_conditioned(config_kwargs):
     """ test svd on ill-conditioned matrix """

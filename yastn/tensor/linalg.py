@@ -226,6 +226,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     k_block: None (default) | int | dict
         When ``policy='lowrank'``, number of singular values to compute in each block.
         If ``D_block`` is provided, it is used instead to determine number of singular values to compute.
+        Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
 
     Returns
     -------
@@ -359,19 +360,21 @@ def _meta_svd(sym, struct, sU, nU, k_block):
     bl_a = get_blocks(sym, struct)
 
     ax0 = 1 if nU else 0
+    ss = struct.legs[1].s if nU else -struct.legs[0].s
     minD = {tuple(tt): min(DD) for tt, DD in zip(bl_a.t[:, ax0, :].tolist(), bl_a.D.tolist())}
     if k_block is not None:
         if isinstance(k_block, dict):
             sector_minD = min(k_block.values())  # TODO: control default for sectors not present in k_block
+            if sU != ss:  # keys of k_block are charges of S; those in minD are conjugated
+                k_block = {sym.conj_charge(t): k for t, k in k_block.items()}
             minD = {t: min(k_block.get(t, sector_minD), d) for t, d in minD.items()}
         else:
             minD = {t: min(k_block, d) for t, d in minD.items()}
 
     ts = tuple(sorted(t for t, d in minD.items() if d > 0))
     Ds = tuple(minD[tt] for tt in ts)
-    ss = struct.legs[1].s if nU else -struct.legs[0].s
     legU = LegBasic(s=ss, t=ts, D=Ds)
-    if sU != legU.s:
+    if sU != ss:
         legU = legU.conj_charges(sym)
 
     n0 = sym.zero()
@@ -835,6 +838,7 @@ def eigh(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank', **kwargs) -> tu
     k_block: None (default) | int | dict
         When ``policy='block_lanczos'``, number of eigenvalues to compute in each block.
         If ``D_block`` is provided, it is used instead to determine number of eigenvalues to compute.
+        Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
 
     Returns
     -------
@@ -936,18 +940,21 @@ def _meta_eigh(sym, struct, sU, k_block):
     bl_a = get_blocks(sym, struct)
 
     n0 = sym.zero()
+    ss = struct.legs[1].s
     minD = {tuple(tt): min(DD) for tt, DD in zip(bl_a.t[:, 1, :].tolist(), bl_a.D.tolist())}
     if k_block is not None:
         if isinstance(k_block, dict):
             sector_minD = min(k_block.values())  # TODO: control default for sectors not present in k_block
+            if sU != ss:  # keys of k_block are charges of S; those in minD are conjugated
+                k_block = {sym.conj_charge(t): k for t, k in k_block.items()}
             minD = {t: min(k_block.get(t, sector_minD), d) for t, d in minD.items()}
         else:
             minD = {t: min(k_block, d) for t, d in minD.items()}
 
     ts = tuple(sorted(t for t, d in minD.items() if d > 0))
     Ds = tuple(minD[tt] for tt in ts)
-    legU = LegBasic(s=struct.legs[1].s, t=ts, D=Ds)
-    if sU != legU.s:
+    legU = LegBasic(s=ss, t=ts, D=Ds)
+    if sU != ss:
         legU = legU.conj_charges(sym)
     #
     struct_U = _struct(legs=(struct.legs[0], legU), n=n0, isdiag=False)

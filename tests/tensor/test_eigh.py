@@ -36,6 +36,24 @@ def test_eigh_block_lanczos_zero_block(config_kwargs):
     assert S.is_consistent()
 
 
+@pytest.mark.parametrize('sym, ts', [('U1', (-1, 0, 1)), ('Z3', (0, 1, 2))])
+def test_eigh_block_lanczos_dict_D_block(config_kwargs, sym, ts):
+    """Charges in dict D_block refer to charges of S, for all signatures."""
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=ts, D=(8, 8, 8))
+    D_block = {(t,): t + 2 for t in ts}  # a different limit for each charge
+    for l, sU in product((leg, leg.conj()), (1, -1)):
+        a = yastn.rand(config=config, legs=[l, l.conj()])
+        a = a + a.transpose(axes=(1, 0)).conj()
+        S0, _ = yastn.eigh(a, axes=(0, 1), sU=sU, which='LM')
+        S, U = yastn.eigh(a, axes=(0, 1), sU=sU, which='LM', policy='block_lanczos', D_block=D_block)
+        assert S.get_legs(axes=1).s == sU
+        assert S.get_legs(axes=1).tD == D_block
+        assert yastn.norm(a @ U - U @ S) < tol
+        for t, D in D_block.items():
+            assert abs(S[t + t] - S0[t + t][:D]).max() < tol
+
+
 def eigh_combine(a,which='SR'):
     """ decompose and contracts Hermitian tensor using eigh decomposition """
     a2 = yastn.tensordot(a, a, axes=((0, 1), (0, 1)), conj=(0, 1))  # makes Hermitian matrix from a
