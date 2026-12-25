@@ -321,6 +321,30 @@ def test_svd_tensor_charge_division(config_kwargs):
     assert all(abs(S2[(-3, -3)] - S1[(0, 0)]) < tol)
 
 
+@pytest.mark.parametrize('nU', [True, False])
+@pytest.mark.parametrize('mode', ['hard', 'meta'])
+def test_svd_empty_group(config_kwargs, mode, nU):
+    """ all legs in one of the groups; the other tensor has only the connecting leg """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg, leg.conj()], n=1)
+    a = a.fuse_legs(axes=((0, 1), 2), mode=mode).transpose(axes=(1, 0))
+
+    U, S, V = yastn.svd(a, axes=((), (0, 1)), nU=nU, sU=-1)
+    assert (U.ndim_n, S.get_shape(), V.ndim) == (1, (1, 1), 3)
+    assert all(x.is_consistent() for x in (U, S, V))
+    assert U.n == (a.n if nU else (0,))
+    assert yastn.norm(U @ S @ V - a) < tol
+    assert abs(S.trace().item() - a.norm().item()) < tol
+
+    U, S, V = yastn.svd(a, axes=((0, 1), ()), nU=nU, sU=-1)
+    assert (U.ndim, S.get_shape(), V.ndim_n) == (3, (1, 1), 1)
+    assert all(x.is_consistent() for x in (U, S, V))
+    assert V.n == ((0,) if nU else a.n)
+    assert yastn.norm(U @ S @ V - a) < tol
+    assert (V @ V.conj()).item() == pytest.approx(1)
+
+
 @torch_test
 @pytest.mark.parametrize('remove_blocks', [0, 5])
 def test_svd_backward_basic(config_kwargs, remove_blocks):

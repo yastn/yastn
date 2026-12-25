@@ -226,6 +226,9 @@ def _fuse_blocks(config, data, struct, axes, struct_sub=None, connector_first=Tr
     data = config.backend.transpose_and_merge(data, order, meta_mrg, size)
     hfs = []
     for legs in legs_group:
+        if not legs:  # connector leg; a product of zero legs, so that _unfuse_blocks removes it
+            hfs.append(_Fusion(tree=(0,), op='p'))
+            continue
         hfs_axs = tuple(_Fusion() for _ in legs)
         legs_basic = tuple(LegBasic(s=leg.s, t=leg.t, D=leg.D) for leg in legs)
         hfs.append(_combine_hfs_prod(hfs_axs, legs_basic))
@@ -449,7 +452,7 @@ def unfuse_legs(a, axes) -> 'Tensor':
 
 @nsys_profile
 def _unfuse_blocks(config, data, struct, axes, hfsm, return_hfs=False, lazy_threshold=None):
-    axes_trim = tuple(ax for ax in axes if hfsm[ax].tree[0] > 1)
+    axes_trim = tuple(ax for ax in axes if hfsm[ax].tree[0] != 1)
     if axes_trim:
         meta, size, struct, nlegs, hfs = _meta_unfuse_hard(config.sym, struct, axes_trim, hfsm, lazy_threshold)
         data = config.backend.unmerge(data, meta, size)
@@ -467,7 +470,7 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
     lls, hfs_new, nlegs_unfused = [], [], {}
     legs_new = []
     for n, hf in enumerate(hfs):
-        if n in axes and hf.tree[0] > 1:
+        if n in axes and hf.tree[0] != 1:
             legs_part, hfs_part = _unfuse_Fusion(hf)
             legs_new.extend(legs_part)
             lls.append(_leg_structure_combine_charges_prod(sym, legs_part, struct.legs[n].t, struct.legs[n].s))

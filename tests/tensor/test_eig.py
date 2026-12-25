@@ -177,6 +177,24 @@ def test_eig_eigh_fused_leg_lost_charge(config_kwargs):
     assert yastn.norm(U @ S @ U.H - ab) < tol
 
 
+def test_eig_eigh_scalar(config_kwargs):
+    """ both groups of legs are empty """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.ones(config=config_U1, legs=[leg, leg.conj()]).trace()
+    assert a.ndim == 0
+
+    U, S, V = yastn.eig(a, axes=((), ()))
+    assert U.ndim_n == V.ndim_n == 1
+    assert all(x.is_consistent() for x in (U, S, V))
+    assert abs((U @ S @ V).item() - 5) < tol
+
+    S, U = yastn.eigh(a, axes=((), ()))
+    assert U.ndim_n == 1
+    assert all(x.is_consistent() for x in (U, S))
+    assert abs((U @ S @ U.conj()).item() - 5) < tol
+
+
 def test_eig_exceptions(config_kwargs):
     """ raising exceptions by eig(), and some corner cases. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
