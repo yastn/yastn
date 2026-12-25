@@ -42,6 +42,23 @@ def test_diag_basic(config_kwargs):
     assert yastn.norm(a1 - a5) > tol  # are not identical
 
 
+def test_diag_transposed(config_kwargs):
+    """ diag() of a lazily transposed tensor follows the order of transposed legs. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(4, 5, 6))
+
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])  # isdiag == False
+    d = yastn.rand(config=config_U1, legs=[leg, leg.conj()], isdiag=True)
+    for x in (a, d):
+        xT = x.transpose(axes=(1, 0))
+        r = xT.diag()
+        assert r.is_consistent()
+        assert r.isdiag != x.isdiag
+        assert r.get_legs() == xT.get_legs() == (leg.conj(), leg)
+        assert (r - xT.consume_transpose().diag()).norm() < tol
+        assert np.allclose(np.diag(r.to_numpy()), np.diag(x.to_numpy()))
+
+
 def test_diag_exceptions(config_kwargs):
     """ triggering exceptions by yastn.diag()"""
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
