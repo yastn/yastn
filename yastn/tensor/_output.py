@@ -317,10 +317,12 @@ def __contains__(a, key) -> bool:
     key = tuple(_flatten(key)) if (hasattr(key,'__iter__') or hasattr(key,'__next__')) else (key,)
     if a.isdiag and len(key) == a.config.sym.NSYM:
         key = key + key
-    key = np.array(key, dtype=np.int64)
     try:
+        key = np.array(key, dtype=np.int64).reshape(a.ndim_n, a.config.sym.NSYM)
+        reverse_trans = np.argsort(a.trans)
+        ukey = key[reverse_trans, :].ravel()
         bl = get_blocks(a.config.sym, a.struct)
-        _ = find_index(bl.t, key, sorted=True)
+        _ = find_index(bl.t, ukey, sorted=True)
         return True
     except ValueError:
         return False
@@ -428,11 +430,11 @@ def to_raw_tensor(a) -> 'numpy.ndarray' | 'torch.tensor':
     that block.
 
     The type of the returned tensor depends on the backend, i.e. ``numpy.ndarray`` or ``torch.tensor``.
+    In case of diagonal tensor, the output is a 1D array.
     """
     bl = get_blocks(a.config.sym, a.struct)
     if len(bl.D) == 1:
-        Dblock = tuple(bl.D[0])
-        return a._data.reshape(Dblock)
+        return a._data if a.isdiag else a.config.backend.permute_dims(a._data, bl.D[0], a.trans)
     raise YastnError('Only tensor with a single block can be converted to raw tensor.')
 
 

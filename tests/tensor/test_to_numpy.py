@@ -104,6 +104,23 @@ def test_to_raw_tensor(config_kwargs):
         _ = a.to_raw_tensor()
         # Only tensor with a single block can be converted to raw tensor.
 
+    # tensor with a pending transpose
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    for Ds in ((2, 3, 4), (3, 3, 3)):
+        a = yastn.Tensor(config=config_U1, s=(1, 1, -1))
+        a.set_block(ts=(0, 1, 1), Ds=Ds, val='rand')
+        b = a.transpose(axes=(2, 0, 1))
+        raw = b.to_raw_tensor()
+        assert raw.shape == (Ds[2], Ds[0], Ds[1])
+        assert np.allclose(config_U1.backend.to_numpy(raw), b.to_numpy())
+        assert np.allclose(config_U1.backend.to_numpy(raw), config_U1.backend.to_numpy(b[(1, 0, 1)]))
+
+    # diagonal tensor gives 1D array
+    a = yastn.rand(config=config_U1, isdiag=True, legs=yastn.Leg(config_U1, s=1, t=(1,), D=(3,)))
+    raw = a.to_raw_tensor()
+    assert raw.shape == (3,)
+    assert np.allclose(np.diag(config_U1.backend.to_numpy(raw)), a.to_numpy())
+
 
 def test_to_nonsymmetric_diag(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)

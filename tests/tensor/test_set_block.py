@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Test adding a single block to the tensor with yastn.set_block """
+from itertools import product
 import numpy as np
 import pytest
 import yastn
@@ -163,6 +164,28 @@ def test_set_block_transpose(config_kwargs):
     at[(1, 2, -2, -1)] = config_U1.backend.to_tensor(new, Ds=new.size, dtype=a.yastn_dtype, device=a.device)
     new_rt = config_U1.backend.to_numpy(a[(-2, -1, 2, 1)])
     assert np.allclose(new, new_rt.transpose((3, 2, 0, 1)), atol=1e-12, rtol=1e-12)
+
+
+def test_contains_transpose(config_kwargs):
+    """ test ``key in tensor`` for a tensor with a pending transpose """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.rand(config=config_U1, s=(1, 1, -1, -1), n=1,
+                   t=((0, 1, 2), (0, 1), (0, 1, 3), (0, 1)), D=((1, 2, 3), (2, 3), (1, 2, 1), (3, 1)))
+    b = a.transpose(axes=(2, 0, 3, 1))
+    assert b.trans != (0, 1, 2, 3)
+    c = b.consume_transpose()
+    keys = set(product(range(4), repeat=4))
+    assert {key for key in keys if key in b} == {key for key in keys if key in c} == set(c.get_blocks_charge())
+    assert all(b[key].shape == c[key].shape for key in keys if key in b)
+
+    config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
+    a = yastn.Tensor(config=config_Z2xU1, s=(1, 1, -1))
+    a.set_block(ts=((0, 1), (1, 2), (1, 3)), Ds=(1, 2, 3), val='rand')
+    b = a.transpose(axes=(2, 0, 1))
+    assert ((1, 3), (0, 1), (1, 2)) in b
+    assert (1, 3, 0, 1, 1, 2) in b
+    assert ((0, 1), (1, 2), (1, 3)) not in b
+    assert ((1, 3), (0, 1)) not in b  # wrong number of charges
 
 
 def test_dense(config_kwargs):
