@@ -1039,6 +1039,34 @@ def test_checkpoint_loop(config_kwargs):
     assert yastn.norm(result_is - expected2) < tol
 
 
+@torch_test
+def test_worker_pool_unroll_order(config_kwargs):
+    """
+    Worker pool caches metadata of a contraction. Repeating the contraction with labels
+    in ``unroll`` given in a different order does not reuse metadata of the previous order.
+    """
+    if config_kwargs['default_device'] != 'cpu':
+        pytest.skip("Uses a pool of CPU workers.")
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg_i = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(1, 2, 3))
+    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj(), leg_i.conj()], n=0)
+    B = yastn.rand(config=cfg, legs=[leg_i, leg_j, leg_i.conj()], n=0)
+    expected = yastn.ncon([A, B], [[-0, -1, 1], [1, -2, -3]])
+
+    # Slices of dimension at most 2 and 1. Combinations with charge 2 on 'c' and 1 on 'x' vanish;
+    # their positions among all combinations depend on the order of labels.
+    chunks = {'c': 2, 'x': 1}
+    for labels in ('cx', 'xc', 'cx'):
+        # 'cpu:0' differs from the device of the tensors, 'cpu', which selects the pool
+        result = yastn.contract_with_unroll(
+            A, ('a', 'b', 'c'), B, ('c', 'x', 'd'), ('a', 'b', 'x', 'd'),
+            unroll={label: chunks[label] for label in labels}, optimize=[(0, 1)],
+            devices=['cpu:0'], mp_workers_per_device=2,
+        )
+        assert yastn.norm(result - expected) < tol
+
+
 # ---------------------------------------------------------------------------
 # 11. Swap-gate propagation through contract_with_unroll
 #

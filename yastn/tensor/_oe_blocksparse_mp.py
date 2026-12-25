@@ -135,11 +135,14 @@ def _build_cache_key(tensors, unroll, ig_list, out_ig, optimize, swap, per_combo
 
     Each input contributes its full leg-first structural fingerprint, so any
     difference in leg structure, pending transpose or fusion history misses the
-    cache. Config/sym are fixed per pool, so they need not enter the key."""
+    cache. Config/sym are fixed per pool, so they need not enter the key.
+
+    Order of labels in ``unroll`` is a part of the key: cached entries refer to
+    combos by their position in the product of slices taken in that order."""
     input_keys = tuple(_struct_identity(t) for t in tensors)
-    unroll_key = tuple(sorted(
+    unroll_key = tuple(
         (str(k), tuple((sl.t, sl.D) for sl in sls)) for k, sls in unroll.items()
-    ))
+    )
     return (input_keys, unroll_key,
             tuple(tuple(ig) for ig in ig_list), tuple(out_ig),
             str(optimize), str(swap), bool(per_combo_path))
