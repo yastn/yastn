@@ -121,6 +121,45 @@ def _test_tensordot_grad_mixed_dtype(a, b, axes):
 
 @torch_test
 @pytest.mark.parametrize("dtype", ["float64", "complex128", "float32", "complex64"])
+def test_tensordot_backward_rank0(config_kwargs, dtype):
+    """ gradient of a contraction with a tensor that has no legs """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    for legs in ([leg, leg.conj()], []):  # matrix; another tensor without legs
+        for order in ('sa', 'as'):
+            s = yastn.rand(config=config_U1, legs=[], dtype=dtype)
+            a = yastn.rand(config=config_U1, legs=legs, dtype=dtype)
+            s.requires_grad_(True)
+            a.requires_grad_(True)
+            r = yastn.tensordot(s, a, axes=((), ())) if order == 'sa' else yastn.tensordot(a, s, axes=((), ()))
+            cost = r.norm() ** 2  # |s|^2 |a|^2
+            cost.backward()
+            s2, a2 = s.norm().item() ** 2, a.norm().item() ** 2
+            assert abs(cost.item() - s2 * a2) < tol[dtype] * 100
+            assert (s.grad() - 2 * a2 * s).norm().item() < tol_ad[dtype]
+            assert (a.grad() - 2 * s2 * a).norm().item() < tol_ad[dtype]
+
+
+@torch_test
+def test_ncon_backward_rank0(config_kwargs):
+    """ tensor without legs appears as an intermediate result """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    v = yastn.rand(config=config_U1, legs=[leg])
+    w = yastn.rand(config=config_U1, legs=[leg.conj()])
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    for x in (v, w, a):
+        x.requires_grad_(True)
+    r = yastn.ncon([v, w, a], [(1,), (1,), (-0, -1)])
+    (r.norm() ** 2).backward()
+    vw, a2 = yastn.tensordot(v, w, axes=(0, 0)).item(), a.norm().item() ** 2
+    assert (v.grad() - 2 * a2 * vw * w.conj()).norm().item() < tol_ad['float64']
+    assert (w.grad() - 2 * a2 * vw * v.conj()).norm().item() < tol_ad['float64']
+    assert (a.grad() - 2 * vw ** 2 * a).norm().item() < tol_ad['float64']
+
+
+@torch_test
+@pytest.mark.parametrize("dtype", ["float64", "complex128", "float32", "complex64"])
 @pytest.mark.parametrize('remove_blocks', [0, 5])
 def test_tensordot_fuse_hard_backward_0(config_kwargs, dtype, remove_blocks):
     import torch
