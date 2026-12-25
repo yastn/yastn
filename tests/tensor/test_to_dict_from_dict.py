@@ -234,6 +234,33 @@ def test_old_to_dict(config_kwargs):
         assert (SS - S).norm() < 1e-12
 
 
+@pytest.mark.parametrize('dtype', ['float32', 'float64', 'complex64', 'complex128', 'int32', 'int64', 'bool'])
+def test_from_dict_dtype(config_kwargs, dtype):
+    """ from_dict preserves dtype of the data, irrespective of default_dtype in config. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    rand = yastn.randC if 'complex' in dtype else yastn.rand
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = 10 * rand(config=config_U1, legs=[leg, leg.conj()])
+    a = a.to(dtype=dtype)
+    assert a.yastn_dtype == dtype
+    for level in (0, 1, 2):
+        for config in (None, config_U1):
+            b = yastn.from_dict(a.to_dict(level=level), config=config)
+            assert b.yastn_dtype == dtype
+            are_identical_tensors(a, b)
+
+    # older formats
+    for fn, key in [('inputs/tensor_to_dict_v0.npy', '_d'), ('inputs/tensor_to_dict_v2.npy', 'data')]:
+        fname = os.path.join(os.path.dirname(__file__), fn)
+        d = np.load(fname, allow_pickle=True).item()['a']
+        ref = yastn.from_dict(d, config_U1)
+        d[key] = (d[key] * (10 + 10j) if 'complex' in dtype else d[key] * 10).astype(dtype)
+        b = yastn.from_dict(d, config_U1)
+        assert b.yastn_dtype == dtype
+        ref = ref * (10 + 10j) if 'complex' in dtype else ref * 10
+        assert np.allclose(b.to_numpy(), ref.to_numpy().astype(dtype))
+
+
 def test_to_dict_exceptions(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
 

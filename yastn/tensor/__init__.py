@@ -185,6 +185,9 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
         """
         Deserialize a tensor from the dictionary ``d``.
 
+        The dtype of the data is preserved; ``default_dtype`` in the configuration
+        is used only for data without a supported dtype.
+
         Parameters
         ----------
         d : dict
@@ -237,12 +240,9 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
             old_struct = d['struct']
             legs = legs_from_dict_v2(old_struct)
             d['struct'] = _struct(legs=legs, n=d['struct']['n'], isdiag=d['struct']['diag'])
-            dtype = d['config'].default_dtype
-            if hasattr(d['data'], 'dtype'):
-                if 'complex128' in str(d['data'].dtype):
-                    dtype = 'complex128'
-                if 'float64' in str(d['data'].dtype):
-                    dtype = 'float64'
+            dtype = str(getattr(d['data'], 'dtype', None)).split('.')[-1]  # 'float64' or 'torch.float64'
+            if dtype not in d['config'].backend.DTYPE:
+                dtype = d['config'].default_dtype
             data = d['config'].backend.to_tensor(d['data'], dtype=dtype, device=d['config'].default_device)
             bl_new = get_blocks(d['config'].sym, d['struct'])
             t_old = np.array(old_struct['t'], dtype=np.int64)
@@ -294,12 +294,9 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
                 d['struct'] = _struct.from_dict(d['struct'])
 
             if d['level'] >= 2 or config is not None:
-                dtype = d['config'].default_dtype
-                if hasattr(d['data'], 'dtype'):
-                    if 'complex128' in str(d['data'].dtype):
-                        dtype = 'complex128'
-                    if 'float64' in str(d['data'].dtype):
-                        dtype = 'float64'
+                dtype = str(getattr(d['data'], 'dtype', None)).split('.')[-1]  # 'float64' or 'torch.float64'
+                if dtype not in d['config'].backend.DTYPE:
+                    dtype = d['config'].default_dtype
                 d['data'] = d['config'].backend.to_tensor(d['data'], dtype=dtype, device=d['config'].default_device)
             assert d['config'].backend.get_size(d['data']) == d['size'], "Sanity check. Stored sizes does not match data size."
 
