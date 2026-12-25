@@ -27,7 +27,7 @@ import numpy as np
 from ._auxiliary import _struct, _clear_axes, _unpack_axes, get_blocks, find_index, argsort_t
 from ._auxiliary import convert_to_tuples_and_slices, find_matching_indices, get_trimmed_struct
 from ._legbasic import LegBasic
-from ._merging import _Fusion, _fuse_blocks, _unfuse_blocks
+from ._merging import _Fusion, _fuse_blocks, _unfuse_blocks, _masks_hfs_intersection
 from ._tests import YastnError, _test_axes_all
 from ._single import remove_zero_blocks
 
@@ -467,7 +467,8 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     #
     data, struct_am, hfsm = _fuse_blocks(a.config, a._data, a.struct, (out_hl, out_hr))
     #
-    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj():
+    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj() \
+        or not _is_content_matching(a, out_hl, out_hr):
         raise YastnError("Legs of effective square blocks do not match.")
 
     k_block = None
@@ -502,6 +503,26 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     U = U.moveaxis(source=-1, destination=Uaxis)
     V = V.moveaxis(source=0, destination=Vaxis)
     return U, S, V
+
+
+def _is_content_matching(a, axes_l, axes_r) -> bool:
+    """
+    Check if hard-fused legs of a square matrix have matching content.
+
+    Compares pairs of native legs in ``axes_l`` and ``axes_r``, which have opposite signatures and equal
+    charges and dimensions. Fusion data can list charges that the leg has lost, so different fusion data
+    do not imply different content: the latter is the same if nothing gets masked by the intersection.
+    """
+    for n0, n1 in zip(axes_l, axes_r):
+        hf0, hf1 = a.hfs[n0], a.hfs[n1]
+        if hf0 == hf1.conj():
+            continue
+        if hf0.tree != hf1.tree or hf0.op != hf1.op or any(l0.s != -l1.s for l0, l1 in zip(hf0.legs, hf1.legs)):
+            return False
+        mask0, mask1, _, _ = _masks_hfs_intersection(a.config.sym, a.struct.legs[n0], a.struct.legs[n1], hf0, hf1)
+        if not all(m.all() for m in (*mask0.values(), *mask1.values())):
+            return False
+    return True
 
 
 def truncation_mask_multiplets(S, tol=0, D_total=float('inf'),
@@ -889,7 +910,8 @@ def eigh(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank', **kwargs) -> tu
         logger.info(f"{fname} D_block {kwargs.get('D_block', 'NA')}")
         logger.info(f"{fname} k_block {k_block}")
 
-    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj():
+    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj() \
+        or not _is_content_matching(a, out_hl, out_hr):
         raise YastnError("Tensor likely is not hermitian. Legs of effective square blocks do not match.")
 
     meta, sizes, struct_Um, struct_S = _meta_eigh(sym, struct_am, sU, k_block)

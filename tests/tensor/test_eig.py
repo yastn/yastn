@@ -133,6 +133,50 @@ def test_eig_complex(config_kwargs):
     eig_combine(a)
 
 
+@pytest.mark.parametrize('mode', ['hard', 'meta'])
+def test_eig_eigh_fused_legs_content(config_kwargs, mode):
+    """ fused legs of a square matrix should have matching content, not only matching charges and dimensions. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+
+    def leg(s, *t):
+        return yastn.Leg(config_U1, s=s, t=t, D=(1,) * len(t))
+
+    # |0, 0><1, -1| is nilpotent; fused legs have equal charges and dimensions
+    a = yastn.ones(config=config_U1, legs=[leg(1, 0), leg(1, 0), leg(-1, 1), leg(-1, -1)])
+    af = a.fuse_legs(axes=((0, 1), (2, 3)), mode=mode)
+    # the same for legs fused twice, where content differs in the inner fusion
+    b = yastn.ones(config=config_U1, legs=[leg(1, 0), leg(1, 0), leg(1, 0), leg(-1, 1), leg(-1, -1), leg(-1, 0)])
+    bf = b.fuse_legs(axes=((0, 1), 2, (3, 4), 5), mode=mode).fuse_legs(axes=((0, 1), (2, 3)), mode=mode)
+    # different order of fusion
+    c = yastn.ones(config=config_U1, legs=[leg(1, 0), leg(1, 0), leg(1, 0), leg(-1, 0), leg(-1, 0), leg(-1, 0)])
+    cf = c.fuse_legs(axes=((0, 1), 2, 3, (4, 5)), mode='hard').fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
+    for x, axes in ((a, ((0, 1), (2, 3))), (af, (0, 1)), (b, ((0, 1, 2), (3, 4, 5))), (bf, (0, 1)), (cf, (0, 1))):
+        with pytest.raises(yastn.YastnError, match="Legs of effective square blocks do not match"):
+            yastn.eig(x, axes=axes)
+        with pytest.raises(yastn.YastnError, match="Legs of effective square blocks do not match"):
+            yastn.eigh(x, axes=axes)
+
+
+def test_eig_eigh_fused_leg_lost_charge(config_kwargs):
+    """ fusion data can list charges that the leg has lost; this is not a mismatch of content. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg0 = yastn.Leg(config_U1, s=1, t=(0, 5), D=(2, 3))
+    leg1 = yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2))
+    a = yastn.ones(config=config_U1, legs=[leg0, leg1, yastn.Leg(config_U1, s=-1, t=(0, 1, 5), D=(1, 1, 1))])
+    b = yastn.ones(config=config_U1, legs=[yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 1)),
+                                           yastn.Leg(config_U1, s=-1, t=(0,), D=(2,)), leg1.conj()])
+    a, b = a.fuse_legs(axes=((0, 1), 2), mode='hard'), b.fuse_legs(axes=(0, (1, 2)), mode='hard')
+    ab = a @ b  # its first leg has lost charge 5; matrix of ones in sectors of size 2 and 4
+    assert ab.get_legs(axes=0).tD == ab.get_legs(axes=1).tD == {(0,): 2, (1,): 4}
+    assert ab.hfs[0] != ab.hfs[1].conj()
+
+    U, S, V = yastn.eig(ab, axes=(0, 1), sU=-1, which='LM')
+    assert abs(S[(0, 0)][0] - 2) < tol and abs(S[(1, 1)][0] - 4) < tol
+    S, U = yastn.eigh(ab, axes=(0, 1), sU=-1, which='LM')
+    assert abs(S[(0, 0)][0] - 2) < tol and abs(S[(1, 1)][0] - 4) < tol
+    assert yastn.norm(U @ S @ U.H - ab) < tol
+
+
 def test_eig_exceptions(config_kwargs):
     """ raising exceptions by eig(), and some corner cases. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
