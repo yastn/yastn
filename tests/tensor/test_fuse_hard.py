@@ -820,5 +820,29 @@ def test_initialize_eye(config_kwargs):
     assert (e - ef).norm() < tol
 
 
+@pytest.mark.parametrize('default_fusion', ['hard', 'meta'])
+def test_initialize_eye_many_fused_legs(config_kwargs, default_fusion):
+    """ eye() for legs being hard fusions of various numbers of legs, independently of default_fusion. """
+    config_U1 = yastn.make_config(sym='U1', **{**config_kwargs, 'default_fusion': default_fusion})
+    legs = [yastn.Leg(config_U1, s=s, t=t, D=D) for s, t, D in
+            ((1, (0, 1), (1, 2)), (-1, (-1, 0), (2, 1)), (1, (0, 2), (2, 1)), (1, (0, 1), (1, 1)), (-1, (0, 1, 2, 3), (1, 2, 2, 1)))]
+    a = yastn.rand(config_U1, legs=legs)
+
+    fused = [a.fuse_legs(axes=((0, 1), 2, 3, 4), mode='hard'),
+             a.fuse_legs(axes=((0, 1, 2), 3, 4), mode='hard'),
+             a.fuse_legs(axes=((0, 1, 2, 3), 4), mode='hard'),
+             a.fuse_legs(axes=((0, 1), 2, 3, 4), mode='hard').fuse_legs(axes=((0, 1, 2), 3), mode='hard')]
+    for f, history in zip(fused, ('p(oo)', 'p(ooo)', 'p(oooo)', 'p(p(oo)oo)')):
+        leg = f.get_legs(axes=0)
+        assert leg.history() == history
+        for lin in (leg.conj(), [leg.conj(), leg]):
+            e = yastn.eye(config_U1, legs=lin, isdiag=False)
+            assert e.is_consistent()
+            assert [l.history() for l in e.get_legs()] == [history, history]
+            assert e.get_signature() == (-leg.s, leg.s)
+            assert np.allclose(e.to_numpy(), np.eye(e.get_shape(axes=0)))
+            assert (yastn.tensordot(e, f, axes=(0, 0)) - f).norm() < tol
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
