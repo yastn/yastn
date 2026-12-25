@@ -118,6 +118,17 @@ def test_add_leg_fused(config_kwargs):
         assert legf == c.get_legs(axes=2)
         assert c.mfs == mfs
 
+        # negative axis is counted in the resulting tensor
+        for axis in range(4):
+            d0 = b.add_leg(axis=axis, leg=legf)
+            d1 = b.add_leg(axis=axis - 4, leg=legf)
+            assert d1.ndim == 4
+            assert d1.mfs == d0.mfs
+            assert d1.get_legs() == d0.get_legs() == b.get_legs()[:axis] + (legf,) + b.get_legs()[axis:]
+            assert yastn.norm(d1 - d0) < tol
+            assert yastn.norm(d1.remove_leg(axis=axis) - b) < tol
+        assert b.add_leg(leg=legf).get_legs() == b.get_legs() + (legf,)  # default is axis=-1
+
         c = c.unfuse_legs(axes=(0, 2))
         c = c.unfuse_legs(axes=(1, 4))
 
