@@ -598,7 +598,9 @@ def _embed_tensor(a, legs, legs_new):
 
     The provided leg information is taken from ``legs_new`` as a mapping
     ``{n: leg}`` produced by ``legs_union``.
+    Tensor ``a`` should have no pending transpose; call ``consume_transpose()`` first.
     """
+    assert a.trans == tuple(range(a.ndim_n)), "Sanity check. Contact developers."
 
     legs_new = [legs_new[n] if n in legs_new else legs[n] for n in range(len(legs))]
     legs, _ = _unpack_legs(legs)

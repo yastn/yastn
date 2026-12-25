@@ -539,6 +539,28 @@ def test_unfuse_transposed(config_kwargs):
             assert (u - ref).norm() < tol
 
 
+def test_add_transposed_mask_needed(config_kwargs):
+    """ Add tensors sharing the same lazy transpose, where hard-fused legs have different charge content. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+
+    def rand(t0, t1, t2, t3):
+        D = {-1: 1, 0: 2, 1: 3, 2: 4}
+        legs = [yastn.Leg(config_U1, s=s, t=t, D=[D[x] for x in t]) for s, t in zip((1, 1, -1, -1, 1), (t0, t1, t2, t3, (0, 1)))]
+        return yastn.rand(config_U1, legs=legs)
+
+    a = rand((0, 1), (0, 1), (0, 1), (0, 1))
+    b = rand((1, 2), (-1, 0), (0, 1, 2), (0,))
+    c = rand((-1, 0), (0, 1), (1, 2), (-1, 0))
+    groups = ((0, 1), (2, 3), (4,))
+    for order in ((0, 1, 2), (1, 0, 2), (2, 0, 1), (1, 2, 0)):
+        fa, fb, fc = [x.fuse_legs(axes=groups, mode='hard').transpose(axes=order) for x in (a, b, c)]
+        assert fa.trans == fb.trans == fc.trans
+        axes = sum((groups[i] for i in order), ())
+        for r, ref in ((fa + fb, a + b), (fa - fb, a - b), (yastn.add(fa, fb, fc), yastn.add(a, b, c))):
+            assert r.is_consistent()
+            assert (r.unfuse_legs(axes=(0, 1, 2)) - ref.transpose(axes=axes)).norm() < tol
+
+
 def test_fuse_hard_dense(config_kwargs):
     # for dense
     config_dense = yastn.make_config(sym='none', **config_kwargs)

@@ -118,6 +118,8 @@ def _pre_addition(*tensors):
         mask_needed = mask_needed or mask_needed_ab
 
     if mask_needed:
+        # _embed_tensor requires that the order of legs matches the native order in struct and hfs
+        tensors = [ten.consume_transpose() for ten in tensors]
         legss = [tensor.get_legs(native=True) for tensor in tensors]
         ulegs = {n: legs_union(*(legs[n] for legs in legss)) for n in range(a.ndim_n)}
         hfs = tuple(ulegs[n].hf for n in range(a.ndim_n))
