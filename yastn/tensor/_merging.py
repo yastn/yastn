@@ -464,7 +464,7 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
     r"""Prepare backend metadata for hard-unfusing the selected legs."""
     assert not struct.isdiag, "Sanity check. Contact developers."
 
-    lls, hfs_new, nlegs_unfused = [], [], []
+    lls, hfs_new, nlegs_unfused = [], [], {}
     legs_new = []
     for n, hf in enumerate(hfs):
         if n in axes and hf.tree[0] > 1:
@@ -472,7 +472,7 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
             legs_new.extend(legs_part)
             lls.append(_leg_structure_combine_charges_prod(sym, legs_part, struct.legs[n].t, struct.legs[n].s))
             hfs_new.extend(hfs_part)
-            nlegs_unfused.append(len(hfs_part))
+            nlegs_unfused[n] = len(hfs_part)
         else:
             legs_new.append(struct.legs[n])
             dec = tuple((_DecRecord(tt, (0, DD), DD, (DD,)),) for tt, DD in struct.legs[n].tD.items())
@@ -521,7 +521,9 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
         ('sslo', np.int64, (ndimo, 2))])
     meta = meta.view(meta_dt).reshape(-1)
     meta = convert_to_tuples_and_slices(meta)
-    return meta, bl_new.size, struct_new, tuple(nlegs_unfused), tuple(hfs_new)
+    # nlegs follows the order of axes; hfs_new follows the native order of legs
+    nlegs = tuple(nlegs_unfused[n] for n in axes)
+    return meta, bl_new.size, struct_new, nlegs, tuple(hfs_new)
 
 
 #  =========== masks ======================

@@ -523,6 +523,22 @@ def test_hard_intersection_fusion_data(config_kwargs):
     assert hfb == c.conj().hfs[0]
 
 
+def test_unfuse_transposed(config_kwargs):
+    """ Unfuse, in a single call, a few legs of a lazily transposed tensor that consist of different numbers of sub-legs. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=s, t=(0, 1), D=(2, 3)) for s in (1, 1, 1, 1, -1, -1)]
+    a = yastn.rand(config_U1, n=1, legs=legs)
+    groups = ((0, 1, 2), (3,), (4, 5))
+    for mode in ('hard', 'meta'):
+        f = a.fuse_legs(axes=groups, mode=mode)
+        for order in ((0, 1, 2), (2, 1, 0), (1, 2, 0), (2, 0, 1)):
+            ref = a.transpose(axes=sum((groups[i] for i in order), ()))
+            u = f.transpose(axes=order).unfuse_legs(axes=(0, 1, 2))
+            assert u.is_consistent()
+            assert u.get_legs() == ref.get_legs()
+            assert (u - ref).norm() < tol
+
+
 def test_fuse_hard_dense(config_kwargs):
     # for dense
     config_dense = yastn.make_config(sym='none', **config_kwargs)
