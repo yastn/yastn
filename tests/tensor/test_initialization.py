@@ -212,6 +212,29 @@ def test_initialize_dtype(config_kwargs):
         assert d.yastn_dtype == dtype
 
 
+def test_rand_distribution(config_kwargs):
+    """ rand, randR, and randC use distribution in the same way """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(20, 30))
+    legs = [leg, leg.conj()]
+
+    for f, dtype in [(yastn.rand, 'float64'), (yastn.rand, 'complex128'), (yastn.randR, 'float64'), (yastn.randC, 'complex128')]:
+        def parts(**kwargs):
+            """ real and imaginary part of all elements """
+            a = f(config=config_U1, legs=legs, dtype=dtype, **kwargs)
+            assert a.yastn_dtype == dtype
+            x = config_U1.backend.to_numpy(a.data)
+            return (x.real, x.imag) if 'complex' in dtype else (x,)
+
+        for x in parts():  # the default is (-1, 1)
+            assert -1 <= x.min() < -0.8 and 0.8 < x.max() <= 1
+        for x in parts(distribution=(5, 7)):
+            assert 5 <= x.min() < 5.2 and 6.8 < x.max() <= 7
+        for x in parts(distribution='normal'):
+            assert x.min() < -1 and x.max() > 1
+            assert abs((x ** 2).mean() - (0.5 if 'complex' in dtype else 1)) < 0.3
+
+
 def test_initialize_Z2xU1(config_kwargs):
     """ Initialization of tensor with more complicated symmetry indexed by 2 numbers"""
     config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)

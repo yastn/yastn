@@ -140,7 +140,8 @@ def randC(config=None, distribution=(-1, 1), legs=(), n=None, isdiag=False, **kw
         kwargs['dtype'] = 'complex128'
     if kwargs['dtype'] == 'float32':
         kwargs['dtype'] = 'complex64'
-    return _fill(config=config, legs=legs, n=n, isdiag=isdiag, val='rand', distribution=distribution, **kwargs)
+    val = distribution if distribution == 'normal' else ('rand', distribution)
+    return _fill(config=config, legs=legs, n=n, isdiag=isdiag, val=val, **kwargs)
 
 
 def zeros(config=None, legs=(), n=None, isdiag=False, **kwargs) -> Tensor:
