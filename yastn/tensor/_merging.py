@@ -725,13 +725,15 @@ def _combine_hfs_sum(hfs, legs):
     legs_fused = []
     for hf, leg in zip(hfs, legs):
         if hf.op[0] != 's':
-            ds = 0
-            legs_fused.append(leg)
-        else:  # hf.op[0] == 's':
-            ds = 1
-        tree_fused.extend(hf.tree[ds:])
-        op_fused += hf.op[ds:]
-        legs_fused.extend(hf.legs)
+            legs_in, hfs_in = (leg,), (hf,)
+        else:  # flatten nested sums; keep only those charges of sub-legs that are present in leg
+            legs_in, hfs_in = _unfuse_Fusion(hf)
+            legs_in = tuple(lin.trim(tuple(t for t in lin.t if t in leg.t)) for lin in legs_in)
+        for lin, hfin in zip(legs_in, hfs_in):
+            tree_fused.extend(hfin.tree)
+            op_fused += hfin.op
+            legs_fused.append(lin)
+            legs_fused.extend(hfin.legs)
     return _Fusion(tree=tuple(tree_fused), op=op_fused, legs=tuple(legs_fused))
 
 

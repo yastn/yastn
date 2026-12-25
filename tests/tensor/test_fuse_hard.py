@@ -608,6 +608,56 @@ def test_block_leg_with_lost_charge(config_kwargs):
     assert union.D == (3, 2)
 
 
+def test_block_of_block_with_lost_charge(config_kwargs):
+    """
+    Nested block() flattens the direct sum. Fusion data of the result should not include
+    charges that the inner block leg had lost, e.g., in a contraction.
+    """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+
+    def leg(t, D, s=1):
+        return yastn.Leg(config_U1, s=s, t=t, D=D)
+
+    X = leg((-2, -1, 0, 1, 2, 3), (1, 2, 2, 2, 1, 1), s=-1)
+    P = yastn.ones(config_U1, legs=[leg((0, 2), (2, 1)), leg((0, 2), (2, 1), s=-1)])  # removes charge 1
+
+    def rand(*legs):
+        r = yastn.rand(config_U1, legs=[*legs, X])
+        return r.fuse_legs(axes=((0, 1), 2), mode='hard') if len(legs) == 2 else r
+
+    def block(*tensors):
+        return yastn.block({(n,): x for n, x in enumerate(tensors)}, common_legs=(1,))
+
+    # inner blocks: product of two legs; elementary leg; elementary leg with a single charge that gets lost in a
+    a = [rand(leg((0, 1), (1, 2)), leg((0, 1), (2, 1))), rand(leg((0, 1, 2), (1, 3, 2))), rand(leg((1,), (2,)))]
+    b = [rand(leg((0, 1), (1, 2)), leg((0, 1), (2, 1))), rand(leg((0, 1), (1, 3))), rand(leg((1, 2), (2, 1)))]
+    c = rand(leg((0, 1), (2, 2)))
+    d = rand(leg((0, 1, 3), (2, 2, 1)))
+
+    inner = block(*a) @ P
+    assert inner.get_legs(axes=0).t == ((0,), (2,))  # charge 1 is lost
+    ac = block(inner, c)
+    bd = block(block(*b), d)
+    assert ac.is_consistent()
+    assert ac.get_legs(axes=0).history() == bd.get_legs(axes=0).history() == 's(p(oo)ooo)'
+
+    # dimensions following from fusion data match those of the leg
+    leg_ac = ac.get_legs(axes=0)
+    for t, D in leg_ac.tD.items():
+        assert D == sum(l.tD.get(t, 0) for l in (leg_ac.hf.legs[0], *leg_ac.hf.legs[3:]))
+
+    ref = sum(yastn.vdot(x @ P, y) for x, y in zip(a[:2], b[:2])) + yastn.vdot(c, d)  # a[2] @ P has no blocks
+    assert abs(yastn.vdot(ac, bd) - ref) < tol
+    r = ac + bd
+    assert r.is_consistent()
+    assert abs(yastn.vdot(r, r) - yastn.vdot(ac, ac) - yastn.vdot(bd, bd) - 2 * ref) < tol * yastn.vdot(r, r)
+
+    ref = yastn.tensordot(c, d, axes=(0, 0), conj=(0, 1))
+    for x, y in zip(a[:2], b[:2]):
+        ref = ref + yastn.tensordot(x @ P, y, axes=(0, 0), conj=(0, 1))
+    assert (yastn.tensordot(ac, bd, axes=(0, 0), conj=(0, 1)) - ref).norm() < tol
+
+
 def test_fuse_hard_dense(config_kwargs):
     # for dense
     config_dense = yastn.make_config(sym='none', **config_kwargs)
