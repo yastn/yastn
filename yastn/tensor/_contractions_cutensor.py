@@ -33,7 +33,7 @@ import numpy as np
 
 from .._profile import nsys_profile, nvtx_range
 from .._cache_registry import DEFAULT_CACHE_SIZE
-from ._auxiliary import (get_blocks, hash_blocks,
+from ._auxiliary import (get_blocks, get_trimmed_struct, hash_blocks,
                          _struct, HashedMask, get_blocks_charges_all, find_matching_indices)
 from ._contractions import (_convert_bl_for_cutensor, _cutensor_meta,)
 from ._tests import YastnError
@@ -319,7 +319,8 @@ def _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
                     hash_blocks(_cutensor_meta(b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides), out=bytes),\
                     hash_blocks(_cutensor_meta(c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides), out=bytes)
 
-    return (struct_c, bl_c.size, h_a, h_b, h_c,
+    # descriptors of a, b, and c share charge sections, hence only the returned struct is trimmed
+    return (get_trimmed_struct(sym, struct_c), bl_c.size, h_a, h_b, h_c,
             a_numSectionsPerMode, a_sectionExtents, a_coords, a_strides, a_offsets,
             b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides, b_offsets,
             c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides, c_offsets)

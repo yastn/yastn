@@ -163,7 +163,7 @@ def _meta_addition(sym, *structs, lazy_threshold=None):
     if lazy_threshold and not struct_new.isdiag and bl_new.nblocks:
         filled = np.unique(np.concatenate([ind_n for ind_n, _ in matches]))
         if 0 < len(filled) < lazy_threshold * bl_new.nblocks:
-            struct_new = get_trimmed_struct(sym, struct_new.mask_from_ind(bl_new.nblocks, filled))
+            struct_new = struct_new.mask_from_ind(sym, bl_new.nblocks, filled)
             bl_new = get_blocks(sym, struct_new)
             matches = [find_matching_indices(bl_new.t, bl.t) for bl in bls_old]  # the result's slices moved
 

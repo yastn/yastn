@@ -101,10 +101,11 @@ class _struct(NamedTuple):
             kwargs['legs'] = tuple(kwargs['legs'])
         return self._replace(**kwargs)
 
-    def mask_from_ind(self, nblocks, ind):
+    def mask_from_ind(self, sym, nblocks, ind):
+        r""" Keep only blocks ``ind``, and only those charges on legs that appear in them. """
         mask = np.zeros(nblocks, dtype=bool)
         mask[ind] = True
-        return self.replace(mask=mask)
+        return get_trimmed_struct(sym, self.replace(mask=mask))
 
     def to_dict(self):
         r""" Serializes _struct to dictionary. """

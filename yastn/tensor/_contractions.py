@@ -366,8 +366,7 @@ def _meta_tensordot_fc(sym, struct_a, struct_b, lazy_threshold):
         arg_tn = np.argsort(ind_tn)  # tn are not ordered
         ind_a = ind_a[arg_tn]
         ind_b = ind_b[arg_tn]
-        struct_c = struct_c.mask_from_ind(bl_c.nblocks, ind_tn)
-        struct_c = get_trimmed_struct(sym, struct_c)
+        struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, ind_tn)
         bl_c = get_blocks(sym, struct_c)
         slc_c = bl_c.slc
     else:
@@ -439,8 +438,7 @@ def _meta_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, la
     assert len(unique_keys) == 0 or np.array_equal(c_keys[ind_c], unique_keys), "Sanity check. Contact developers."
     #
     if lazy_threshold and bl_c.nblocks and len(ind_c) / bl_c.nblocks < lazy_threshold:
-        struct_c = struct_c.mask_from_ind(bl_c.nblocks, ind_c)
-        struct_c = get_trimmed_struct(sym, struct_c)
+        struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, ind_c)
         bl_c = get_blocks(sym, struct_c)
         slc_c = bl_c.slc
     else:
@@ -704,7 +702,8 @@ def _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
                     hash_blocks(_cutensor_meta(b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides), out=bytes),\
                     hash_blocks(_cutensor_meta(c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides), out=bytes)
 
-    return (struct_c, bl_c.size, h_a, h_b, h_c,
+    # descriptors of a, b, and c share charge sections, hence only the returned struct is trimmed
+    return (get_trimmed_struct(sym, struct_c), bl_c.size, h_a, h_b, h_c,
             a_numSectionsPerMode, a_sectionExtents, a_coords, a_strides, a_offsets,
             b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides, b_offsets,
             c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides, c_offsets)
@@ -1030,7 +1029,7 @@ def _meta_trace(sym, struct, nin_0, nin_1, out, lazy_threshold):
     ind = find_matching_indices(bl_c.t, unique_tn, both=False)
 
     if lazy_threshold and bl_c.nblocks and len(ind) / bl_c.nblocks < lazy_threshold:
-        struct_c_1 = struct_c_1.mask_from_ind(bl_c.nblocks, ind)
+        struct_c_1 = struct_c_1.mask_from_ind(sym, bl_c.nblocks, ind)
         bl_c = get_blocks(sym, struct_c_1)
         sln = bl_c.slc
     else:

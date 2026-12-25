@@ -122,6 +122,25 @@ def test_trace_basic(config_kwargs, remove_blocks):
     assert pytest.approx(b.item(), rel=tol) == 6
 
 
+def test_trace_lazy_trimmed(config_kwargs):
+    """ legs of a lazily-initialized result have only charges that appear in its blocks """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.Tensor(config=config_U1, s=(1, -1, 1, -1))
+    a.set_block(ts=(0, 0, 0, 0), Ds=(1, 1, 1, 1), val='ones')
+    a.set_block(ts=(0, 1, 3, 2), Ds=(1, 1, 1, 1), val='ones')  # not on the diagonal of traced legs
+    a.set_block(ts=(1, 0, 2, 3), Ds=(1, 1, 1, 1), val='ones')
+    a = a.remove_zero_blocks()
+
+    c = a.trace(axes=(0, 1), lazy_threshold=1)
+    assert c.get_blocks_charge() == ((0, 0),)
+    assert all(leg.t == ((0,),) for leg in c.get_legs())
+    #
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2, 3), D=(1, 1, 1, 1))
+    d = yastn.eye(config=config_U1, legs=leg)
+    assert yastn.norm(d.broadcast(c, axes=0) - c) < tol
+    assert yastn.norm(d @ c - c) < tol
+
+
 def test_trace_transpose_meta(config_kwargs):
     """ test trace with meta-fuse and transpose. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)

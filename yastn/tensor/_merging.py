@@ -314,7 +314,7 @@ def _meta_fuse_hard(sym, struct, axes, legs_sub=None, connector_first=True, lazy
     ind_u, inv_c = np.unique(ind, return_inverse=True)
 
     if lazy_threshold and bl_new.nblocks and len(ind_u) / bl_new.nblocks < lazy_threshold:
-        struct_new = struct_new.mask_from_ind(bl_new.nblocks, ind_u)
+        struct_new = struct_new.mask_from_ind(sym, bl_new.nblocks, ind_u)
         bl_new = get_blocks(sym, struct_new)
         slc_new = bl_new.slc
         D_new = bl_new.D
@@ -506,7 +506,7 @@ def _meta_unfuse_hard(sym, struct, axes, hfs, lazy_threshold=None):
     ind_c = find_matching_indices(bl_new.t, tnew, both=False)  # tnew is not sorted
 
     if lazy_threshold and bl_new.nblocks and len(ind_c) / bl_new.nblocks < lazy_threshold:
-        struct_new = struct_new.mask_from_ind(bl_new.nblocks, ind_c)
+        struct_new = struct_new.mask_from_ind(sym, bl_new.nblocks, ind_c)
         bl_new = get_blocks(sym, struct_new)
         arg_c = np.argsort(ind_c)
         meta = np.column_stack([bl_new.slc, meta[arg_c]])

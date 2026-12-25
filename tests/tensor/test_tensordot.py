@@ -18,6 +18,8 @@ import numpy as np
 import pytest
 import yastn
 import re
+from yastn.tensor._auxiliary import get_blocks
+from yastn.tensor._contractions import _meta_tensordot_cutensor_cpu
 
 # On cuda, run every test under scatter / tiled / forced-loop fuse paths (see conftest.py).
 pytestmark = pytest.mark.usefixtures("fuse_scatter_path")
@@ -399,6 +401,38 @@ def test_tensordot_fuse_meta(config_kwargs):
     assert cf.trans == (1, 0, 3, 2) and cf.ndim == 2
     #
     assert all(yastn.norm(cf - x) < tol[dtype] for x in (fc, ffc))
+
+
+def test_tensordot_lazy_trimmed(config_kwargs):
+    """ legs of a lazily-initialized result have only charges that appear in its blocks """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    rng = np.random.default_rng(0)  # selects charges and blocks
+
+    def leg(s, t):
+        return yastn.Leg(config_U1, s=s, t=t, D=(1,) * len(t))
+
+    def rand_sparse():
+        legs = [leg(s, sorted(rng.choice(5, size=rng.integers(2, 6), replace=False).tolist())) for s in (1, -1, 1, -1)]
+        a = yastn.rand(config=config_U1, legs=legs)
+        for ts in a.get_blocks_charge():
+            if rng.random() > 0.3:
+                a.set_block(ts=ts, val='zeros')
+        return a.remove_zero_blocks()
+
+    eye = yastn.eye(config=config_U1, legs=leg(1, range(5)))
+    for _ in range(100):
+        a, b = rand_sparse(), rand_sparse()
+        c0 = yastn.tensordot(a, b, axes=((2, 3), (1, 0)), lazy_threshold=0)
+        c1 = yastn.tensordot(a, b, axes=((2, 3), (1, 0)), lazy_threshold=1)
+        assert yastn.norm(c0 - c1) < tol['float64']
+        blocks = c1.get_blocks_charge()
+        assert all(set(leg.t) == {ts[n: n + 1] for ts in blocks} for n, leg in enumerate(c1.get_legs()))
+        assert yastn.norm(eye.broadcast(c1, axes=0) - c1) < tol['float64']
+        #
+        # metadata for cuTensor can be prepared on any device
+        struct, *_ = _meta_tensordot_cutensor_cpu(config_U1.sym, a.struct, b.struct, (0, 1), (2, 3), (1, 0), (2, 3), 1)
+        blocks = get_blocks(config_U1.sym, struct).t
+        assert all(np.array_equal(np.array(leg.t).ravel(), np.unique(blocks[:, n])) for n, leg in enumerate(struct.legs))
 
 
 def test_tensordot_exceptions(config_kwargs):
