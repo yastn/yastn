@@ -466,6 +466,31 @@ def test_ncon_gadget_product_symmetry(config_kwargs, fermionic):
         assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1e-30)
 
 
+@pytest.mark.parametrize('fermionic', [False, (False, False)])
+def test_ncon_swap_not_fermionic(config_kwargs, fermionic):
+    """Without fermionic charges swap has no effect: no gadget and no warning, but its indices are still checked."""
+    config = yastn.make_config(sym='U1xU1', fermionic=fermionic, **config_kwargs)
+    tt = tuple((a, b) for a in (-1, 0, 1) for b in (-1, 0, 1))
+    mk = lambda: yastn.Leg(config, s=1, t=tt, D=(1,) * len(tt))
+    ts = _mini_tensors(config, mk, _IND_CYCLE, [(0, 0)] * 4)
+    ref = yastn.ncon(ts, _IND_CYCLE, order=_FORCED_CYCLE)
+    _meta_ncon.cache_clear()  # the plan is cached, and so is its warning
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        x = yastn.ncon(ts, _IND_CYCLE, swap=_SWAP_CYCLE, order=_FORCED_CYCLE)  # a gadget for fermions
+        y = yastn.einsum('abc,abd,cef,def', *ts, swap='ae', order='abcdef')
+        # norm of a single tensor
+        z = yastn.ncon(ts[:1] + ts[:1], [(1, 2, 3), (1, 2, 3)], conjs=(0, 1), swap=[(1, 2), (1, 3)])
+    assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1)
+    assert abs(y.item() - ref.item()) < tol * max(abs(ref.item()), 1)
+    assert abs(z.item() - ts[0].norm().item() ** 2) < tol * max(abs(z.item()), 1)
+
+    with pytest.raises(yastn.YastnError, match="Indices of the legs to swap do not match inds."):
+        yastn.ncon(ts, _IND_CYCLE, swap=[(1, 7)])
+    with pytest.raises(yastn.YastnError, match="swap should be a sequence of pairs."):
+        yastn.ncon(ts, _IND_CYCLE, swap=[(1, 2, 3)])
+
+
 # Typical fermionic diagrams, with the swaps their picture shows.  Each is drawable, so jump moves
 # alone resolve them and the value cannot depend on the contraction order.
 _DIAGRAMS = [

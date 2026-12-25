@@ -154,6 +154,7 @@ def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
 
     swap: Sequence[Sequence[int]]
         Sequence of two-element tuples identifying pairs of legs where swap gate is applied.
+        It has no effect for tensors with ``fermionic=False`` in their configuration.
 
     charge_swap: Sequence[tuple[int, Sequence[int]]]
         Sequence of pairs ``(ind, charge)``: a swap gate between the leg labelled ``ind``
@@ -211,7 +212,8 @@ def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
         order = tuple(order)
     swap = tuple(_clear_axes(*swap)) if swap is not None else ()
     #
-    commands = _meta_ncon(inds, order, swap)
+    fermionic = any(_fermionic_components(tensor.config) for tensor in ts.values())
+    commands = _meta_ncon(inds, order, swap, fermionic)
     #
     ts = _execute_commands(ts, commands, release_cuda_cache=release_cuda_cache,
                            oom_retry=oom_retry)
@@ -244,8 +246,8 @@ def _apply_charge_swaps_(ts, inds, charge_swap):
 
 def _fermionic_components(config):
     """Indices of the charge components whose parities enter swap gates."""
-    if config.fermionic is True:
-        return tuple(range(config.sym.NSYM))
+    if isinstance(config.fermionic, bool):
+        return tuple(range(config.sym.NSYM)) if config.fermionic else ()
     return tuple(i for i, f in enumerate(config.fermionic) if f)
 
 
@@ -373,7 +375,7 @@ def _execute_commands(ts, commands, release_cuda_cache=False, oom_retry=False):
 
 
 @lru_cache(maxsize=DEFAULT_CACHE_SIZE)
-def _meta_ncon(inds, order, swap):
+def _meta_ncon(inds, order, swap, fermionic=True):
     r"""
     Plan a sequence of contraction commands from index notation.
 
@@ -386,6 +388,8 @@ def _meta_ncon(inds, order, swap):
     * Positive indices label legs to be contracted (matching pairs).
     * Non-positive indices label outgoing legs of the result.
     * ``order`` remaps positive indices so that index 1 is contracted first.
+
+    For ``fermionic=False`` swap gates act trivially: ``swap`` is checked, but not planned.
 
     Edge list
     ---------
@@ -429,6 +433,8 @@ def _meta_ncon(inds, order, swap):
         if len(sw1) not in [1, 2] or len(sw2) not in [1, 2]:
             raise YastnError("Indices of the legs to swap do not match inds.")
         swaps.append([sw1, sw2])
+    if not fermionic:
+        swaps = []
     #
     edges.append([512, 512, 512])  # this will mark the end of contractions.
     for edge in edges:  # modify outgoing indices for sorting

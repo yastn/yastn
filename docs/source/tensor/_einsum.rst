@@ -34,6 +34,8 @@ Three further arguments shape the contraction.
    The pairs of lines that cross in the fermionic order of the network, each pair contributing a
    fermionic swap gate: a comma-separated string of letter pairs for ``einsum``, such as
    ``swap='ab,cd'``, or a sequence of label pairs for ``ncon``, such as ``swap=[(1, 2)]``.
+   For tensors with ``fermionic=False`` it has no effect, and the gates are left out of the plan
+   described below.
 
 ``charge_swap``
    Swap gates between a line and a fixed charge, e.g. a fermionic string of charge :math:`q`
