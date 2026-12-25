@@ -154,6 +154,26 @@ def test_broadcast_Z2xU1(config_kwargs):
     assert (r5 - r5p).norm() < tol
 
 
+def test_broadcast_no_blocks(config_kwargs):
+    """ broadcast on a tensor without blocks, where a leg from add_leg still carries a charge """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.zeros(config=config, legs=[leg, leg.conj()]).remove_zero_blocks()
+    b = a.add_leg(axis=0, s=1, t=1)
+    assert b.size == 0 and b.get_legs(axes=0).t == ((1,),)
+    assert b.remove_leg(axis=0).n == a.n  # recovers tensor charge from the charge on the leg
+
+    for ts in [(1,), (0, 1), (0,)]:  # the last one does not match the charge on the leg
+        d = yastn.ones(config=config, isdiag=True, s=(1, -1), t=ts, D=(1,) * len(ts))
+        for r in [d.broadcast(b, axes=0),
+                  d.broadcast(b.transpose(axes=(1, 2, 0)), axes=2).transpose(axes=(2, 0, 1)),
+                  yastn.tensordot(d, b, axes=(1, 0))]:
+            assert r.is_consistent()
+            assert r.size == 0
+            assert r.n == b.n
+            assert r.s == b.s
+
+
 def test_broadcast_exceptions(config_kwargs):
     """ test broadcast raising errors """
     config = yastn.make_config(sym='U1', **config_kwargs)

@@ -776,6 +776,7 @@ def _meta_broadcast(sym, struct_a, struct_b, axis):
     legs_c = struct_b.legs[:axis] + (leg_c,) + struct_b.legs[axis + 1:]
 
     struct_c = get_trimmed_struct(sym, struct_b, legs_c)
+    leg_c = struct_c.legs[axis]  # in a tensor without blocks, leg_b might have a charge from add_leg
     struct_aa = get_trimmed_struct(sym, struct_a, (leg_c, leg_c.conj()))
     bl_c = get_blocks(sym, struct_c)
     bl_a = get_blocks(sym, struct_aa)
