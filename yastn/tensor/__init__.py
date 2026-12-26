@@ -250,9 +250,9 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
             t_old = np.array(old_struct['t'], dtype=np.int64)
             t_old = t_old.reshape(len(t_old), len(d['struct'].legs), len(d['struct'].n))
             if 'slices' in d:
-                slc_old = np.array([x[0][0] for x in d['slices']], dtype=np.int64)
+                slc_old = np.array([x[0][0] for x in d['slices']], dtype=np.int64).reshape(len(t_old), 2)
             else:
-                D_old = np.array(old_struct['D'], dtype=np.int64)
+                D_old = np.array(old_struct['D'], dtype=np.int64).reshape(len(t_old), len(d['struct'].legs))
                 if d['struct'].isdiag:
                     Dp = D_old[:, 0]
                 else:

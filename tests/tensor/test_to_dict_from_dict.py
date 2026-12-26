@@ -234,6 +234,27 @@ def test_old_to_dict(config_kwargs):
         assert (SS - S).norm() < 1e-12
 
 
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+@pytest.mark.parametrize('isdiag', [False, True])
+def test_old_to_dict_empty(config_kwargs, isdiag, dtype):
+    """ tensors without blocks stored in older formats """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    hfs = [{'tree': (1,), 'op': 'o', 's': (s,), 't': (), 'D': ()} for s in (1, -1)]
+    data = np.zeros(0, dtype=dtype)
+    v0 = {'type': 'Tensor', '_d': data, 's': (1, -1), 'n': (0,), 't': (), 'D': (), 'isdiag': isdiag,
+          'mfs': ((1,), (1,)), 'hfs': hfs, 'SYM_ID': 'U1', 'fermionic': False}
+    v1 = {'type': 'Tensor', 'dict_ver': 1, 'level': 2, 'config': {'sym': 'U1', 'fermionic': False}, 'data': data,
+          'struct': {'s': (1, -1), 'n': (0,), 'diag': isdiag, 't': (), 'D': (), 'size': 0},
+          'slices': [], 'isdiag': isdiag, 'hfs': tuple(hfs), 'mfs': ((1,), (1,))}
+    v2 = {**v1, 'dict_ver': 2, 'trans': (0, 1)}
+    ref = yastn.Tensor(config=config_U1, s=(1, -1), isdiag=isdiag, dtype=dtype)
+    for d in (v0, v1, v2):
+        a = yastn.from_dict(d, config_U1)
+        assert a.is_consistent()
+        assert a.size == 0
+        are_identical_tensors(a, ref)
+
+
 @pytest.mark.parametrize('dtype', ['float32', 'float64', 'complex64', 'complex128', 'int32', 'int64', 'bool'])
 def test_from_dict_dtype(config_kwargs, dtype):
     """ from_dict preserves dtype of the data, irrespective of default_dtype in config. """
