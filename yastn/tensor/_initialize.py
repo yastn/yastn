@@ -222,6 +222,8 @@ def _fill_tensor(a, t=(), D=(), val='rand'):  # dtype = None
         D = tuple(x if isinstance(x, tuple) else (x,) for x in D)
         if len(D) != a.ndim_n:
             raise YastnError("Number of elements in D does not match tensor rank.")
+        if any(len(x) != 1 for x in D):
+            raise YastnError("Leg of a dense tensor should have a single dimension.")
         t = (((),),) * a.ndim_n
     else:  # a.config.sym.NSYM >= 1
         D = (D,) if (a.ndim_n == 1 or a.isdiag) and isinstance(D[0], numbers.Number) else D
@@ -246,6 +248,8 @@ def _fill_tensor(a, t=(), D=(), val='rand'):  # dtype = None
         tt = map(tuple, np.array(tt, dtype=np.int64).reshape(len(tt), a.config.sym.NSYM).tolist())
         DD = np.array(DD, dtype=np.int64).reshape(len(DD)).tolist()
         tD = dict(sorted(zip(tt, DD)))
+        if len(tD) != len(DD):
+            raise YastnError("Repeated charge index.")
         legs.append(leg._replace(t=tuple(tD.keys()), D=tuple(tD.values())))
 
     struct = a.struct.replace(legs=legs, mask=None)

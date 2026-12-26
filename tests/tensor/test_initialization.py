@@ -335,6 +335,13 @@ def test_initialize_exceptions(config_kwargs):
     with pytest.raises(yastn.YastnError):
         _ = yastn.Tensor(config=config_U1, isdiag=True, n=1)
         # Tensor charge of a diagonal tensor should be 0
+    for D in [((1, 2), (2,)), ((2, 2), (2,))]:
+        with pytest.raises(yastn.YastnError, match="Repeated charge index."):
+            yastn.ones(config=config_U1, s=(1, -1), t=((0, 0), (0,)), D=D)
+    with pytest.raises(yastn.YastnError, match="Repeated charge index."):
+        yastn.eye(config=config_U1, t=((0, 1, 0),), D=((1, 2, 3),))
+    with pytest.raises(yastn.YastnError, match="Leg of a dense tensor should have a single dimension."):
+        yastn.ones(config=config_dense, s=(1, -1), D=((1, 2), (3,)))
 
 
 @pytest.mark.parametrize('sym, zero, good, bad', [('Z2', 0, 1, [2, -1]),
