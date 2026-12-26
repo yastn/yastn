@@ -1014,7 +1014,8 @@ def _meta_eigh(sym, struct, sU, k_block):
 
 def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
                          tol=None, tol_block=None, D_block=float('inf'), D_total=float('inf'),
-                         largest_gap=False, mask_f=None, **kwargs) -> tuple['Tensor', 'Tensor']:
+                         largest_gap=False, mask_f=None, eps_multiplet=None, hermitian=False,
+                         **kwargs) -> tuple['Tensor', 'Tensor']:
     r"""
     Split a symmetric tensor using an exact eigenvalue decomposition, :math:`a = U S U^\dagger`.
     Optionally truncate the resulting decomposition.
@@ -1055,7 +1056,7 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
     tol_block: float | None
         relative tolerance of eigen-values below which to truncate within individual blocks.
         For the default ``None``, it follows ``tol=None``, but there is no truncation within
-        individual blocks if ``largest_gap=True``.
+        individual blocks if ``largest_gap=True`` or ``eps_multiplet`` is provided.
 
     D_block: int | dict
         largest number of eigen-values to keep in a single block.
@@ -1072,6 +1073,14 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
         custom truncation-mask function.
         If provided, it overrides all other truncation-related arguments.
 
+    eps_multiplet: float
+        If provided, do not split multiplets, where the value is a relative tolerance on multiplet splitting;
+        see :meth:`yastn.linalg.truncation_mask`. The default is ``None``, when this scheme is not used.
+
+    hermitian: bool
+        If ``True``, blocks with conjugate charges are truncated equally;
+        see :meth:`yastn.linalg.truncation_mask`. The default is ``False``.
+
     Returns
     -------
     `S`, `U`
@@ -1079,13 +1088,14 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
     if tol is None:
         tol = 0 if which in ('LR', 'LM') else float('-inf')
     if tol_block is None:
-        tol_block = 0 if which in ('LR', 'LM') and not largest_gap else float('-inf')
+        tol_block = 0 if which in ('LR', 'LM') and not (largest_gap or eps_multiplet) else float('-inf')
 
     S, U = eigh(a, axes=axes, sU=sU, Uaxis=Uaxis, which=which, policy=policy, D_block=D_block, **kwargs)
 
     Smask = truncation_mask(S, which=which, tol=tol, tol_block=tol_block,
                         D_block=D_block, D_total=D_total,
-                        largest_gap=largest_gap, mask_f=mask_f)
+                        largest_gap=largest_gap, eps_multiplet=eps_multiplet,
+                        hermitian=hermitian, mask_f=mask_f)
     S, U = Smask.apply_mask(S, U, axes=(0, Uaxis))
     return S, U
 

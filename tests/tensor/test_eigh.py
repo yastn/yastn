@@ -190,6 +190,37 @@ def test_eigh_with_truncation_defaults(config_kwargs):
         assert S.size == U.size == 0
 
 
+def test_eigh_with_truncation_multiplets(config_kwargs):
+    """ eigh_with_truncation() that does not split multiplets, or keeps related blocks equal """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    # triplet of eigenvalue 2 and doublet of eigenvalue 0.5, distributed over different charges
+    a = hermitian_with_spectrum(config_U1, {-1: [2, 0.5], 0: [3, 2, 0.5, -4], 1: [2, 0.1]})
+    for kwargs, expected in [({'D_total': 3}, [2, 2, 3]),
+                             ({'D_total': 3, 'eps_multiplet': 1e-6}, [3]),
+                             ({'D_total': 4, 'eps_multiplet': 1e-6}, [2, 2, 2, 3]),
+                             ({'D_total': 5, 'eps_multiplet': 1e-6}, [2, 2, 2, 3]),
+                             ({'D_total': 3, 'eps_multiplet': 1e-6, 'which': 'LM'}, [-4, 3]),
+                             ({'tol': 0.6, 'eps_multiplet': 1e-6}, [3]),
+                             ({'eps_multiplet': 1e-6}, [0.1, 0.5, 0.5, 2, 2, 2, 3]),
+                             ({'D_total': 3, 'eps_multiplet': 1e-6, 'policy': 'block_lanczos', 'k_block': 3}, [3])]:
+        assert kept_eigenvalues(a, **kwargs) == pytest.approx(expected, abs=tol), kwargs
+    #
+    for kwargs, match in [({'tol_block': 1e-8}, "Truncation by block cannot be used"),
+                          ({'D_block': 2}, "Truncation by block cannot be used"),
+                          ({'which': 'SR'}, "Only which = 'LM' or 'LR' are supported"),
+                          ({'largest_gap': True}, "Truncation multiplets cannot perform both schemes")]:
+        with pytest.raises(yastn.YastnError, match=match):
+            yastn.eigh_with_truncation(a, axes=(0, 1), eps_multiplet=1e-6, **kwargs)
+    #
+    # the same number of eigenvalues for charges -1 and 1; charge -2 is not present
+    a = hermitian_with_spectrum(config_U1, {-1: [2.1, 0.5], 0: [3], 1: [2, 1.5], 2: [1.8]})
+    for kwargs, expected in [({'D_total': 5}, [1.5, 1.8, 2, 2.1, 3]),
+                             ({'D_total': 5, 'hermitian': True}, [2, 2.1, 3]),
+                             ({'D_total': 2, 'hermitian': True}, [3]),
+                             ({'D_total': 2, 'hermitian': True, 'which': 'SR'}, [0.5, 1.5])]:
+        assert kept_eigenvalues(a, **kwargs) == pytest.approx(expected, abs=tol), kwargs
+
+
 @pytest.mark.parametrize("which", ['LR', 'LM', 'SR'])
 def test_eigh_with_truncation_block_lanczos(config_kwargs, which):
     """ eigh_with_truncation() passes arguments to a partial solver """
