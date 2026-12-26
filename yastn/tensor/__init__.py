@@ -40,7 +40,7 @@ from ._output import *
 from ._single import *
 from ._tests import *
 from .linalg import *
-from ._auxiliary import _config, _struct, _compress_slices
+from ._auxiliary import _config, _struct, _compress_slices, get_blocks
 from ._merging import _Fusion
 from . import _algebra
 from . import _contractions
@@ -76,6 +76,7 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
     def __init__(self, config=None, s=(), n=None, isdiag=False, **kwargs):
         r"""
         Initialize empty (without any blocks allocated) YASTN tensor.
+        A tensor without legs has a single element, which is initialized to zero.
 
         Parameters
         ----------
@@ -92,14 +93,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
         """
         self.config = config if isinstance(config, _config) else _config(**{a: getattr(config, a) for a in _config._fields if hasattr(config, a)})
 
-        if 'data' in kwargs:
-            assert (kwargs['data'] is None or kwargs['data'].ndim == 1), "Tensor data should be None or a 1D array."
-            self._data = kwargs['data']  # 1d container for tensor data
-        else:
-            dev = kwargs.get('device', self.config.default_device)
-            dty = kwargs.get('dtype', self.config.default_dtype)
-            self._data = self.config.backend.zeros((1,), dtype=dty, device=dev)
-        #
         try:
             self.struct = kwargs['struct']
         except KeyError:
@@ -122,6 +115,15 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
                     raise YastnError("Tensor charge of a diagonal tensor should be 0.")
             legs = tuple(LegBasic(s=s_l, t=(), D=()) for s_l in s)
             self.struct = _struct(legs=legs, n=n, isdiag=bool(isdiag))
+        #
+        if 'data' in kwargs:
+            assert (kwargs['data'] is None or kwargs['data'].ndim == 1), "Tensor data should be None or a 1D array."
+            self._data = kwargs['data']  # 1d container for tensor data
+        else:
+            dev = kwargs.get('device', self.config.default_device)
+            dty = kwargs.get('dtype', self.config.default_dtype)
+            size = get_blocks(self.config.sym, self.struct).size  # 0 without blocks; 1 for a tensor without legs
+            self._data = self.config.backend.zeros((size,), dtype=dty, device=dev)
         #
         # self.mfs and self.trans describe logical/meta transformation of legs
         # 1) at the highest level, self.mfs is a logical fusion of legs,

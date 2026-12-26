@@ -211,7 +211,7 @@ def norm(data, p):
 
 def entropy(data, alpha, tol):
     """ von Neuman or Renyi entropy from svd's"""
-    Snorm = torch.sum(data) if len(data) > 0 else 0.
+    Snorm = torch.sum(data)
     if Snorm.abs() > 0:
         data = data / Snorm
         data = data[data.abs() > tol]
