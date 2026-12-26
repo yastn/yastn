@@ -497,7 +497,7 @@ def to_nonsymmetric(a, legs=None, native=False, key=None) -> 'Tensor':
             legs_m.append(1)
 
     if ndim_a == 0:  # scalar
-        meta = [((0, 1), ())]
+        meta = [((0, 1), ())] if a.size > 0 else []  # there might be no blocks
     else:
         tD = []
         for leg in legs_n:

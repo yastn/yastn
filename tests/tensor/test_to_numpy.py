@@ -213,6 +213,37 @@ def test_to_nonsymmetric_reverse(config_kwargs):
     assert np.allclose(a.to_nonsymmetric(key="reverse").to_numpy(), np.diag([2, 3, 1]))
 
 
+def test_to_nonsymmetric_scalar_no_blocks(config_kwargs):
+    """ scalar without blocks, e.g., from a full contraction of tensors with no matching blocks, is zero """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    for dtype in ('float64', 'complex128'):
+        a = yastn.Tensor(config=config_U1, s=(-1, 1), dtype=dtype)
+        b = yastn.Tensor(config=config_U1, s=(1, -1), dtype=dtype)
+        a.set_block(ts=(0, 0), Ds=(2, 3), val='ones')
+        b.set_block(ts=(1, 1), Ds=(4, 5), val='ones')
+        scalars = [yastn.tensordot(a, b, axes=((0, 1), (0, 1))),
+                   yastn.einsum('ij,ij->', a, b),
+                   yastn.Tensor(config=config_U1, s=(-1, 1), dtype=dtype).trace(),
+                   yastn.Tensor(config=config_U1, dtype=dtype),
+                   yastn.Tensor(config=config_U1, n=1, dtype=dtype)]  # charge does not allow for any block
+        for x in scalars:
+            assert x.is_consistent()
+            for native in (False, True):
+                r = x.to_nonsymmetric(native=native)
+                assert r.is_consistent()
+                assert r.size == 1
+                assert r.yastn_dtype == dtype
+                assert r.item() == 0
+            assert x.to_numpy().shape == ()
+            assert x.to_numpy() == 0
+            assert x.to_dense().shape == ()
+
+        # scalar with a block
+        c = yastn.tensordot(a, a.conj(), axes=((0, 1), (0, 1)))
+        assert c.to_numpy().shape == ()
+        assert abs(c.to_numpy() - 6) < tol
+
+
 def _test_to_numpy_v1(tens, shapes, common_shape):
     assert all(a.to_numpy().shape == sh for a, sh in zip(tens, shapes))
 
