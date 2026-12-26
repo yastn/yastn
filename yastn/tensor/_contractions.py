@@ -816,6 +816,8 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
     Legs of resulting tensor are ordered in the same way as those of tensors in ``args``.
     Bond dimensions of specified ``axes`` of ``args`` are truncated according to the mask ``a``.
     Produce diagonal tensor if both are diagonal.
+    Charges that do not appear in ``a`` are removed from the leg. For charges that appear in both ``a`` and the leg,
+    their dimensions have to match.
 
     Parameters
     ----------
@@ -838,6 +840,7 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
     mask = {tuple(t[0].tolist()): a.config.backend.to_mask(a._data[slice(*sl)]) for t, sl in zip(bl_a.t, bl_a.slc)}
     mask_t = tuple(mask.keys())
     mask_D = tuple(len(v) for v in mask.values())
+    mask_size = dict(zip(mask_t, bl_a.D[:, 0].tolist()))  # including elements that are masked out
 
     for b, ax in zip(args, axes):
         _test_can_be_combined(a, b)
@@ -848,6 +851,10 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
         ax = b.trans[ax]  # transpose
         if b.hfs[ax].tree != (1,):
             raise YastnError('Second tensor`s leg specified by axes cannot be fused.')
+        leg_b = b.struct.legs[ax]
+        for t, D in zip(leg_b.t, leg_b.D):
+            if mask_size.get(t, D) != D:
+                raise YastnError(f"apply_mask: dimensions of the mask and the leg do not match for charge {t}.")
 
         meta, size_c, struct_c, ax, ndim = _meta_mask(b.config.sym, b.struct, mask_t, mask_D, ax)
         data = a.config.backend.apply_mask(b._data, mask, meta, size_c, ax, ndim)
