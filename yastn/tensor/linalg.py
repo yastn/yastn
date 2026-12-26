@@ -577,6 +577,11 @@ def truncation_mask(S, which='LR',
     Generate a mask tensor from a diagonal tensor ``S``.
     The mask can then be used for truncation.
 
+    Truncation is performed according to the strongest criterion. Each of ``tol``, ``tol_block``, ``D_total``,
+    and ``D_block`` is applied independently to all elements of ``S``, and only elements that satisfy all of them are kept.
+    In particular, elements discarded by ``D_block`` or ``tol_block`` still count towards ``D_total``,
+    so the number of kept elements might be smaller than ``D_total`` even if there are other elements within the block limits.
+
     Parameters
     ----------
     S: yastn.Tensor

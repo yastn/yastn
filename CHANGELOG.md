@@ -1,3 +1,7 @@
+26-12-2026
+- `eigh_with_truncation` supports `eps_multiplet` and `hermitian`, as `svd_with_truncation`; previously they were silently ignored.
+
+
 25-12-2026
 - `Tensor.switch_signature` supports meta-fused legs.
 - `eye(isdiag=False)` for hard-fused legs: `n` is the total charge of the tensor, and the result has only charges of the provided legs.

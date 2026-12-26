@@ -121,5 +121,25 @@ def test_svd_multiplets(config_kwargs):
             yastn.truncation_mask(S, eps_multiplet=1e-2, largest_gap=True)
 
 
+def test_truncation_mask_strongest_criterion(config_kwargs):
+    """ criteria are applied independently; only elements that satisfy all of them are kept """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(4, 3))
+    S = yastn.zeros(config=config_U1, legs=[leg, leg.conj()], isdiag=True)
+    S.set_block(ts=0, Ds=4, val=[8, 7, 6, 5])
+    S.set_block(ts=1, Ds=3, val=[4, 2, 1])
+    #
+    for kwargs, expected in [({'D_total': 4}, [5, 6, 7, 8]),
+                             ({'D_block': 3}, [1, 2, 4, 6, 7, 8]),
+                             ({'D_block': 3, 'D_total': 4}, [6, 7, 8]),  # 5 is discarded by D_block; 4 by D_total
+                             ({'D_block': 3, 'D_total': 5}, [4, 6, 7, 8]),
+                             ({'tol_block': 0.7, 'D_total': 5}, [4, 6, 7, 8]),
+                             ({'tol_block': 0.7, 'D_total': 4}, [6, 7, 8]),
+                             ({'tol': 0.45, 'D_block': 3}, [4, 6, 7, 8]),
+                             ({'tol': 0.45, 'D_block': 3, 'D_total': 4}, [6, 7, 8])]:
+        Smask = yastn.truncation_mask(S, **kwargs)
+        assert sorted(Smask.apply_mask(S, axes=0).data.tolist()) == expected, kwargs
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
