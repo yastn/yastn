@@ -613,3 +613,25 @@ def test_multidev_output_unroll_fused_spectator(config_kwargs, devices, mode):
     yastn.tensordot(result, w, axes=((0, 1, 2), (0, 1, 2))).to_number().backward()
     yastn.tensordot(expected, w, axes=((0, 1, 2), (0, 1, 2))).to_number().backward()
     _check_grad([A, B], [ref_A, ref_B], label=f"fused spectator {mode}")
+
+
+# ---------------------------------------------------------------------------
+# 22. No surviving combination of slices
+# ---------------------------------------------------------------------------
+@multidev_test
+def test_multidev_no_surviving_combos(config_kwargs, devices):
+    """The result is a tensor without blocks, as in ncon; also when an output leg is unrolled."""
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg2 = yastn.Leg(cfg, s=1, t=(2,), D=(2,))
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    B = yastn.rand(config=cfg, legs=[leg2, leg2.conj()])  # charges do not match those of A
+    E = yastn.zeros(config=cfg, legs=[leg, leg.conj()]).remove_zero_blocks()  # legs have no charges
+    for a, b in [(A, B), (A, E), (E, A)]:
+        expected = yastn.ncon([a, b], [(-0, 1), (1, -1)])
+        for unroll in [{'i': 1}, {'j': 1}, {'i': 1, 'j': 1}]:
+            for _ in range(2):  # the second one uses cached metadata
+                result = yastn.contract_with_unroll(a, 'ij', b, 'jk', 'ik', unroll=unroll, optimize=[(0, 1)],
+                                                    devices=devices, mp_workers_per_device=1)
+                assert result.get_legs() == expected.get_legs()
+                assert result.size == 0

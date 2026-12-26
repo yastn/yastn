@@ -491,6 +491,34 @@ def test_output_unroll_all_prefiltered_zero(config_kwargs):
     assert len(result.get_blocks_charge()) == 0
 
 
+@pytest.mark.parametrize('sym', ['none', 'U1', 'U1xU1'])
+def test_unroll_leg_without_charges(config_kwargs, sym):
+    """ Unrolling a leg without charges gives a tensor without blocks, as ncon. """
+    cfg = yastn.make_config(sym=sym, **config_kwargs)
+    ts = {'none': [()], 'U1': [(0,), (1,)], 'U1xU1': [(0, 0), (1, 0)]}[sym]
+    leg = yastn.Leg(cfg, s=1, t=ts, D=(2, 3)[:len(ts)])
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    E = yastn.zeros(config=cfg, legs=[leg, leg.conj()]).remove_zero_blocks()
+    assert E.get_legs(axes=0).t == ()
+
+    for a, b in [(E, A), (A, E), (E, E)]:
+        expected = yastn.ncon([a, b], [(-0, 1), (1, -1)])
+        for unroll in [{'i': 1}, {'j': 1}, {'k': 1}, {'i': 1, 'j': 2, 'k': 1}, {'i': yastn.make_sliced_legs(a.get_legs(axes=0))}]:
+            for kwargs in [{}, {'optimize': [(0, 1)]}, {'per_combo_path': True}]:
+                result = yastn.contract_with_unroll(a, 'ij', b, 'jk', 'ik', unroll=unroll, **kwargs)
+                assert result.is_consistent()
+                assert result.get_legs() == expected.get_legs()
+                assert result.size == 0
+
+        result = yastn.contract_with_unroll(a, 'ij', b, 'ji', '', unroll={'j': 1})
+        assert result.item() == 0
+
+    # an empty list does not cover a leg with charges
+    for label in 'ij':
+        with pytest.raises(yastn.YastnError, match="List of slices of an unrolled leg is empty."):
+            yastn.contract_with_unroll(A, 'ij', A, 'jk', 'ik', unroll={label: []})
+
+
 def test_output_unroll_partial_prefiltered_zero(config_kwargs):
     """Skipping an output-unroll position should preserve the numerical result."""
     cfg = yastn.make_config(sym='U1', **config_kwargs)

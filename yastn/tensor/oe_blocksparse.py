@@ -393,11 +393,11 @@ def _apply_meta_mask(tensor, mask_t, mask_D, axis):
     return tensor._replace(struct=struct_c)
 
 
-def _meta_combo_check(masked_meta_tensors, tensor_unroll_info, unroll_labels, pf_inds, nsym):
+def _meta_combo_check(masked_meta_tensors, pf_inds, nsym):
     r"""Skip + ``ncon_prefilter`` check on already-mask-applied metadata tensors.
 
-    Returns ``(survives, pf_trim)``: ``survives`` is False when any unrolled
-    tensor lost all blocks or when ``ncon_prefilter`` returns ``None``;
+    Returns ``(survives, pf_trim)``: ``survives`` is False when any
+    tensor has no blocks or when ``ncon_prefilter`` returns ``None``;
     ``pf_trim`` is the filter dict (or ``None`` for ``nsym == 0``) to be
     consumed by ``_contract_single_combo``.
     """
@@ -406,9 +406,8 @@ def _meta_combo_check(masked_meta_tensors, tensor_unroll_info, unroll_labels, pf
     # nblocks for the empty-block skip check).
     sym = masked_meta_tensors[0].config.sym
     bls = [get_blocks(sym, mt.struct) for mt in masked_meta_tensors]
-    for k in range(len(masked_meta_tensors)):
-        if any((k, u) in tensor_unroll_info for u in unroll_labels) and bls[k].nblocks == 0:
-            return False, None
+    if any(bl.nblocks == 0 for bl in bls):
+        return False, None
     if pf_inds is None:
         return True, None
     ts_meta = {k: (tuple(tuple(map(tuple, blk)) for blk in bls[k].t.tolist()),
@@ -461,7 +460,7 @@ def _metadata_filter_combos(tensors, index_groups, out_ig, unroll, optimize, swa
     for n, combo in enumerate(product(*(unroll[u] for u in unroll_labels))):
         sl_map = dict(zip(unroll_labels, combo))
         masked = _apply_unroll_meta_masks(tensors, sl_map, axis_lookup, unroll_labels)
-        survives, pf_trim = _meta_combo_check(masked, axis_lookup, unroll_labels, pf_inds, nsym)
+        survives, pf_trim = _meta_combo_check(masked, pf_inds, nsym)
         if not survives:
             continue
         surviving.append(n)
@@ -889,6 +888,10 @@ def _validate_and_resolve_unroll(*args,
             if full_leg is None:
                 raise ValueError(f"Index label {k} not found in any tensor index group.")
             unroll[k] = slice_leg_uniform(full_leg, v)
+        if not unroll[k]:
+            if full_leg is not None and full_leg.t:
+                raise YastnError("List of slices of an unrolled leg is empty.")
+            unroll[k] = [SlicedLeg(t=(), D=())]  # leg without charges; a single slice gives an empty tensor
     return unroll
 
 

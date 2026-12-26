@@ -804,7 +804,7 @@ def _contract_with_sliced_unroll_mp(*args, unroll, optimize, checkpoint_loop=Fal
         # Derive the assembly structs from input legs (no data contraction);
         # workers always zero-fill and the cache is a pure performance memo.
         per_key_struct, full_struct, common_legs_axes = _derive_output_structs(
-            tensors, ig_list, out_ig, unroll, surviving, parent_config)
+            tensors, ig_list, out_ig, unroll, surviving, parent_config) if surviving else (None, None, None)
         pool.cache_put(cache_key, (per_key_struct, full_struct, common_legs_axes,
                                    surviving, pf_trim_per_combo, dim_overrides_per_combo))
 
