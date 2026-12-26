@@ -170,6 +170,14 @@ def hash_blocks(bl, out=str) -> str | bytes:
     return h.hexdigest() if out is str else h.digest()
 
 
+def _test_charges_range(sym, charges):
+    """ Raise if charges, e.g., 2 for Z2, are outside of the range produced by sym.fuse. """
+    if sym.NSYM > 0:
+        t = np.array(charges, dtype=np.int64).reshape((-1, 1, sym.NSYM))
+        if not np.array_equal(sym.fuse(t, (1,), 1), t[:, 0, :]):
+            raise YastnError('Provided charges are outside of the natural range for specified symmetry.')
+
+
 def _flatten(nested_iterator):
     for item in nested_iterator:
         try:

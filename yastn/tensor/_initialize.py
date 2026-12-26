@@ -22,7 +22,7 @@ from operator import mul
 import numpy as np
 
 from ._auxiliary import _config, get_blocks, get_trimmed_struct, find_index, find_matching_indices
-from ._auxiliary import convert_to_tuples_and_slices, _compress_slices
+from ._auxiliary import convert_to_tuples_and_slices, _compress_slices, _test_charges_range
 from ._merging import _leg_structure_combine_charges_prod, _leg_structure_combine_charges_sum, _unfuse_Fusion
 from ._yastnerror import YastnError
 from ..backend import backend_np, import_backend
@@ -242,6 +242,7 @@ def _fill_tensor(a, t=(), D=(), val='rand'):  # dtype = None
 
     legs = []
     for leg, tt, DD in zip(a.struct.legs, t, D):
+        _test_charges_range(a.config.sym, tt)
         tt = map(tuple, np.array(tt, dtype=np.int64).reshape(len(tt), a.config.sym.NSYM).tolist())
         DD = np.array(DD, dtype=np.int64).reshape(len(DD)).tolist()
         tD = dict(sorted(zip(tt, DD)))
@@ -291,6 +292,8 @@ def set_block(a, ts=(), Ds=None, val='zeros'):
         ts = np.hstack([ts, ts])
     if len(ts) != a.ndim_n * nsym:
         raise YastnError('Size of ts is not consistent with tensor rank and the number of symmetry sectors.')
+
+    _test_charges_range(a.config.sym, ts)
 
     ats = ts.reshape((1, a.ndim_n, nsym))
     if not np.all(a.config.sym.fuse(ats, a.s_n, 1) == a.n):

@@ -337,5 +337,43 @@ def test_initialize_exceptions(config_kwargs):
         # Tensor charge of a diagonal tensor should be 0
 
 
+@pytest.mark.parametrize('sym, zero, good, bad', [('Z2', 0, 1, [2, -1]),
+                                                  ('Z3', 0, 2, [3, -1]),
+                                                  ('U1xU1xZ2', (0, 0, 0), (2, -3, 1), [(2, -3, 2), (0, 0, -1)])])
+def test_charges_outside_natural_range(config_kwargs, sym, zero, good, bad):
+    """ charges have to be in the natural range of the symmetry, e.g., 0 or 1 for Z2 """
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    match = "charges are outside of the natural range for specified symmetry"
+    #
+    # charges in the natural range
+    leg = yastn.Leg(config, s=1, t=(zero, good), D=(2, 3))
+    a = yastn.rand(config=config, s=(1, -1), t=((zero, good), (zero, good)), D=((2, 3), (2, 3)))
+    assert a.get_legs() == (leg, leg.conj())
+    a = yastn.rand(config=config, legs=[leg, leg.conj()], n=good)
+    assert a.n == (good if isinstance(good, tuple) else (good,))
+    assert a.size > 0
+    a = yastn.Tensor(config=config, s=(1, -1))
+    a.set_block(ts=(good, good), Ds=(3, 3), val='ones')
+    assert a.size == 9
+    #
+    for t in bad:
+        with pytest.raises(yastn.YastnError, match=match):
+            yastn.Leg(config, s=1, t=(t,), D=(2,))
+        with pytest.raises(yastn.YastnError, match=match):
+            yastn.rand(config=config, s=(1, -1), t=((zero, t), (zero,)), D=((2, 3), (2,)))
+        with pytest.raises(yastn.YastnError, match=match):
+            yastn.eye(config=config, t=((t,),), D=((2,),))
+        with pytest.raises(yastn.YastnError, match=match):
+            yastn.rand(config=config, legs=[leg, leg.conj()], n=t)
+        with pytest.raises(yastn.YastnError, match=match):
+            yastn.Tensor(config=config, s=(1, -1), n=t)
+        with pytest.raises(yastn.YastnError, match=match):
+            a.set_block(ts=(t, t), Ds=(3, 3), val='ones')
+        with pytest.raises(yastn.YastnError, match=match):
+            b = yastn.Tensor(config=config, isdiag=True)
+            b.set_block(ts=t, Ds=3, val='ones')
+    assert a.size == 9
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

@@ -40,7 +40,7 @@ from ._output import *
 from ._single import *
 from ._tests import *
 from .linalg import *
-from ._auxiliary import _config, _struct, _compress_slices, get_blocks
+from ._auxiliary import _config, _struct, _compress_slices, _test_charges_range, get_blocks
 from ._merging import _Fusion
 from . import _algebra
 from . import _contractions
@@ -106,6 +106,7 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
                 n = self.config.sym.zero() if n is None else (n,)
             if len(n) != self.config.sym.NSYM:
                 raise YastnError("n does not match the number of symmetry sectors.")
+            _test_charges_range(self.config.sym, n)
             if isdiag:
                 if len(s) == 0:
                     s = (1, -1)  # default
