@@ -64,6 +64,8 @@ def remove_random_blocks(a, number, keep_legs=True) -> 'Tensor':
     if number <= 0 or a.config.sym.NSYM == 0:
         return a
     bl = get_blocks(a.config.sym, a.struct)
+    if bl.nblocks == 0:
+        return a
     mask = np.ones(bl.nblocks, dtype=bool)
     for _ in range(number):
         ind = np.random.randint(bl.nblocks)
