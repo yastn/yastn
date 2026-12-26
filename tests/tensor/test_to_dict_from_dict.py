@@ -19,6 +19,8 @@ import numpy as np
 import pytest
 import yastn
 
+tol = 1e-12
+
 
 def are_identical_tensors(a, b):
     da, db = a.__dict__, b.__dict__
@@ -92,6 +94,97 @@ def check_dict_with_meta(a, a_reference) :
     r1d, _ = yastn.split_data_and_meta(a.to_dict(level=0, meta=meta))
     c = yastn.Tensor.from_dict(yastn.combine_data_and_meta(r1d, meta))
     assert yastn.norm(a - c) < 1e-12
+
+
+def check_vector_with_meta(a, a_reference, level):
+    """ vector generated using meta of a_reference gives back tensor a, with the structure of a_reference. """
+    _, meta = yastn.split_data_and_meta(a_reference.to_dict(level=level))
+    for resolve_ops in (False, True):
+        r1d, new_meta = yastn.split_data_and_meta(a.to_dict(level=level, meta=meta, resolve_ops=resolve_ops))
+        assert len(r1d[0]) == a_reference.size == new_meta['size']
+        assert all(new_meta[k] == meta[k] for k in ('level', 'config', 'trans', 'hfs', 'mfs'))
+        c = yastn.Tensor.from_dict(yastn.combine_data_and_meta(r1d, meta))
+        assert c.is_consistent()
+        assert c.struct == a_reference.struct
+        assert c.trans == a_reference.trans
+        assert yastn.norm(a - c) < tol
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_to_dict_meta_transpose(config_kwargs, level):
+    """ order of data follows meta, also when pending transpositions of the tensor and in meta are different """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3)),
+            yastn.Leg(config_U1, s=1, t=(0, 1, 2), D=(4, 5, 1)),
+            yastn.Leg(config_U1, s=-1, t=(0, 1), D=(3, 2)),
+            yastn.Leg(config_U1, s=-1, t=(0, 1, 2), D=(1, 2, 3))]
+    a = yastn.rand(config_U1, legs=legs)
+    #
+    b = a.transpose(axes=(1, 2, 3, 0))  # pending transposition
+    c = b.consume_transpose()  # the same tensor, no pending transposition
+    d = a.transpose(axes=(3, 1, 0, 2)).consume_transpose().transpose(axes=(1, 3, 0, 2))  # another pending transposition
+    assert len({x.trans for x in (b, c, d)}) == 3
+    assert (b - c).norm() < tol and (b - d).norm() < tol
+    #
+    b0 = b.copy()
+    b0[(0, 0, 0, 0)] = b0[(0, 0, 0, 0)] * 0
+    b0 = b0.remove_zero_blocks()  # some blocks are missing
+    assert b0.trans == b.trans and b0.size < b.size
+    #
+    for ref in (b, c, d):
+        for x in (b, c, d, b0, b0.consume_transpose()):
+            check_vector_with_meta(x, ref, level)
+            check_vector_with_meta(x.fuse_legs(axes=((0, 1), 2, 3), mode='meta'),
+                                   ref.fuse_legs(axes=((0, 1), 2, 3), mode='meta'), level)
+    #
+    # hard-fused legs, with different fusion history in the tensor and in meta
+    e = yastn.rand(config_U1, legs=[legs[0], yastn.Leg(config_U1, s=1, t=(0,), D=(4,)), *legs[2:]])
+    ef = e.fuse_legs(axes=((0, 1), 2, 3), mode='hard')
+    af = a.fuse_legs(axes=((0, 1), 2, 3), mode='hard')
+    for axes in [(0, 1, 2), (2, 0, 1), (2, 1, 0)]:
+        eft, aft = ef.transpose(axes=axes), af.transpose(axes=axes)
+        for ref in (aft, aft.consume_transpose()):
+            for x in (aft, eft, eft.consume_transpose()):
+                check_vector_with_meta(x, ref, level)
+    #
+    # diagonal tensor
+    g = yastn.rand(config_U1, legs=legs[0], isdiag=True)
+    gt = g.transpose(axes=(1, 0))
+    for ref in (gt, gt.consume_transpose()):
+        for x in (gt, gt.consume_transpose()):
+            check_vector_with_meta(x, ref, level)
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_to_dict_meta_mask(config_kwargs, level):
+    """ meta of a tensor which does not have all blocks allowed by its legs """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2))
+    a = yastn.rand(config_U1, legs=[leg, leg, leg.conj(), leg.conj()])
+
+    def remove_blocks(x, *ts):
+        x = x.copy()
+        for t in ts:
+            x[t] = x[t] * 0
+        return x.remove_zero_blocks()
+
+    b = remove_blocks(a, (0, 1, 0, 1))
+    c = remove_blocks(a, (0, 1, 0, 1), (1, 0, 0, 1))  # subset of blocks of b
+    d = remove_blocks(a, (0, 1, 0, 1), (1, 1, 1, 1))  # subset of blocks of b
+    e = remove_blocks(a, (1, 0, 0, 1))  # has a block that is missing in b
+    assert all(x.struct.mask.array is not None for x in (b, c, d, e))
+    #
+    for ref in (b, b.transpose(axes=(2, 0, 1, 3)).consume_transpose().transpose(axes=(1, 2, 0, 3))):
+        assert (ref - b).norm() < tol
+        for x in (b, c, d, c.transpose(axes=(1, 0, 3, 2)).consume_transpose().transpose(axes=(1, 0, 3, 2))):
+            check_vector_with_meta(x, ref, level)
+            check_vector_with_meta(x.fuse_legs(axes=(0, (1, 2), 3), mode='hard'),
+                                   ref.fuse_legs(axes=(0, (1, 2), 3), mode='hard'), level)
+        #
+        _, meta = yastn.split_data_and_meta(ref.to_dict(level=level))
+        for x in (a, e):
+            with pytest.raises(yastn.YastnError, match="Tensor is inconsistent with meta."):
+                x.to_dict(level=level, meta=meta)
 
 
 @pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.gradcheck().")

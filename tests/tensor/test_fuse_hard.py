@@ -205,15 +205,23 @@ def test_hard_transpose(config_kwargs, remove_blocks):
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
     assert a.get_shape() == (3, 5, 7, 9, 11, 13)
     #
+    # removing blocks preserves charges of the original legs, but some charge of the fused leg might be lost;
+    # dimensions of the fused legs follow from the effective charges that are present in the remaining blocks.
+    ts = a.get_blocks_charge()
+    D01 = sum({0: 2, 1: 7, 2: 6}[t] for t in {t[0] + t[1] for t in ts})
+    D34 = sum({0: 20, 1: 49, 2: 30}[t] for t in {t[3] + t[4] for t in ts})
+    if remove_blocks == 0:
+        assert (D01, D34) == (15, 99)
+    #
     at = a.transpose(axes=(3, 4, 2, 1, 0, 5))
     assert at.trans == (3, 4, 2, 1, 0, 5)
     #
     b  = at.fuse_legs(axes=((4, 3), 2, (0, 1), 5), mode='hard')
-    assert b.get_shape() == (15, 7, 99, 13)
+    assert b.get_shape() == (D01, 7, D34, 13)
     assert b.trans == (0, 1, 2, 3)
     #
     c = np.transpose(b, axes=(3, 2, 1, 0))
-    assert c.get_shape() == (13, 99, 7, 15)
+    assert c.get_shape() == (13, D34, 7, D01)
     assert c.trans == (3, 2, 1, 0)
     #
     c = c.unfuse_legs(axes=(1, 3))
@@ -221,7 +229,7 @@ def test_hard_transpose(config_kwargs, remove_blocks):
     assert c.trans == (5, 3, 4, 2, 0, 1)
     #
     c = b.moveaxis(source=1, destination=2)
-    assert c.get_shape() == (15, 99, 7, 13)
+    assert c.get_shape() == (D01, D34, 7, 13)
     assert c.trans == (0, 2, 1, 3)
     #
     c = c.unfuse_legs(axes=(1, 0))
