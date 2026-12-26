@@ -947,7 +947,8 @@ def _convert_path_to_ncon_args(*args, **kwargs):
         i=1
         im=len(in_igs)-1 # index of last original tensor in_igs
         orig_ig_inds= list(range(len(in_igs)))
-        for n,p in enumerate(path):
+        for n, p in enumerate(path):
+            p = sorted(p)  # tensor at the larger position is popped first
             ig2= in_igs.pop(p[1])
             ig1= in_igs.pop(p[0])
             orig_ig_inds.pop(p[1])

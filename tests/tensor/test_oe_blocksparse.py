@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """Tests for yastn.get_contraction_path and yastn.contract_with_unroll."""
+from itertools import product
 import pytest
 import yastn
 import yastn.tensor.oe_blocksparse as oe_blocksparse
@@ -532,6 +533,24 @@ def test_unroll_unknown_label(config_kwargs):
                     yastn.contract_with_unroll(*network, unroll=unroll, **kwargs)
             with pytest.raises(yastn.YastnError, match="Unrolled label x does not label any leg"):
                 yastn.get_contraction_path(*network, unroll=unroll)
+
+
+def test_contraction_path_pair_order(config_kwargs):
+    """ Order of the two positions in each pair of the contraction path does not matter. """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    a, b, c, d = [yastn.rand(config=cfg, legs=[leg, leg.conj()]) for _ in range(4)]
+    network = (a, 'ix', b, 'xy', c, 'yz', d, 'zj', 'ij')
+    expected = a @ b @ c @ d
+    for path in [[(0, 1), (0, 1), (0, 1)], [(2, 3), (1, 2), (0, 1)], [(1, 2), (0, 2), (0, 1)]]:
+        ncon_args = oe_blocksparse._convert_path_to_ncon_args(*network, optimize=path)
+        for flips in product((1, -1), repeat=3):
+            flipped = [pair[::flip] for pair, flip in zip(path, flips)]
+            # the same sequence of contractions
+            assert oe_blocksparse._convert_path_to_ncon_args(*network, optimize=flipped)[1:] == ncon_args[1:]
+            for unroll in [None, {'y': 1}, {'i': 1}]:
+                result = yastn.contract_with_unroll(*network, optimize=flipped, unroll=unroll)
+                assert (result - expected).norm() < tol
 
 
 def test_output_unroll_partial_prefiltered_zero(config_kwargs):
