@@ -336,6 +336,33 @@ def test_sliced_unroll_output_index(config_kwargs):
     assert yastn.norm(result_both - expected) < tol
 
 
+@pytest.mark.parametrize('mode', ['hard', 'meta'])
+def test_sliced_unroll_output_index_fused_spectator(config_kwargs, mode):
+    """
+    Unrolling an output index keeps fusion of the other output legs, as in ncon.
+
+    Network: A(p,i,j) x B(j,q) -> result(p,i,q), where p and q are fused and i gets unrolled.
+    """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    A = yastn.rand(config=cfg, legs=[leg, leg, leg, leg, leg.conj()], n=1)
+    B = yastn.rand(config=cfg, legs=[leg, leg.conj(), leg.conj()])
+    A = A.fuse_legs(axes=((0, 1), 2, 3, 4), mode='hard').fuse_legs(axes=((0, 1), 2, 3), mode=mode)
+    B = B.fuse_legs(axes=(0, (1, 2)), mode=mode)
+    expected = yastn.ncon([A, B], [(-0, -1, 1), (1, -2)])
+
+    for unroll in [{'i': 1}, {'i': yastn.make_sliced_legs(leg)}, {'i': 2, 'j': 2}]:
+        for out in ['piq', 'iqp']:  # position of the unrolled leg among the fused ones
+            result = yastn.contract_with_unroll(A, 'pij', B, 'jq', out, unroll=dict(unroll))
+            result = result.transpose(axes=tuple(out.index(x) for x in 'piq'))
+            assert result.is_consistent()
+            assert [leg.history() for leg in result.get_legs()] == [leg.history() for leg in expected.get_legs()]
+            assert yastn.norm(result - expected) < tol
+            r, e = result.unfuse_legs(axes=(0, 2)), expected.unfuse_legs(axes=(0, 2))
+            assert yastn.norm(r - e) < tol
+            assert yastn.norm(r.unfuse_legs(axes=0) - e.unfuse_legs(axes=0)) < tol
+
+
 def test_prefilter_meta_fused_axes(config_kwargs):
     """Prefilter expands meta-fused user axes before comparing block charges."""
     cfg = yastn.make_config(sym='U1', **config_kwargs)

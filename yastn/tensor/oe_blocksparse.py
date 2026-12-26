@@ -33,7 +33,7 @@ from .._profile import nvtx, nsys_profile
 from ..initialize import block as yastn_block
 from ._legs import Leg
 from ._einsum import ncon_prefilter, _apply_charge_swaps_
-from ._auxiliary import _clear_axes, get_blocks, get_trimmed_struct
+from ._auxiliary import _clear_axes, _unpack_axes, get_blocks, get_trimmed_struct
 from ._merging import _meta_mask
 
 log = logging.getLogger(__name__)
@@ -831,15 +831,29 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
 
     # Assemble: output-unrolled axes are blocked; all others are common_legs.
     blocked_axes = sorted(output_unroll_info.keys())
-    ndim_out = next(iter(output_pos_partials.values())).ndim_n
+    ndim_out = next(iter(output_pos_partials.values())).ndim
     common_legs_axes = [ax for ax in range(ndim_out) if ax not in blocked_axes]
-    result = yastn_block(output_pos_partials, common_legs=common_legs_axes)
-    # block() records fusion history in hfs; drop it so callers get a tensor
-    # shape-compatible with plain ncon output.
-    result = result.drop_leg_history()
+    result = _block_partials(output_pos_partials, common_legs_axes)
     if _restore_device is not None:
         result = result.to(_restore_device)
     return result
+
+
+def _block_partials(partials, common_legs):
+    r"""
+    Assemble the output from partial results for slices of the unrolled output legs.
+
+    :param partials: Mapping[Sequence[int], Tensor] from positions of the slices to partial results
+    :param common_legs: Sequence[int] output legs that are not unrolled
+
+    The output has the same fusion of legs as the result of ncon. To this end, block() acts on native legs,
+    as it would turn meta-fusion into hard-fusion, and the history of blocking is dropped on the unrolled legs.
+    """
+    mfs = next(iter(partials.values())).mfs
+    common, = _unpack_axes(mfs, common_legs)
+    result = yastn_block({k: a._replace(mfs=None) for k, a in partials.items()}, common_legs=common)
+    result = result.drop_leg_history(axes=[ax for ax in range(result.ndim) if ax not in common])
+    return result._replace(mfs=mfs)
 
 
 def _validate_and_resolve_unroll(*args,

@@ -198,10 +198,10 @@ def _assemble_local_full(partials, meta):
     assembled output.
 
     Missing keys are padded with zeros of the cached per-key size; the complete
-    key set is then blocked with the SAME ``block`` + ``drop_leg_history`` the
+    key set is then blocked with the SAME ``_block_partials`` the
     forward pass uses, so the result matches ``full_struct`` exactly."""
     from . import Tensor
-    from ..initialize import block as yastn_block
+    from .oe_blocksparse import _block_partials
     from ._oe_blocksparse_mp import _zero_fill_to_full
     cfg, dtype, device = meta["cfg"], meta["dtype"], meta["device"]
     per_key_struct = meta["per_key_struct"]
@@ -218,8 +218,7 @@ def _assemble_local_full(partials, meta):
 
     if meta["common_legs_axes"] is None:
         return per_key_tensors[()]._data
-    assembled = yastn_block(per_key_tensors, common_legs=meta["common_legs_axes"])
-    return assembled.drop_leg_history()._data
+    return _block_partials(per_key_tensors, meta["common_legs_axes"])._data
 
 
 def _split_grad_per_key(grad_out_data, meta):
@@ -230,7 +229,7 @@ def _split_grad_per_key(grad_out_data, meta):
     if meta["common_legs_axes"] is None:
         return {(): grad_out_data.detach()}
     from . import Tensor
-    from ..initialize import block as yastn_block
+    from .oe_blocksparse import _block_partials
     cfg, dtype, device = meta["cfg"], meta["dtype"], meta["device"]
     per_key_struct = meta["per_key_struct"]
     full_keys = sorted(per_key_struct.keys())
@@ -243,8 +242,8 @@ def _split_grad_per_key(grad_out_data, meta):
             leaves[k] = leaf
             per_key_tensors[k] = Tensor.from_dict(
                 {**per_key_struct[k], "data": leaf}, config=cfg)
-        assembled = yastn_block(per_key_tensors, common_legs=meta["common_legs_axes"])
-        assembled.drop_leg_history()._data.backward(grad_out_data.detach())
+        assembled = _block_partials(per_key_tensors, meta["common_legs_axes"])
+        assembled._data.backward(grad_out_data.detach())
     return {k: leaves[k].grad.detach() for k in full_keys
             if leaves[k].grad is not None}
 

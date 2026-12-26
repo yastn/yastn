@@ -194,7 +194,7 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
     legs, built metadata-only via :func:`_zeros_meta` (no data buffer).
 
     Multi-key (output-unrolled): build a zero skeleton per *surviving* output
-    key and assemble them with the *same* ``block`` + ``drop_leg_history`` the
+    key and assemble them with the *same* ``_block_partials`` the
     forward pass uses, so ``full_struct`` matches the assembled ``out_data``
     exactly — including when an output slice has no surviving combo (absent from
     both). Abelian charge conservation gives the output charge as the fused
@@ -245,7 +245,7 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
         return idx
 
     # Multi-key: a zero skeleton per surviving output key, assembled via the
-    # SAME block()+drop_leg_history the forward pass uses so full_struct matches
+    # SAME _block_partials the forward pass uses so full_struct matches
     # out_data exactly.
     per_key_tensors = {}
     for n in surviving:
@@ -260,8 +260,8 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
         per_key_tensors[opk] = yastn_zeros(config=config, legs=legs, n=n_out)
 
     per_key_struct = {opk: _meta_only(t.to_dict(level=1)) for opk, t in per_key_tensors.items()}
-    from ..initialize import block as yastn_block
-    assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes).drop_leg_history()
+    from .oe_blocksparse import _block_partials
+    assembled = _block_partials(per_key_tensors, common_legs_axes)
     full_struct = _meta_only(assembled.to_dict(level=1))
     return per_key_struct, full_struct, common_legs_axes
 
@@ -645,14 +645,12 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
             out_data = merged_data[()]
         else:
             from . import Tensor
-            from ..initialize import block as yastn_block
+            from .oe_blocksparse import _block_partials
             per_key_tensors = {}
             for k in merged_keys:
                 tdict = {**per_key_struct[k], 'data': merged_data[k]}
                 per_key_tensors[k] = Tensor.from_dict(tdict, config=parent_config)
-            assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes)
-            assembled = assembled.drop_leg_history()
-            out_data = assembled._data
+            out_data = _block_partials(per_key_tensors, common_legs_axes)._data
 
         ctx.save_for_backward(*input_data_tensors,
                               *(merged_data[k] for k in merged_keys))
@@ -691,7 +689,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
             grad_per_key = {(): grad_out_data.detach()}
         else:
             from . import Tensor
-            from ..initialize import block as yastn_block
+            from .oe_blocksparse import _block_partials
             with torch.enable_grad():
                 leaves = {k: merged_data_saved[i].detach().clone().requires_grad_(True)
                           for i, k in enumerate(merged_keys)}
@@ -699,8 +697,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 for k in merged_keys:
                     tdict = {**per_key_struct[k], 'data': leaves[k]}
                     per_key_tensors[k] = Tensor.from_dict(tdict, config=parent_config)
-                assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes)
-                assembled = assembled.drop_leg_history()
+                assembled = _block_partials(per_key_tensors, common_legs_axes)
                 assembled._data.backward(grad_out_data.detach())
             grad_per_key = {k: leaves[k].grad.detach() for k in merged_keys
                             if leaves[k].grad is not None}

@@ -54,7 +54,7 @@ TOL_AD = 1e-7
 # --------------------------------------------------------------------------- #
 # Network + per-case builders (identical on every rank given a fixed seed).
 # --------------------------------------------------------------------------- #
-def _build(cfg, seed=1234):
+def _build(cfg, fuse=None, seed=1234):
     import torch
     import yastn
     torch.manual_seed(seed)
@@ -65,6 +65,9 @@ def _build(cfg, seed=1234):
     A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
     B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
     C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
+    if fuse is not None:  # output leg 'l' is a fusion of two legs
+        C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj(), leg_l.conj()], n=0)
+        C = C.fuse_legs(axes=(0, (1, 2)), mode=fuse)
     return (A, B, C), (leg_i, leg_j, leg_k, leg_l)
 
 
@@ -89,9 +92,11 @@ def _unroll_mixed(legs):
 
 
 _CASES = [
-    ("single-key (contracted 'j')", _unroll_contracted),
-    ("multi-key (output 'i')", _unroll_output),
-    ("mixed (output 'i' + contracted 'j')", _unroll_mixed),
+    ("single-key (contracted 'j')", _unroll_contracted, None),
+    ("multi-key (output 'i')", _unroll_output, None),
+    ("mixed (output 'i' + contracted 'j')", _unroll_mixed, None),
+    ("mixed, hard-fused output 'l'", _unroll_mixed, 'hard'),
+    ("mixed, meta-fused output 'l'", _unroll_mixed, 'meta'),
 ]
 
 
@@ -102,21 +107,24 @@ def _contract(A, B, C, unroll, path, **kw):
         unroll=unroll, optimize=path, **kw)
 
 
-def _forward_diff(cfg, spec):
+def _forward_diff(cfg, spec, fuse):
     import yastn
-    (A, B, C), legs = _build(cfg)
+    (A, B, C), legs = _build(cfg, fuse)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     unroll = spec(legs)
     serial = _contract(A, B, C, unroll, path, devices=None)
     distrib = _contract(A, B, C, unroll, path, distributed=True)
+    if fuse is not None:
+        serial, distrib = serial.unfuse_legs(axes=1), distrib.unfuse_legs(axes=1)
+        assert serial.ndim == distrib.ndim == 3
     return float(yastn.norm(distrib - serial))
 
 
-def _backward_diff(cfg, spec):
+def _backward_diff(cfg, spec, fuse):
     import yastn
     # serial reference
-    (A, B, C), legs = _build(cfg)
+    (A, B, C), legs = _build(cfg, fuse)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     for t in (A, B, C):
@@ -125,7 +133,7 @@ def _backward_diff(cfg, spec):
     ref_grads = [A.grad(), B.grad(), C.grad()]
 
     # distributed
-    (A2, B2, C2), legs2 = _build(cfg)
+    (A2, B2, C2), legs2 = _build(cfg, fuse)
     for t in (A2, B2, C2):
         t.requires_grad_(True)
     _contract(A2, B2, C2, spec(legs2), path, distributed=True).norm().backward()
@@ -165,12 +173,12 @@ def _run_spmd():
                             default_device=device, default_dtype='float64')
 
     failures = []
-    for label, spec in _CASES:
+    for label, spec, fuse in _CASES:
         try:
-            fdiff = _forward_diff(cfg, spec)
+            fdiff = _forward_diff(cfg, spec, fuse)
             if not (fdiff < TOL):
                 failures.append(f"[{label}] forward diff {fdiff:.3e} >= {TOL:.0e}")
-            bdiff = _backward_diff(cfg, spec)
+            bdiff = _backward_diff(cfg, spec, fuse)
             if not (bdiff < TOL_AD):
                 failures.append(f"[{label}] backward diff {bdiff:.3e} >= {TOL_AD:.0e}")
             if rank == 0:

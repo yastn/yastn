@@ -581,3 +581,35 @@ def test_multidev_fused_output_leg(config_kwargs, devices, mode):
         checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
     )
     assert float(yastn.norm(result - expected)) < tol
+
+
+# ---------------------------------------------------------------------------
+# 21. Unrolled OUTPUT leg next to a fused output leg; forward and backward
+# ---------------------------------------------------------------------------
+@multidev_test
+@pytest.mark.parametrize("mode", ['meta', 'hard'])
+def test_multidev_output_unroll_fused_spectator(config_kwargs, devices, mode):
+    """Unrolling an output leg keeps fusion of the other output legs, as in ncon."""
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    A = yastn.rand(config=cfg, legs=[leg, leg, leg, leg.conj()], n=1).fuse_legs(axes=((0, 1), 2, 3), mode=mode)
+    B = yastn.rand(config=cfg, legs=[leg, leg.conj()], n=0)
+    ref_A, ref_B = A.clone(), B.clone()
+    for t in (A, B, ref_A, ref_B):
+        t.requires_grad_(True)
+
+    expected = yastn.ncon([ref_A, ref_B], [(-0, -1, 1), (1, -2)])
+    result = yastn.contract_with_unroll(
+        A, ('p', 'i', 'j'), B, ('j', 'k'), ('p', 'i', 'k'),
+        unroll={'i': _split_leg_intra(leg), 'j': yastn.make_sliced_legs(leg)},
+        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
+    )
+    assert [leg.history() for leg in result.get_legs()] == [leg.history() for leg in expected.get_legs()]
+    assert float(yastn.norm(result - expected)) < tol
+    assert float(yastn.norm(result.unfuse_legs(axes=0) - expected.unfuse_legs(axes=0))) < tol
+
+    # a function that is not symmetric under reordering of elements
+    w = yastn.rand(config=cfg, legs=expected.conj().get_legs(), n=-1)
+    yastn.tensordot(result, w, axes=((0, 1, 2), (0, 1, 2))).to_number().backward()
+    yastn.tensordot(expected, w, axes=((0, 1, 2), (0, 1, 2))).to_number().backward()
+    _check_grad([A, B], [ref_A, ref_B], label=f"fused spectator {mode}")
