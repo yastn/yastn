@@ -112,6 +112,20 @@ class _Fusion(NamedTuple):
         assert all(x.is_consistent() for x in self.legs)
         return True
 
+    def is_consistent_with_leg(self, sym, leg):
+        r""" Test if charges, dimensions, and signature of ``leg`` follow from the legs that were fused into it. """
+        if self.is_fused():
+            legs, hfs = _unfuse_Fusion(self)
+            if self.op[0] == 'p':
+                assert legs[0].s == leg.s
+                fused = _leg_structure_combine_charges_prod(sym, legs, leg.t, leg.s)
+            else:  # 's'
+                assert all(x.s == leg.s for x in legs)
+                fused = _leg_structure_combine_charges_sum(legs, leg.t)
+            assert (fused.t, fused.D) == (leg.t, leg.D)
+            assert all(hf.is_consistent_with_leg(sym, x) for hf, x in zip(hfs, legs))
+        return True
+
 
 #  =========== fuse legs ======================
 

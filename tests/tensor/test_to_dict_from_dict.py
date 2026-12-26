@@ -249,7 +249,7 @@ def check_to_numpy(a1, config):
     b2 = yastn.from_dict(ldata['tensor2'], config=config)
 
     assert all(yastn.norm(a - b) < 1e-12 for a, b in [(a1, b1), (a2, b2)])
-    assert all(b.is_consistent for b in (b1, b2))
+    assert all(b.is_consistent() for b in (b1, b2))
     assert all(yastn.are_independent(a, b) for a, b in [(a1, b1), (a2, b2)])
     are_identical_tensors(a1, b1)
     are_identical_tensors(a2, b2)

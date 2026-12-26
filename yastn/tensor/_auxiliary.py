@@ -137,6 +137,10 @@ class _struct(NamedTuple):
         assert isinstance(self.n, tuple)
         assert all(isinstance(x, int) for x in self.n)
         assert isinstance(self.isdiag, bool)
+        if self.isdiag:
+            assert len(self.legs) == 2
+            assert self.legs[0] == self.legs[1].conj()
+            assert all(x == 0 for x in self.n)
         return True
 
 
