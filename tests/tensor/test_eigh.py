@@ -138,6 +138,72 @@ def test_eigh_transpose_meta(config_kwargs):
     assert yastn.norm(USUff - aHff) < tol  # == 0.0
 
 
+def hermitian_with_spectrum(config, spectrum):
+    """ Hermitian matrix with a given spectrum; spectrum is a dict {charge: eigenvalues} """
+    leg = yastn.Leg(config, s=1, t=tuple(spectrum), D=tuple(len(x) for x in spectrum.values()))
+    S = yastn.zeros(config=config, legs=[leg, leg.conj()], isdiag=True)
+    for t, x in spectrum.items():
+        S.set_block(ts=t, Ds=len(x), val=x)
+    U, _ = yastn.qr(yastn.rand(config=config, legs=[leg, leg.conj()]), sQ=-1)
+    return U @ S @ U.conj().transpose(axes=(1, 0))
+
+
+def kept_eigenvalues(a, **kwargs):
+    """ sorted eigenvalues kept by eigh_with_truncation(); test that they correspond to eigenvectors """
+    S, U = yastn.eigh_with_truncation(a, axes=(0, 1), **kwargs)
+    assert S.is_consistent() and U.is_consistent()
+    assert yastn.norm(a @ U - U @ S) < tol
+    return sorted(S.to_numpy().diagonal().tolist())
+
+
+def test_eigh_with_truncation_defaults(config_kwargs):
+    """ eigh_with_truncation() with default tolerances """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = hermitian_with_spectrum(config_U1, {0: [3, 2, -4, 0.1], 1: [2.9, 0.9, -0.2, -5]})
+
+    # by default, which='LR' discards non-positive eigenvalues
+    for kwargs, expected in [({}, [0.1, 0.9, 2, 2.9, 3]),
+                             ({'which': 'LM'}, [-5, -4, -0.2, 0.1, 0.9, 2, 2.9, 3]),
+                             ({'which': 'SR'}, [-5, -4, -0.2, 0.1, 0.9, 2, 2.9, 3]),
+                             ({'which': 'LR', 'D_total': 3}, [2, 2.9, 3]),
+                             ({'which': 'LM', 'D_total': 3}, [-5, -4, 3]),
+                             ({'which': 'SR', 'D_total': 3}, [-5, -4, -0.2]),
+                             ({'which': 'SM', 'D_total': 3}, [-0.2, 0.1, 0.9]),
+                             ({'which': 'SR', 'D_block': 1}, [-5, -4]),
+                             ({'which': 'LR', 'tol': 0.5}, [2.9, 3]),
+                             ({'which': 'LR', 'tol': -float('inf'), 'tol_block': -float('inf'), 'D_total': 6}, [-0.2, 0.1, 0.9, 2, 2.9, 3]),
+                             ({'D_total': 1, 'largest_gap': True}, [2, 2.9, 3]),
+                             ({'D_total': 2, 'largest_gap': True, 'which': 'LM'}, [-5, -4, 2, 2.9, 3])]:
+        assert kept_eigenvalues(a, **kwargs) == pytest.approx(expected, abs=tol), kwargs
+
+    # tolerance provided by the user is not supported here
+    for kwargs in [{'which': 'SR', 'tol': 0}, {'which': 'SM', 'tol_block': 1e-8}]:
+        with pytest.raises(yastn.YastnError, match="Truncation by tolerance with which='SR' or 'SM' is not supported."):
+            yastn.eigh_with_truncation(a, axes=(0, 1), **kwargs)
+    with pytest.raises(yastn.YastnError, match="Truncation by block cannot be used"):
+        yastn.eigh_with_truncation(a, axes=(0, 1), tol_block=1e-8, largest_gap=True)
+
+    # no positive eigenvalues
+    a = hermitian_with_spectrum(config_U1, {0: [-3, -2], 1: [-1]})
+    for largest_gap in (True, False):
+        S, U = yastn.eigh_with_truncation(a, axes=(0, 1), largest_gap=largest_gap)
+        assert S.size == U.size == 0
+
+
+@pytest.mark.parametrize("which", ['LR', 'LM', 'SR'])
+def test_eigh_with_truncation_block_lanczos(config_kwargs, which):
+    """ eigh_with_truncation() passes arguments to a partial solver """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    # block for charge 1 is large enough to employ the partial solver
+    a = hermitian_with_spectrum(config_U1, {0: [3, 2, -4, 0.1], 1: [(-1) ** n * 1.2 ** (n / 2) for n in range(80)]})
+    for kwargs in [{'D_block': 3}, {'D_block': {(0,): 1, (1,): 4}}, {'D_block': 3, 'D_total': 2}]:
+        expected = kept_eigenvalues(a, which=which, **kwargs)
+        assert kept_eigenvalues(a, which=which, policy='block_lanczos', **kwargs) == pytest.approx(expected, rel=1e-8)
+    assert len(kept_eigenvalues(a, which=which, policy='block_lanczos', k_block=2)) == 4
+    with pytest.raises(yastn.YastnError, match="requires passing argument D_block"):
+        yastn.eigh_with_truncation(a, axes=(0, 1), which=which, policy='block_lanczos')
+
+
 def test_eigh_exceptions(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     legs = [yastn.Leg(config_U1, s=-1, t=(-1, 0), D=(2, 3)),

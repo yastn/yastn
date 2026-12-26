@@ -687,7 +687,7 @@ def truncation_mask(S, which='LR',
     #
     inds = backend.argsort_which(S.data, which)
     #
-    if largest_gap and D_total < len(S.data):
+    if largest_gap and 0 < D_total < len(S.data):
         s = ff(S._data[inds[D_total - 1:]])
         gaps = abs(s[:-1] - s[1:]) * (s[0] * s[:-1] > 0)  # (s[0] * ...) does not allow sign change
         D_total += backend.argmax(gaps).item()
@@ -1005,7 +1005,7 @@ def _meta_eigh(sym, struct, sU, k_block):
 
 
 def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
-                         tol=0, tol_block=0, D_block=float('inf'), D_total=float('inf'),
+                         tol=None, tol_block=None, D_block=float('inf'), D_total=float('inf'),
                          largest_gap=False, mask_f=None, **kwargs) -> tuple['Tensor', 'Tensor']:
     r"""
     Split a symmetric tensor using an exact eigenvalue decomposition, :math:`a = U S U^\dagger`.
@@ -1014,7 +1014,7 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
     The tensor is expected to be symmetric (Hermitian) with total charge `0`.
     Truncation can be based on relative tolerance, bond dimension of each block,
     and total bond dimension across all blocks (whichever gives smaller total dimension).
-    Truncate based on tolerance only if some eigenvalues are positive -- then all negative ones are discarded.
+    With default tolerances, non-positive eigenvalues are discarded for ``which='LR'``.
 
     Parameters
     ----------
@@ -1028,27 +1028,37 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
         specify which leg of `U` is the new connecting leg. By default, it is the last leg.
 
     which: str
-        One of [``'SR'``, ``'LR'`, ``'SM'``, ``'LM'``] specifying how to order S:
+        One of [``'SR'``, ``'LR'``, ``'SM'``, ``'LM'``] specifying how to order S:
         ``'LM'`` : sort by absolute value, largest first,
         ``'SM'`` : sort by absolute value, smallest first,
-        ``'SR'`` : (default) sort by real part, smallest first,
-        ``'LR'`` : sort by real part, largest first.
+        ``'SR'`` : sort by real part, smallest first,
+        ``'LR'`` : (default) sort by real part, largest first.
 
     policy: str
-        ``"fullrank"`` : Use standard full ED for ``"fullrank"`` and then truncate.
-        kwargs will be passed to those functions for non-default settings.
+        ``"fullrank"`` : (default) Use standard full ED and then truncate.
+        ``"block_lanczos"`` : Use partial ED, which requires ``D_block`` or ``k_block``; see :meth:`yastn.linalg.eigh`.
+        ``kwargs`` are passed to :meth:`yastn.linalg.eigh`.
 
-    tol: float
+    tol: float | None
         relative tolerance of eigen-values below which to truncate across all blocks.
+        For the default ``None``, it is ``0`` for ``which`` equal ``'LR'`` or ``'LM'``.
+        Truncation by tolerance is not supported for ``'SR'`` and ``'SM'``.
 
-    tol_block: float
+    tol_block: float | None
         relative tolerance of eigen-values below which to truncate within individual blocks.
+        For the default ``None``, it follows ``tol=None``, but there is no truncation within
+        individual blocks if ``largest_gap=True``.
 
-    D_block: int
+    D_block: int | dict
         largest number of eigen-values to keep in a single block.
+        It is also possible to provide a dictionary mapping charges to the number of eigen-values in the charge sector.
 
     D_total: int
         largest total number of eigen-values to keep.
+
+    largest_gap: bool
+        If ``True``, shift the cut to the largest gap between to-be-truncated eigen-values;
+        see :meth:`yastn.linalg.truncation_mask`. The default is ``False``.
 
     mask_f: function[yastn.Tensor] -> yastn.Tensor
         custom truncation-mask function.
@@ -1058,7 +1068,12 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
     -------
     `S`, `U`
     """
-    S, U = eigh(a, axes=axes, sU=sU, Uaxis=Uaxis, which=which, policy=policy)
+    if tol is None:
+        tol = 0 if which in ('LR', 'LM') else float('-inf')
+    if tol_block is None:
+        tol_block = 0 if which in ('LR', 'LM') and not largest_gap else float('-inf')
+
+    S, U = eigh(a, axes=axes, sU=sU, Uaxis=Uaxis, which=which, policy=policy, D_block=D_block, **kwargs)
 
     Smask = truncation_mask(S, which=which, tol=tol, tol_block=tol_block,
                         D_block=D_block, D_total=D_total,
