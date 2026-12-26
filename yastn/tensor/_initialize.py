@@ -23,6 +23,7 @@ import numpy as np
 
 from ._auxiliary import _config, get_blocks, get_trimmed_struct, find_index, find_matching_indices
 from ._auxiliary import convert_to_tuples_and_slices, _compress_slices
+from ._merging import _leg_structure_combine_charges_prod, _leg_structure_combine_charges_sum, _unfuse_Fusion
 from ._yastnerror import YastnError
 from ..backend import backend_np, import_backend
 from ..sym import sym_none, sym_U1, sym_Z2, sym_Z3, sym_U1xU1, sym_U1xU1xZ2
@@ -316,6 +317,13 @@ def set_block(a, ts=(), Ds=None, val='zeros'):
 
     if any(tt in leg and leg[tt] != DD for leg, tt, DD in zip(a.struct.legs, tss, Ds)):
         raise YastnError("Provided Ds is not consistent with dimensions of existing legs.")
+    for leg, hf, tt, DD in zip(a.struct.legs, a.hfs, tss, Ds):
+        if hf.is_fused():  # fusion data determine dimensions, also of charges that the leg does not have now
+            legs_in, _ = _unfuse_Fusion(hf)
+            ls = _leg_structure_combine_charges_prod(a.config.sym, legs_in, (tt,), leg.s) if hf.op[0] == 'p' else \
+                 _leg_structure_combine_charges_sum(legs_in, (tt,))
+            if ls.D != (DD,):
+                raise YastnError("Provided Ds is not consistent with fusion data of hard-fused legs.")
     #
     # embed old data in new data; makes a data copy in the process
     #

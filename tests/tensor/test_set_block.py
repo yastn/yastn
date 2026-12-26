@@ -226,6 +226,53 @@ def test_dense(config_kwargs):
     assert np.linalg.norm(np.diag(np.diag(npa)) - npa) < tol  # == 0.0
 
 
+def test_set_block_hard_fused(config_kwargs):
+    """ Dimensions of a new block have to agree with fusion data of hard-fused legs. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2))
+    legc = yastn.Leg(config_U1, s=-1, t=(0, 1, 2), D=(1, 1, 1))
+    #
+    # product of spaces: sectors 0, 1, 2 of the fused leg have dimensions 1, 4, 4
+    a = yastn.rand(config=config_U1, legs=[leg, leg, legc]).fuse_legs(axes=((0, 1), 2), mode='hard')
+    # direct sum of spaces: sectors 0, 1, 2 of the blocked leg have dimensions 1, 5, 4
+    legs = [yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2)), yastn.Leg(config_U1, s=1, t=(1, 2), D=(3, 4))]
+    b = yastn.block({n: yastn.rand(config=config_U1, legs=[lg, legc]) for n, lg in enumerate(legs)}, common_legs=1)
+    #
+    for x, D1 in [(a, 4), (b, 5)]:
+        assert x.get_legs(axes=0).tD[(1,)] == D1
+        y = x.copy()
+        y[(1, 1)] = y[(1, 1)] * 0
+        y = y.remove_zero_blocks()
+        assert y.get_legs(axes=0).t == ((0,), (2,))  # fused leg has lost charge 1, but fusion data have it
+        #
+        for ts, Ds in [((1, 1), (D1 - 1, 1)), ((1, 1), (D1 + 1, 1)), ((3, 3), (1, 1))]:
+            with pytest.raises(yastn.YastnError, match="Provided Ds is not consistent with fusion data of hard-fused legs."):
+                y.set_block(ts=ts, Ds=Ds, val='ones')
+        #
+        y.set_block(ts=(1, 1), Ds=(D1, 1), val=x[(1, 1)])
+        assert y.is_consistent()
+        assert (x - y).norm() < tol
+        if x is a:
+            assert (a.unfuse_legs(axes=0) - y.unfuse_legs(axes=0)).norm() < tol
+    #
+    # nested fusion, also with an additional layer of meta-fusion; Ds refer to native legs
+    c = yastn.rand(config=config_U1, legs=[leg, leg, leg, legc, legc])
+    c = c.fuse_legs(axes=((0, 1), 2, 3, 4), mode='hard').fuse_legs(axes=((0, 1), 2, 3), mode='hard')
+    d = c.fuse_legs(axes=((0, 1), 2), mode='meta')
+    for x in (c, d):
+        D3 = c.get_legs(axes=0).tD[(3,)]
+        assert D3 == 8
+        y = x.copy()
+        for ts in ((3, 1, 2), (3, 2, 1)):
+            y[ts] = y[ts] * 0
+        y = y.remove_zero_blocks()
+        with pytest.raises(yastn.YastnError, match="Provided Ds is not consistent with fusion data of hard-fused legs."):
+            y.set_block(ts=(3, 1, 2), Ds=(D3 + 1, 1, 1), val='ones')
+        for ts in ((3, 1, 2), (3, 2, 1)):
+            y.set_block(ts=ts, Ds=(D3, 1, 1), val=x[ts])
+        assert (x - y).norm() < tol
+
+
 def test_set_block_exceptions(config_kwargs):
     """ test raise YaseError by set_block()"""
     # 3-dim tensor
