@@ -879,17 +879,17 @@ def _validate_and_resolve_unroll(*args,
         # Find the leg with label k in the network
         full_leg = next((t.get_legs(list(ig).index(k)) for t, ig in zip(args[0 : 2 * (len(args) // 2) : 2],
                                                                         args[1 : 2 * (len(args) // 2) : 2]) if k in ig), None)
+        if full_leg is None:
+            raise YastnError(f"Unrolled label {k} does not label any leg of the input tensors.")
         if isinstance(v, list):
             assert all(isinstance(sl, SlicedLeg) for sl in v), "unroll list values must be of type SlicedLeg"
-            if full_leg is not None and k in args[-1]:
+            if k in args[-1]:
                 unroll[k] = _order_output_slices(v, full_leg)
         else:
             assert v > 0, "unroll integer value must be positive"
-            if full_leg is None:
-                raise ValueError(f"Index label {k} not found in any tensor index group.")
             unroll[k] = slice_leg_uniform(full_leg, v)
         if not unroll[k]:
-            if full_leg is not None and full_leg.t:
+            if full_leg.t:
                 raise YastnError("List of slices of an unrolled leg is empty.")
             unroll[k] = [SlicedLeg(t=(), D=())]  # leg without charges; a single slice gives an empty tensor
     return unroll

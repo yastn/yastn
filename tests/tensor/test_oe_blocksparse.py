@@ -519,6 +519,21 @@ def test_unroll_leg_without_charges(config_kwargs, sym):
             yastn.contract_with_unroll(A, 'ij', A, 'jk', 'ik', unroll={label: []})
 
 
+def test_unroll_unknown_label(config_kwargs):
+    """ Unrolling a label absent from the network would sum the same contraction many times. """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    network = (A, 'ij', A, 'jk', 'ik')
+    for slices in [yastn.make_sliced_legs(leg), 1, []]:
+        for unroll in [{'x': slices}, {'j': 1, 'x': slices}]:
+            for kwargs in [{}, {'optimize': [(0, 1)]}]:
+                with pytest.raises(yastn.YastnError, match="Unrolled label x does not label any leg"):
+                    yastn.contract_with_unroll(*network, unroll=unroll, **kwargs)
+            with pytest.raises(yastn.YastnError, match="Unrolled label x does not label any leg"):
+                yastn.get_contraction_path(*network, unroll=unroll)
+
+
 def test_output_unroll_partial_prefiltered_zero(config_kwargs):
     """Skipping an output-unroll position should preserve the numerical result."""
     cfg = yastn.make_config(sym='U1', **config_kwargs)
