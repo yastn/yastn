@@ -49,6 +49,7 @@ equivalent ``dist.init_process_group``) and every rank reaches the
 ``contract_with_unroll(..., distributed=True)`` call together with a
 structurally identical (data-parallel) copy of the inputs.
 """
+from functools import reduce
 import logging
 
 import torch
@@ -375,7 +376,7 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
     meta = {
         "cfg": cfg,
         "device": device,
-        "dtype": input_data_tensors[0].dtype,
+        "dtype": reduce(torch.promote_types, (d.dtype for d in input_data_tensors)),
         "group": group,
         "ig_list": ig_list,
         "out_ig": out_ig,
