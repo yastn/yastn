@@ -85,6 +85,35 @@ def test_diag_exceptions(config_kwargs):
         a.diag()  # yastn.diag() allowed only for square blocks.
 
 
+@pytest.mark.parametrize('sym', ['dense', 'U1'])
+def test_diag_decompositions(config_kwargs, sym):
+    """ decompositions of a diagonal tensor raise; it should be first turned into a matrix with yastn.diag() """
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    leg = yastn.Leg(config, s=1, D=(3,)) if sym == 'dense' else yastn.Leg(config, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config, legs=leg, isdiag=True)
+    #
+    for x in (a, a.transpose(axes=(1, 0))):
+        for fun, kwargs in [(yastn.svd, {}),
+                            (yastn.svd, {'compute_uv': False}),
+                            (yastn.svd, {'policy': 'krylov', 'D_block': 1}),
+                            (yastn.svd_with_truncation, {'D_total': 2}),
+                            (yastn.qr, {}),
+                            (yastn.eigh, {}),
+                            (yastn.eigh, {'policy': 'block_lanczos', 'D_block': 1}),
+                            (yastn.eigh_with_truncation, {'D_total': 2}),
+                            (yastn.eig, {})]:
+            name = fun.__name__.replace('_with_truncation', '')
+            with pytest.raises(yastn.YastnError, match=f"^{name} does not support diagonal tensors"):
+                fun(x, axes=(0, 1), **kwargs)
+        #
+        U, S, V = yastn.svd(x.diag(), axes=(0, 1))
+        assert (U @ S @ V - x.diag()).norm() < tol
+        Q, R = yastn.qr(x.diag(), axes=(0, 1))
+        assert (Q @ R - x.diag()).norm() < tol
+        S, U = yastn.eigh(x.diag(), axes=(0, 1))
+        assert (U @ S @ U.H - x.diag()).norm() < tol
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
 

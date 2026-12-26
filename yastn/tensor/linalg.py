@@ -240,6 +240,8 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
        raise YastnError(f"Invalid SVD solver/policy {policy}. Choose one of {POLICIES}.")
     driver= kwargs.get('driver', None)  # default
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('svd does not support diagonal tensors. Use .diag() first.')
     #
     #  non-default D_block provides defaults for k_block
     if 'D_block' in kwargs and kwargs['D_block'] not in [None, float('inf')] and \
@@ -455,6 +457,8 @@ def eig(a, axes=(0, 1), sU=1, compute_uv=True,
     """
     sym = a.config.sym
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('eig does not support diagonal tensors. Use .diag() first.')
     out_ml, out_mr = _clear_axes(*axes)
     #
     # unpack meta-fusion and apply transpose
@@ -763,6 +767,8 @@ def qr(a, axes=(0, 1), sQ=1, Qaxis=-1, Raxis=0) -> tuple['Tensor', 'Tensor']:
     `Q`, `R`
     """
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('qr does not support diagonal tensors. Use .diag() first.')
     out_ml, out_mr = _clear_axes(*axes)
     #
     # unpack meta-fusion and apply transpose
@@ -878,6 +884,8 @@ def eigh(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank', **kwargs) -> tu
         kwargs['k_block'] = kwargs['D_block']
 
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('eigh does not support diagonal tensors. Use .diag() first.')
     out_ml, out_mr = _clear_axes(*axes)
     #
     # unpack meta-fusion and apply transpose
