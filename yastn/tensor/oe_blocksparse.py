@@ -18,6 +18,7 @@ import os
 from functools import lru_cache
 from contextlib import nullcontext
 from itertools import product
+from operator import itemgetter
 import time
 from typing import Hashable, Mapping, Sequence, Union
 
@@ -35,6 +36,7 @@ from ._legs import Leg
 from ._einsum import ncon_prefilter, _apply_charge_swaps_
 from ._auxiliary import _clear_axes, _unpack_axes, get_blocks, get_trimmed_struct
 from ._merging import _meta_mask
+from ._yastnerror import YastnError
 
 log = logging.getLogger(__name__)
 
@@ -872,25 +874,44 @@ def _validate_and_resolve_unroll(*args,
     if unroll is None:
         return None
     assert isinstance(unroll, dict), "unroll must be a dict or None"
+    unroll = dict(unroll)  # do not modify the input, which can be reused for other tensors
     for k, v in unroll.items():
         assert isinstance(v, (list, int)), "unroll values must be either list of SlicedLeg or integer"
+        # Find the leg with label k in the network
+        full_leg = next((t.get_legs(list(ig).index(k)) for t, ig in zip(args[0 : 2 * (len(args) // 2) : 2],
+                                                                        args[1 : 2 * (len(args) // 2) : 2]) if k in ig), None)
         if isinstance(v, list):
             assert all(isinstance(sl, SlicedLeg) for sl in v), "unroll list values must be of type SlicedLeg"
+            if full_leg is not None and k in args[-1]:
+                unroll[k] = _order_output_slices(v, full_leg)
         else:
             assert v > 0, "unroll integer value must be positive"
-            # Find the leg with label k in the network and slice it uniformly
-            found = False
-            for t, ig in zip(args[0 : 2 * (len(args) // 2) : 2],
-                             args[1 : 2 * (len(args) // 2) : 2]):
-                if k in ig:
-                    user_ax = list(ig).index(k)
-                    full_leg = t.get_legs(user_ax)
-                    unroll[k] = slice_leg_uniform(full_leg, v)
-                    found = True
-                    break
-            if not found:
+            if full_leg is None:
                 raise ValueError(f"Index label {k} not found in any tensor index group.")
+            unroll[k] = slice_leg_uniform(full_leg, v)
     return unroll
+
+
+def _order_output_slices(sliced_legs, full_leg):
+    r"""
+    Order slices of an output leg.
+
+    Partial results get blocked in the order of the list, so in each charge sector it has to follow positions
+    of the slices. If it does not, split the slices into individual sectors, which can always be ordered.
+    """
+    full_D = dict(zip(full_leg.t, full_leg.D))
+    parts, starts = [], {}
+    for sl in sliced_legs:
+        for t, D in sl.tD.items():
+            slc = sl.slices.get(t, slice(None))
+            start, _, step = slc.indices(full_D.get(t, D))
+            if step != 1:
+                raise YastnError("Slices of an unrolled output leg should be contiguous.")
+            parts.append((t, start, SlicedLeg(t=(t,), D=(D,), slices={t: slc})))
+            starts.setdefault(t, []).append(start)
+    if all(x == sorted(x) for x in starts.values()):
+        return sliced_legs
+    return [part for _, _, part in sorted(parts, key=itemgetter(0, 1))]
 
 
 def _convert_path_to_ncon_args(*args, **kwargs):

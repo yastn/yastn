@@ -336,6 +336,51 @@ def test_sliced_unroll_output_index(config_kwargs):
     assert yastn.norm(result_both - expected) < tol
 
 
+def test_sliced_unroll_slices_order(config_kwargs):
+    """ The result does not depend on the order of slices, also for an output index. """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 5))
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    B = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    expected = yastn.ncon([A, B], [(-0, 1), (1, -1)])
+
+    def sliced(**kwargs):
+        """ sliced(t0=(0, 2)) selects slice(0, 2) in charge 0 """
+        slices = {(int(k[1:]),): slice(*v) for k, v in kwargs.items()}
+        return yastn.SlicedLeg(t=slices.keys(), D=[len(range(*s.indices(leg[t]))) for t, s in slices.items()], slices=slices)
+
+    uniform = yastn.tensor.oe_blocksparse.slice_leg_uniform(leg, 2)
+    for slices in [uniform, uniform[::-1], uniform[2:] + uniform[:2],
+                   yastn.make_sliced_legs(leg)[::-1],
+                   [sliced(t0=(2, 4)), sliced(t1=(0, 5)), sliced(t0=(0, 2))],
+                   [sliced(t0=(-2, None)), sliced(t1=(None,)), sliced(t0=(None, -2))],
+                   [sliced(t0=(0, 2), t1=(3, 5)), sliced(t0=(2, 4), t1=(0, 3))]]:  # there is no right order of these two
+        for unroll in [{'i': slices}, {'j': slices}, {'k': slices}, {'i': slices, 'j': slices, 'k': slices}]:
+            result = yastn.contract_with_unroll(A, 'ij', B, 'jk', 'ik', unroll=unroll)
+            assert yastn.norm(result - expected) < tol
+            assert all(v is slices for v in unroll.values())  # input is not modified
+
+    slices = [sliced(t0=(0, 4, 2)), sliced(t0=(1, 4, 2)), sliced(t1=(0, 5))]
+    result = yastn.contract_with_unroll(A, 'ij', B, 'jk', 'ik', unroll={'j': slices})
+    assert yastn.norm(result - expected) < tol
+    with pytest.raises(yastn.YastnError, match="Slices of an unrolled output leg should be contiguous."):
+        yastn.contract_with_unroll(A, 'ij', B, 'jk', 'ik', unroll={'i': slices})
+
+
+def test_unroll_dict_reused(config_kwargs):
+    """ An integer in unroll is resolved separately for each contraction. """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    for label in 'ij':
+        unroll = {label: 2}
+        for D in [(2, 2), (4, 5), (1, 3)]:
+            leg = yastn.Leg(cfg, s=1, t=(0, 1), D=D)
+            A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+            B = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+            result = yastn.contract_with_unroll(A, 'ij', B, 'jk', 'ik', unroll=unroll)
+            assert yastn.norm(result - A @ B) < tol
+            assert unroll == {label: 2}
+
+
 @pytest.mark.parametrize('mode', ['hard', 'meta'])
 def test_sliced_unroll_output_index_fused_spectator(config_kwargs, mode):
     """
