@@ -522,6 +522,11 @@ def add_leg(a, axis=-1, s=-1, t=None, leg=None) -> 'Tensor':
 
     Makes a shallow copy of tensor data.
 
+    Note
+    ----
+    If the tensor has no blocks, the charge of the new leg can be lost in subsequent operations;
+    see :meth:`yastn.remove_leg`.
+
     Parameters
     ----------
     axis: int
@@ -596,6 +601,13 @@ def remove_leg(a, axis=-1) -> 'Tensor':
     tensor's total charge :attr:`yastn.Tensor.n`.
 
     Makes a shallow copy of tensor data.
+
+    Note
+    ----
+    Legs carry only charges that appear in the blocks of the tensor. For a tensor without blocks,
+    a charge introduced by :meth:`yastn.add_leg` can be lost in subsequent operations, e.g., in a contraction.
+    A leg without charges is removed as if it carried zero charge, leaving the total charge unchanged.
+    The total charge can then differ from the one expected for a tensor with blocks.
 
     Parameters
     ----------

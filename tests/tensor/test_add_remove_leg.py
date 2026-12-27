@@ -226,6 +226,28 @@ def test_add_leg_exceptions(config_kwargs):
         a.add_leg(axis=1, leg=new_leg)  # Only the leg of dimension one can be added to the tensor.
 
 
+def test_remove_leg_no_blocks(config_kwargs):
+    """ without blocks, the charge of the leg can be lost; the leg is then removed as if its charge was zero """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.Tensor(config=config, s=(1, -1), n=1)  # no blocks
+    b = a.add_leg(axis=2, s=-1)
+    assert b.n == (0,) and b.get_legs(axes=2).t == ((1,),)
+    c = b.remove_leg(axis=2)
+    assert c.is_consistent()
+    assert c.n == a.n == (1,)
+
+    b = b.remove_zero_blocks()  # keeps only charges that appear in the blocks
+    assert b.n == (0,) and b.get_legs(axes=2).t == ()
+    c = b.remove_leg(axis=2)
+    assert c.is_consistent()
+    assert c.n == (0,)
+
+    a.set_block(ts=(1, 0), Ds=(1, 1), val=1)  # the same sequence for a tensor with a block recovers its charge
+    c = a.add_leg(axis=2, s=-1).remove_zero_blocks().remove_leg(axis=2)
+    assert c.n == a.n == (1,)
+    assert yastn.norm(a - c) < tol
+
+
 def test_remove_leg_exceptions(config_kwargs):
     """ handling exceptions in yastn.remove_leg()"""
     config = yastn.make_config(sym='U1', **config_kwargs)
