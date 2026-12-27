@@ -452,7 +452,7 @@ def _metadata_filter_combos(tensors, index_groups, out_ig, unroll, optimize, swa
 
     axis_lookup = _build_unroll_axis_lookup(index_groups, unroll_labels)
     template = _build_template_interleaved(tensors, index_groups, out_ig)
-    _, ncon_igs, _, _, _ = _convert_path_to_ncon_args(*template, optimize=optimize, swap=swap)
+    _, ncon_igs, _, _ = _convert_path_to_ncon_args(*template, optimize=optimize, swap=swap)
     nsym = tensors[0].config.sym.NSYM
     pf_inds = tuple(_clear_axes(*ncon_igs)) if nsym > 0 else None
 
@@ -670,7 +670,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
 
     _template_interleaved = _build_template_interleaved(tensors, index_groups, out_ig)
 
-    # path tuple -> (ncon_igs, ncon_conjs, ncon_order, ncon_swap). Same path
+    # path tuple -> (ncon_igs, ncon_order, ncon_swap). Same path
     # across many combos hits this cache; with per_combo_path, entries equal
     # the number of unique slice-dim signatures.
     _ncon_args_cache = {}
@@ -679,10 +679,10 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         path_key = tuple(tuple(p) for p in path)
         cached = _ncon_args_cache.get(path_key)
         if cached is None:
-            _, _igs, _conjs, _order, _ncon_swap = _convert_path_to_ncon_args(
+            _, _igs, _order, _ncon_swap = _convert_path_to_ncon_args(
                 *_template_interleaved, optimize=path, swap=swap
             )
-            cached = (_igs, _conjs, _order, _ncon_swap)
+            cached = (_igs, _order, _ncon_swap)
             _ncon_args_cache[path_key] = cached
         return cached
 
@@ -753,7 +753,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
 
     def _contract_single_combo(base_tensors, sl_map, pf_trim=None, use_checkpoint=False, dim_overrides=None, tag=None):
         combo_path, path_info = _path_for_combo(dim_overrides)
-        cur_igs, cur_conjs, cur_order, cur_swap = _ncon_args_for_path(combo_path)
+        cur_igs, cur_order, cur_swap = _ncon_args_for_path(combo_path)
         # if os.environ.get("YASTN_PROFILE","0") == "1":
         #     msg=f"_contract_single_combo {tag}\n"
         #     msg+=f"combo_path ncon {cur_igs} swaps {len(cur_swap)} {cur_swap}\n"
@@ -767,7 +767,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                     # _filter_tensor_blocks handles trim_k=None and full-trim internally.
                     if trim_k is not None:
                         masked[k] = _filter_tensor_blocks(masked[k], trim_k)
-            return ncon(masked, cur_igs, conjs=cur_conjs, order=cur_order, swap=cur_swap,
+            return ncon(masked, cur_igs, order=cur_order, swap=cur_swap,
                         release_cuda_cache=_needs_cache_release(3), oom_retry=_oom_retry)
 
         return _checkpointed_call(base_tensors, _do_contract) if use_checkpoint else _do_contract(base_tensors)
@@ -937,7 +937,6 @@ def _convert_path_to_ncon_args(*args, **kwargs):
     # path uses positions in current list of tensors, which is shrinking at each step
     if all([len(e)==2 for e in path]):
         # pairwise contractions only - straightforward conversion
-        conjs= [False]*len(tensors)
         order= None
 
         # from original labeling to ncon labeling
@@ -993,7 +992,7 @@ def _convert_path_to_ncon_args(*args, **kwargs):
     if swap is not None:
         ncon_swap = [tuple(igs_to_ncon_igs[v] for v in ss) for ss in swap]
 
-    return tensors, ncon_igs, conjs, order, ncon_swap
+    return tensors, ncon_igs, order, ncon_swap
 
 
 def _model_shape_as_dense(t: Tensor):
@@ -1431,9 +1430,9 @@ def contract_with_unroll(*args, **kwargs):
             for i in range(0, 2 * (len(args) // 2), 2):
                 new_args[i] = new_args[i].to(target_dev)
             args = tuple(new_args)
-        ts, inds, conjs, order, ncon_swap = _convert_path_to_ncon_args(
+        ts, inds, order, ncon_swap = _convert_path_to_ncon_args(
             *args, swap=swap, optimize=optimize, **kwargs)
-        do = lambda x: ncon(x, inds, conjs=conjs, order=order, swap=ncon_swap)
+        do = lambda x: ncon(x, inds, order=order, swap=ncon_swap)
         return _checkpointed_call(ts, do) if checkpoint_loop else do(ts)
 
     if isinstance(unroll, dict):

@@ -1,6 +1,10 @@
 27-12-2026
 - `einsum` raises `YastnError` when an outgoing index is missing after `->`, also for an empty output, e.g., `'ij->'`;
   omit `->` to have outgoing indices filled in automatically. `order` can name only contracted indices, without repetitions.
+- `einsum` and `ncon` raise `YastnError` when a contracted index labels more than two legs;
+  previously, for an even number of them, legs were contracted in pairs.
+- `ncon`: argument `conjs` is removed; `einsum`: `*` in subscripts is removed. Use `Tensor.conj` instead.
+- `ncon`: arguments after `inds` are keyword-only.
 
 
 26-12-2026

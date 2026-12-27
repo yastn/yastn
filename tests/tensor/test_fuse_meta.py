@@ -119,14 +119,14 @@ def test_fuse_get_legs(config_kwargs):
 
     legs1 = [a.get_legs(2).conj(), a.get_legs(3).conj(), a.get_legs(4).conj(), b.get_legs(1), b.get_legs(2), b.get_legs(3)]
     c1 = yastn.ones(config=a.config, legs=legs1)
-    r1 = yastn.ncon([a, b, c1], [[-1, -2, 1, 2, 3, -3], [-4, 4, 5, 6, -5], [1, 2, 3, 4, 5, 6]], [0, 1, 0])
+    r1 = yastn.ncon([a, b.conj(), c1], [[-1, -2, 1, 2, 3, -3], [-4, 4, 5, 6, -5], [1, 2, 3, 4, 5, 6]])
 
     legs2 = [af.get_legs(1).conj(), bff.get_legs(1)]
     c2 = yastn.ones(config=af.config, legs=legs2)
-    r2 = yastn.ncon([af, bff, c2], [[-1, 1, -2], [-3, 2, -4], [1, 2]], [0, 1, 0])
+    r2 = yastn.ncon([af, bff.conj(), c2], [[-1, 1, -2], [-3, 2, -4], [1, 2]])
 
     c3 = c2.unfuse_legs(axes=1)  # partial unfuse
-    r3 = yastn.ncon([af, bf, c3], [[-1, 1, -2], [-3, 2, 3, -4], [1, 2, 3]], [0, 1, 0])
+    r3 = yastn.ncon([af, bf.conj(), c3], [[-1, 1, -2], [-3, 2, 3, -4], [1, 2, 3]])
     assert yastn.norm(r3 - r2) < tol  # == 0.0
 
     r2 = r2.unfuse_legs(axes=0)

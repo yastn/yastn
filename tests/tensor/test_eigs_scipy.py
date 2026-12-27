@@ -100,7 +100,7 @@ def test_eigs_mismatches(config_kwargs):
     # will be treated as an MPS tensor.
 
     # dense transfer matrix build from a -- here a has some un-matching blocks between first and last legs
-    tm = yastn.ncon([a, a], [(-1, 1, -3), (-2, 1, -4)], conjs=(0, 1))
+    tm = yastn.ncon([a, a.conj()], [(-1, 1, -3), (-2, 1, -4)])
     tm = tm.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
     # Make sure to fill in zero blocks, as in this example tm is not a square matrix.
     legs_for_tm = {0: tm.get_legs(1).conj(), 1: tm.get_legs(0).conj()}
