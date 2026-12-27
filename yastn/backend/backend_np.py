@@ -452,43 +452,43 @@ def eig(data, meta=None, sizes=(1, 1), biorth_tol=None, **kwargs):
         #
         # However, in general V and U are not biorthogonal, i.e. V.H @ U != I
         #
-        # One can enforce biorthogonality by replacing V -> V @ (V.H @ U)^{-1}
-        # TODO
-        # If matrix has repeated/clustered eigenvalues or is defective, plain diagonal rescaling may be ill‑conditioned.
+        # For distinct eigenvalues V.H @ U is diagonal, and it is enough to rescale pairs of eigenvectors.
+        # For a repeated eigenvalue, left and right eigenvectors are two unrelated bases of its eigenspaces,
+        # and V.H @ U is not diagonal; then one has to replace V.H -> (V.H @ U)^{-1} @ V.H = U^{-1}.
 
         overlap_tol = 1e-12 if np.iscomplexobj(data) else 1e-14
-        try:
-            # Column-wise overlaps d_j = v_j^H u_j
-            d = np.sum(np.conjugate(V) * U, axis=0)
+        Id = np.eye(len(S), dtype=U.dtype)
 
-            # Guard against (near-)defective cases where an overlap is ~0
-            # (cannot biorthonormalize a pair with zero overlap via diagonal scaling).
-            # |d_j| <= 1 by Cauchy-Schwarz for the unit-norm columns returned by LAPACK,
-            # so an absolute floor is meaningful here.
-            if np.any(np.abs(d) < overlap_tol):
-                raise ValueError("At least one left/right eigenvector pair has ~zero overlap; "
-                            "biorthonormalization by simple scaling is ill-conditioned. "
-                            "Matrix may be defective or numerically close to defective.")
+        # Column-wise overlaps d_j = v_j^H u_j
+        d = np.sum(np.conjugate(V) * U, axis=0)
 
-            # Symmetric scaling: divide V by sqrt(d), and U by conj(sqrt(d)),
-            # so that (U')^H V' has ones on the diagonal.
+        # Guard against overlap ~0, where a pair cannot be rescaled.
+        # |d_j| <= 1 by Cauchy-Schwarz for the unit-norm columns returned by LAPACK,
+        # so an absolute floor is meaningful here.
+        rescale = np.all(np.abs(d) >= overlap_tol)
+        if rescale:
+            # Symmetric scaling: divide U by sqrt(d), and V by conj(sqrt(d)),
+            # so that V'^H U' has ones on the diagonal.
             s = np.sqrt(d)
             _U = U / s
             _V = (V / np.conjugate(s)).conj().T
-        except ValueError:
+            # smaller residuals are removed by the refinement step below
+            rescale = np.max(np.abs(_V @ _U - Id)) < np.sqrt(eps)
+
+        if not rescale:
             try:
                 # V.H @ U != I -> solve U.H @ V = I for V
-                _V = scipy.linalg.solve(U.conj().T, np.eye(len(S)), lower=False, overwrite_a=False, overwrite_b=False,
+                _V = scipy.linalg.solve(U.conj().T, Id, lower=False, overwrite_a=False, overwrite_b=False,
                                     check_finite=True, assume_a='gen', transposed=False)
                 _U, _V = U, _V.conj().T
             except (scipy.linalg.LinAlgError, np.linalg.LinAlgError) as e:
                 raise ValueError("Biorthonormalization of left/right eigenvector pairs failed.") from e
 
-        err = np.max(np.abs(np.sum(_V.T * _U, axis=0) - 1))
+        err = np.max(np.abs(_V @ _U - Id))
         if err > 8 * eps:
             # V <- V + (I - V @ U) @ V; two matmuls, error is squared so a single step suffices (Newton-Schulz refinement)
-            _V = _V + (np.eye(len(S), dtype=_V.dtype) - _V @ _U) @ _V
-            err = np.max(np.abs(np.sum(_V.T * _U, axis=0) - 1))
+            _V = _V + (Id - _V @ _U) @ _V
+            err = np.max(np.abs(_V @ _U - Id))
 
         # The attainable residual is O(eps * cond(U)) -- no amount of refinement beats it.
         # ||U||_1 ||V||_1 upper-bounds cond(U) in O(n^2), reusing the pair computed above.

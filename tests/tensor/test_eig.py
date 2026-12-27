@@ -95,6 +95,22 @@ def test_eig_transpose_meta(config_kwargs):
     assert yastn.norm(Vf - Vm) < tol  # == 0.0
 
 
+def test_eig_repeated_eigenvalues(config_kwargs):
+    """ left and right eigenvectors of a repeated eigenvalue have to be biorthogonal """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.Tensor(config=config_U1, s=(1, -1), dtype='float64')
+    # blocks are diagonalizable, but not symmetric
+    a.set_block(ts=(0, 0), Ds=(3, 3), val=[[0, 1, 0], [0, 1, 0], [1, -1, 1]])  # eigenvalues 1, 1, 0
+    a.set_block(ts=(1, 1), Ds=(3, 3), val=[[-1, 1, 0], [0, 0, 0], [1, -1, 0]])  # eigenvalues -1, 0, 0
+    a.set_block(ts=(2, 2), Ds=(3, 3), val=[[2, 0, 1], [0, 2, 1], [0, 0, 1]])  # eigenvalues 2, 2, 1
+
+    for b in (a, (1 + 2j) * a):
+        U, S, V = yastn.linalg.eig(b, axes=(0, 1))
+        assert yastn.norm(U @ S @ V - b) < tol
+        VU = V @ U
+        assert yastn.norm(VU - yastn.eye(config_U1, legs=VU.get_legs(), isdiag=False)) < tol
+
+
 @pytest.mark.xfail(reason='Raising error might depend on linear algebra backend', strict=False)
 def test_eig_degeneracy_fail(config_kwargs):
     # Z2xU1
