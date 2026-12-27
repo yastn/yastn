@@ -1,3 +1,8 @@
+27-12-2026
+- `einsum` raises `YastnError` when an outgoing index is missing after `->`, also for an empty output, e.g., `'ij->'`;
+  omit `->` to have outgoing indices filled in automatically. `order` can name only contracted indices, without repetitions.
+
+
 26-12-2026
 - `eigh_with_truncation` supports `eps_multiplet` and `hermitian`, as `svd_with_truncation`; previously they were silently ignored.
 

@@ -260,9 +260,44 @@ def test_ncon_einsum_exceptions(config_kwargs):
     with pytest.raises(yastn.YastnError,
                        match="Repeated index after ->"):
         yastn.einsum('klm, klm-> mm', a, a)
+    for subscripts in ('klm, *kln -> mnx', 'klm, *kln -> xmn', 'klm, *klm -> x'):
+        with pytest.raises(yastn.YastnError,
+                           match="Index after -> does not appear in the subscripts of the operands."):
+            yastn.einsum(subscripts, a, a)
+    #
+    # characters that cannot label a leg
     with pytest.raises(yastn.YastnError,
-                       match="Order does not cover all contracted indices."):
-        yastn.einsum('klm, *klm->', a, a, order='kl')
+                       match="order should name legs by their subscript characters."):
+        yastn.einsum('klm, *kln -> mn', a, a, order='k;')
+    with pytest.raises(yastn.YastnError,
+                       match="swap should name legs by their subscript characters."):
+        yastn.einsum('klm, *kln -> mn', a, a, swap='k;')
+    with pytest.raises(yastn.YastnError,
+                       match="charge_swap should name legs by their subscript characters."):
+        yastn.einsum('klm, *kln -> mn', a, a, charge_swap=[('kl', (1,))])
+    #
+    # inconsistent specification of the contraction in einsum is captured by ncon
+    for order in ('k', 'klx'):  # missing l; unknown x
+        with pytest.raises(yastn.YastnError,
+                           match="Positive ints in ins and order should match."):
+            yastn.einsum('klm, *kln -> mn', a, a, order=order)
+    for order in ('kll', 'klm'):  # repeated l; outgoing m
+        with pytest.raises(yastn.YastnError,
+                           match="Order should be a list of positive ints with no repetitions."):
+            yastn.einsum('klm, *kln -> mn', a, a, order=order)
+    with pytest.raises(yastn.YastnError,
+                       match="Indices of the legs to swap do not match inds."):
+        yastn.einsum('klm, *kln -> mn', a, a, swap='kx')
+    with pytest.raises(yastn.YastnError,
+                       match="charge_swap: index .* does not label any leg."):
+        yastn.einsum('klm, *kln -> mn', a, a, charge_swap=[('x', (1,))])
+    for subscripts, ts in (('klm, *kln -> m', (a, a)), ('klm, *kln ->', (a, a)), ('klm ->', (a,))):
+        with pytest.raises(yastn.YastnError,  # outgoing index missing after ->
+                           match="Indices of legs to contract do not match."):
+            yastn.einsum(subscripts, *ts)
+    with pytest.raises(yastn.YastnError,
+                       match="Repeated non-positive"):
+        yastn.einsum('klm, *kln -> kmn', a, a)
 
 
 def test_ncon_trace_swap_value(config_kwargs):
@@ -738,7 +773,7 @@ def test_ncon_charge_swap(config_kwargs, sym, charge):
 
     with pytest.raises(yastn.YastnError, match="does not label any leg"):
         yastn.ncon([A, B], ((-0, 1), (1, -1)), charge_swap=[(7, charge)])
-    with pytest.raises(yastn.YastnError, match="subscript characters"):
+    with pytest.raises(yastn.YastnError, match="does not label any leg"):
         yastn.einsum('ab,bc->ac', A, B, charge_swap=[('z', charge)])
 
 

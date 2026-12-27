@@ -42,6 +42,8 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
     Parameters
     ----------
     subscripts: str
+        If ``->`` is omitted, indices that appear once are outgoing, in the order of their appearance.
+        After ``->``, all outgoing indices have to be listed.
 
     operands: Sequence[yastn.Tensor]
 
@@ -80,7 +82,8 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
 
     tmp = subscripts.split('->')
     if len(tmp) == 1:
-        sin, sout = tmp[0], ''
+        sin = tmp[0]
+        sout = ''.join(v for v in sin if v not in ',*' and sin.count(v) == 1)
     elif len(tmp) == 2:
         sin, sout = tmp
     else:
@@ -95,28 +98,24 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
     conjs = [1 if '*' in ss else 0 for ss in sin.split(',')]
     sin = sin.replace('*', '')
 
-    if sout == '':
-        for v in sin.replace(',', ''):
-            if sin.count(v) == 1:
-                sout += v
-    elif len(sout) != len(set(sout)):
+    if len(sout) != len(set(sout)):
         raise YastnError('Repeated index after ->')
+    if any(v not in sin for v in sout):
+        raise YastnError('Index after -> does not appear in the subscripts of the operands.')
 
-    if order is None:
-        order = []
-        for v in sin.replace(',', ''):
-            if sin.count(v) > 1:
-                order.append(v)
-        order = ''.join(sorted(order))
-    din = {v: i + 1 for i, v in enumerate(order)}
-    dout = {v: -i for i, v in enumerate(sout)}
-    d = {**din, **dout}
-    d[','] = 0
+    # Contracted indices are numbered alphabetically, and outgoing ones follow sout.
+    # Consistency of inds, order, swap and charge_swap is checked in ncon.
+    d = {v: i for i, v in enumerate(alphabet1, start=1)}
+    d.update((v, -i) for i, v in enumerate(sout))
 
-    if any(v not in d for v in sin):
-        raise YastnError('Order does not cover all contracted indices.')
     inds = [tuple(d[v] for v in ss) for ss in sin.split(',')]
+    if order is not None:
+        if any(v not in d for v in order):
+            raise YastnError('order should name legs by their subscript characters.')
+        order = [d[v] for v in order]
     if swap is not None:
+        if any(v not in d for v in swap.replace(',', '')):
+            raise YastnError('swap should name legs by their subscript characters.')
         swap = [tuple(d[v] for v in ss) for ss in swap.split(',')]
     if charge_swap is not None:
         if any(v not in d for v, _ in charge_swap):
@@ -124,7 +123,7 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
         charge_swap = [(d[v], charge) for v, charge in charge_swap]
 
     ts = list(operands)
-    return ncon(ts, inds, conjs=conjs, swap=swap, charge_swap=charge_swap)
+    return ncon(ts, inds, conjs=conjs, order=order, swap=swap, charge_swap=charge_swap)
 
 
 def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
