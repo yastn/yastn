@@ -20,6 +20,9 @@ import yastn
 
 tol = 1e-12  #pylint: disable=invalid-name
 
+torch_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
+                                reason="Uses torch.autograd.")
+
 
 def test_diag_basic(config_kwargs):
     """ test yastn.diag() """
@@ -57,6 +60,21 @@ def test_diag_transposed(config_kwargs):
         assert r.get_legs() == xT.get_legs() == (leg.conj(), leg)
         assert (r - xT.consume_transpose().diag()).norm() < tol
         assert np.allclose(np.diag(r.to_numpy()), np.diag(x.to_numpy()))
+
+
+@torch_test
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_diag_gradient(config_kwargs, dtype):
+    """ gradient of diag(), from a matrix to a diagonal tensor and vice versa. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(1, 2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()], dtype=dtype)
+    d = yastn.rand(config=config_U1, legs=leg, isdiag=True, dtype=dtype)
+    for x, w in [(a, d.clone()), (d, a.clone())]:
+        x.requires_grad_(True)
+        yastn.vdot(w, x.diag()).real.backward()
+        # vdot(w, x.diag()) == vdot(w.diag(), x), so the gradient is w.diag()
+        assert (x._replace(data=x._data.grad) - w.diag()).norm() < tol
 
 
 def test_diag_exceptions(config_kwargs):

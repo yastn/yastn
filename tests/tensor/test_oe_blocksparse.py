@@ -395,6 +395,21 @@ def test_sliced_unroll_diagonal_tensor(config_kwargs, sym):
                 assert (res - ref).norm() < tol
 
 
+@torch_test
+def test_sliced_unroll_diagonal_tensors_gradient(config_kwargs):
+    """Gradient of a contraction of diagonal tensors does not depend on unrolling."""
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    d, e, w = (yastn.rand(config=cfg, legs=leg, isdiag=True) for _ in range(3))
+    d.requires_grad_(True)
+    for unroll in (None, {'i': 1}, {'j': 2}, {'k': yastn.make_sliced_legs(leg)}):
+        for checkpoint_loop in (False, True):
+            d._data.grad = None
+            result = yastn.contract_with_unroll(d, 'ij', e, 'jk', 'ik', unroll=unroll, checkpoint_loop=checkpoint_loop)
+            yastn.vdot(w, result).backward()
+            assert abs(d._data.grad - w._data * e._data).max() < tol
+
+
 def test_unroll_dict_reused(config_kwargs):
     """ An integer in unroll is resolved separately for each contraction. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)

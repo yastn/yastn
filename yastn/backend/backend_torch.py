@@ -924,7 +924,7 @@ def diag_1dto2d(data, meta, Dsize):
 def diag_2dto1d(data, meta, Dsize):
     newdata = torch.zeros(Dsize, dtype=data.dtype, device=data.device)
     for sln, slo, Do in meta:
-        torch.diag(data[slo].reshape(tuple(Do)), out=newdata[sln])
+        newdata[sln] = torch.diag(data[slo].reshape(tuple(Do)))
     return newdata
 
 
