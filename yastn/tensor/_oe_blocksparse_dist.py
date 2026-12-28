@@ -295,8 +295,8 @@ class _DistSlicedUnrollFunction(torch.autograd.Function):
 
             out_tensors, grad_tensors = [], []
             for key, partial in partials.items():
-                if key not in grad_per_key:
-                    continue
+                if key not in grad_per_key or partial.size == 0:
+                    continue  # partial without blocks does not contribute to gradients
                 full_partial = _zero_fill_to_full(partial, meta["per_key_struct"][key], meta["cfg"])
                 out_tensors.append(full_partial._data)
                 grad_tensors.append(grad_per_key[key])

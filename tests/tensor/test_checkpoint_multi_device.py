@@ -635,3 +635,33 @@ def test_multidev_no_surviving_combos(config_kwargs, devices):
                                                     devices=devices, mp_workers_per_device=1)
                 assert result.get_legs() == expected.get_legs()
                 assert result.size == 0
+
+
+# ---------------------------------------------------------------------------
+# 23. Backward: one of the combinations gives a result without blocks
+# ---------------------------------------------------------------------------
+@multidev_test
+@pytest.mark.parametrize("workers", [1, 2])
+def test_backward_multidev_partial_without_blocks(config_kwargs, devices, workers):
+    """For u=1, charges of each two tensors match, but not of all three around the loop i-j-k."""
+    cfg = yastn.make_config(sym='Z2', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg_u = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
+    tensors = [yastn.rand(config=cfg, legs=[leg_u, leg, leg]),
+               yastn.rand(config=cfg, legs=[leg.conj(), leg]),
+               yastn.rand(config=cfg, legs=[leg.conj(), leg.conj()]),
+               yastn.rand(config=cfg, legs=[leg_u.conj(), leg])]
+    refs = [a.clone() for a in tensors]
+    for a in tensors + refs:
+        a.requires_grad_(True)
+
+    expected = yastn.ncon(refs, [(4, 1, 2), (2, 3), (3, 1), (4, -0)])
+    assert expected.norm() > tol
+    expected.norm().backward()
+
+    a, b, c, d = tensors
+    result = yastn.contract_with_unroll(a, 'uij', b, 'jk', c, 'ki', d, 'up', 'p', unroll={'u': 1},
+                                        devices=devices, mp_workers_per_device=workers)
+    assert yastn.norm(result - expected) < tol
+    result.norm().backward()
+    _check_grad(tensors, refs, label="partial without blocks")

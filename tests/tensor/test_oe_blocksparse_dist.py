@@ -148,6 +148,27 @@ def _backward_diff(cfg, spec, fuse, dtypes):
     return max(float(yastn.norm(g - r)) for g, r in zip(dist_grads, ref_grads))
 
 
+def _backward_diff_without_blocks(cfg):
+    """ Z2 network, where one of two combinations of slices gives a result without blocks: for u=1,
+    charges of each two tensors match, but not of all three around the loop i-j-k. """
+    import torch
+    import yastn
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg_u = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
+    grads = []
+    for kw in ({'devices': None}, {'distributed': True}):
+        torch.manual_seed(1234)
+        a = yastn.rand(config=cfg, legs=[leg_u, leg, leg])
+        b = yastn.rand(config=cfg, legs=[leg.conj(), leg])
+        c = yastn.rand(config=cfg, legs=[leg.conj(), leg.conj()])
+        d = yastn.rand(config=cfg, legs=[leg_u.conj(), leg])
+        for t in (a, b, c, d):
+            t.requires_grad_(True)
+        yastn.contract_with_unroll(a, 'uij', b, 'jk', c, 'ki', d, 'up', 'p', unroll={'u': 1}, **kw).norm().backward()
+        grads.append([t.grad() for t in (a, b, c, d)])
+    return max(float(yastn.norm(g - r)) for g, r in zip(*grads))
+
+
 # --------------------------------------------------------------------------- #
 # SPMD entry point (run under torchrun).
 # --------------------------------------------------------------------------- #
@@ -177,18 +198,23 @@ def _run_spmd():
 
     cfg = yastn.make_config(sym='U1', backend='torch',
                             default_device=device, default_dtype='float64')
+    cfg_Z2 = yastn.make_config(sym='Z2', backend='torch',
+                               default_device=device, default_dtype='float64')
+
+    checks = []
+    for label, *case in _CASES:
+        checks.append((f"forward, {label}", TOL, _forward_diff, (cfg, *case)))
+        checks.append((f"backward, {label}", TOL_AD, _backward_diff, (cfg, *case)))
+    checks.append(("backward, partial result without blocks", TOL_AD, _backward_diff_without_blocks, (cfg_Z2,)))
 
     failures = []
-    for label, spec, fuse, dtypes in _CASES:
+    for label, tol, fun, args in checks:
         try:
-            fdiff = _forward_diff(cfg, spec, fuse, dtypes)
-            if not (fdiff < TOL):
-                failures.append(f"[{label}] forward diff {fdiff:.3e} >= {TOL:.0e}")
-            bdiff = _backward_diff(cfg, spec, fuse, dtypes)
-            if not (bdiff < TOL_AD):
-                failures.append(f"[{label}] backward diff {bdiff:.3e} >= {TOL_AD:.0e}")
+            diff = fun(*args)
+            if not (diff < tol):
+                failures.append(f"[{label}] diff {diff:.3e} >= {tol:.0e}")
             if rank == 0:
-                print(f"rank0 {label}: fwd {fdiff:.2e} bwd {bdiff:.2e}", flush=True)
+                print(f"rank0 {label}: {diff:.2e}", flush=True)
         except Exception as e:  # noqa: BLE001
             import traceback
             failures.append(f"[{label}] EXCEPTION: {e}\n{traceback.format_exc()}")
