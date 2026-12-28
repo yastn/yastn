@@ -167,6 +167,7 @@ def norm(data, p):
 
 def entropy(data, alpha, tol):
     """ von Neuman or Renyi entropy from data describing probability distribution."""
+    data = real(data)  # probabilities are real; dtype might be complex, e.g., for spectrum from eig
     Snorm = np.sum(data)
     if Snorm > 0:
         data = data / Snorm

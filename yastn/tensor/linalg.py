@@ -1115,6 +1115,7 @@ def entropy(a, alpha=1, tol=1e-12) -> Number:
     Compute the entropy from probabilities encoded in the diagonal tensor ``a``.
 
     The sum of ``a`` is normalized to ``1``, but its correctness is not checked otherwise.
+    For complex ``a``, only the real part is used.
     Base-2 logarithms are used. For an empty or zero tensor, ``0`` is returned.
 
     Parameters

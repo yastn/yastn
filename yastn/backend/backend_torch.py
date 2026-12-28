@@ -211,10 +211,11 @@ def norm(data, p):
 
 def entropy(data, alpha, tol):
     """ von Neuman or Renyi entropy from svd's"""
+    data = real(data)  # probabilities are real; dtype might be complex, e.g., for spectrum from eig
     Snorm = torch.sum(data)
-    if Snorm.abs() > 0:
+    if Snorm > 0:
         data = data / Snorm
-        data = data[data.abs() > tol]
+        data = data[data > tol]
         if alpha == 1:
             return -1 * torch.sum(data * torch.log2(data))
         return torch.log2(torch.sum(data ** alpha)) / (1 - alpha)
