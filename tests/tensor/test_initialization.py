@@ -190,8 +190,44 @@ def test_initialize_U1(config_kwargs):
     a1 = yastn.ones(config=config_U1, legs=legs)
     assert a1.shape == (0, 0)
 
-    a4 = yastn.rand_like(a3)
-    assert a4.struct == a3.struct
+
+def test_rand_like(config_kwargs):
+    """ rand_like copies structure of a tensor, with or without its missing blocks """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_dense = yastn.make_config(sym='none', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4))
+    #
+    a = yastn.ones(config=config_U1, legs=[leg, leg, leg.conj(), leg.conj()], n=1)
+    a[(1, 0, 0, 0)][:] = 0
+    a[(1, 1, 0, 1)][:] = 0
+    lazy = a.remove_zero_blocks()
+    assert len(lazy.get_blocks_charge()) == len(a.get_blocks_charge()) - 2
+    #
+    tensors = [a, lazy,
+               lazy.transpose(axes=(2, 0, 3, 1)),
+               lazy.fuse_legs(axes=((0, 2), 1, 3), mode='hard'),
+               lazy.fuse_legs(axes=(1, (3, 0), 2), mode='meta'),
+               yastn.eye(config=config_U1, legs=leg),
+               yastn.Tensor(config=config_U1, s=(1, -1, 1), n=1),  # no blocks
+               yastn.ones(config=config_U1),  # scalar
+               yastn.ones(config=config_dense, s=(1, -1, 1), D=(2, 3, 4)),
+               yastn.Tensor(config=config_dense, s=(1, -1))]
+    for x in tensors:
+        b = yastn.rand_like(x)
+        assert b.is_consistent()
+        assert (b.struct, b.trans, b.mfs, b.hfs) == (x.struct, x.trans, x.mfs, x.hfs)
+        #
+        c = yastn.rand_like(x, keep_lazy=False)  # all blocks allowed by legs of x
+        assert c.is_consistent()
+        assert c.get_legs() == x.get_legs()
+        assert c.size == yastn.ones(config=x.config, legs=x.get_legs(), n=x.n, isdiag=x.isdiag).size
+        assert (c + x).struct == c.struct  # blocks of c include those of x
+    #
+    # does not modify the original tensor
+    b = yastn.rand_like(a, distribution=(5, 7), dtype='complex128')
+    assert b.yastn_dtype == 'complex128'
+    assert 5 <= b.real().to_numpy().max() <= 7
+    assert a.norm(p='inf') == 1
 
 
 def test_initialize_dtype(config_kwargs):

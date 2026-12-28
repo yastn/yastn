@@ -107,15 +107,36 @@ def rand(config=None, distribution=(-1, 1), legs=(), n=None, isdiag=False, **kwa
     return _fill(config=config, legs=legs, n=n, isdiag=isdiag, val=val, **kwargs)
 
 
-def rand_like(T: Tensor, distribution=(-1, 1), **kwargs) -> Tensor:
+def rand_like(T: Tensor, distribution=(-1, 1), keep_lazy=True, dtype=None, device=None) -> Tensor:
     r"""
-    Initialize tensor with same structure as ``T`` filled with random numbers.
+    Initialize tensor with the same structure as ``T``, filled with random numbers.
 
-    Draws from a uniform distribution in the range specified by ``lim``,
-    or ``lim`` in real and imaginary part, depending on desired ``dtype``.
-    ``distribution='normal'`` invokes normal distribution. The default is ``distribution=(-1, 1)``.
+    Legs, total charge, and fusion of legs are the same as in ``T``.
+
+    Parameters
+    ----------
+    T: yastn.Tensor
+        Tensor whose structure is copied.
+    distribution: tuple[int, int] | str
+        The range from which the numbers are drawn from a uniform distribution.
+        For ``distribution='normal'`` normal distribution is used. See :meth:`yastn.rand`.
+    keep_lazy: bool
+        Some of the blocks allowed by the symmetry might be missing in ``T``.
+        If ``True``, they are missing also in the new tensor.
+        If ``False``, all blocks allowed by the legs of ``T`` are filled with random numbers.
+        The default is ``True``.
+    dtype: str
+        Desired datatype. The default is :code:`default_dtype` specified in configuration of ``T``.
+    device: str
+        Device on which the tensor should be initialized.
+        The default is :code:`default_device` specified in configuration of ``T``.
     """
-    return rand(config=T.config, legs=T.get_legs(), n=T.n, isdiag=T.isdiag, distribution=distribution, **kwargs)
+    struct = T.struct if keep_lazy else T.struct.replace(mask=None)
+    size = get_blocks(T.config.sym, struct).size
+    dtype = T.config.default_dtype if dtype is None else dtype
+    device = T.config.default_device if device is None else device
+    data = T.config.backend.rand((size,), distribution=distribution, dtype=dtype, device=device)
+    return T._replace(struct=struct, data=data)
 
 
 def randR(config=None, distribution=(-1, 1), legs=(), n=None, isdiag=False, **kwargs) -> Tensor:

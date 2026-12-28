@@ -1,3 +1,8 @@
+28-12-2026
+- `rand_like` keeps missing blocks of the tensor (lazy blocks); previously all allowed blocks were filled.
+  Use the new argument `keep_lazy=False` to fill all of them.
+
+
 27-12-2026
 - `einsum` raises `YastnError` when an outgoing index is missing after `->`, also for an empty output, e.g., `'ij->'`;
   omit `->` to have outgoing indices filled in automatically. `order` can name only contracted indices, without repetitions.
