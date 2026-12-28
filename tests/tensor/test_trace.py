@@ -268,29 +268,33 @@ def test_trace_exceptions(config_kwargs):
         b.trace(axes=(1, 2))
 
 
-@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.gradcheck().")
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.")
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
 @pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_trace_backward(config_kwargs, remove_blocks):
-    import torch
+def test_trace_backward(config_kwargs, remove_blocks, dtype):
+    """
+    Gradient of trace.
 
+    Trace is a linear function, hence for the gradient g of vdot(b, trace(a)) over a,
+    vdot(g, x) = vdot(b, trace(x)) for any tensor x.
+    """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    leg0 =  yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4))
-    a = yastn.rand(config=config_U1, legs=[leg0, leg0, leg0.conj(), leg0.conj()])
+    leg0 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4))
+    leg1 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 1, 2))
+    a = yastn.rand(config=config_U1, legs=[leg0, leg1, leg1.conj(), leg0.conj()], dtype=dtype)
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    a.set_block(ts=(0, 0, 0, 0), val='rand')
+    af = a.fuse_legs(axes=((0, 1), (3, 2)), mode='hard')
 
-    target_block = (0, 0, 0, 0)
-    target_block_size = a[target_block].size()
-
-    def test_f(block):
-        a[target_block] = block
-        b = yastn.trace(a, axes=(1, 2))
-        return b.norm()
-
-    op_args = (torch.randn(target_block_size, dtype=a.get_dtype(), requires_grad=True),)
-    assert torch.autograd.gradcheck(test_f, op_args, eps=1e-6, atol=1e-4) #, check_undefined_grad=False)
+    for c, axes in [(a, (1, 2)), (a, (3, 0)), (a, ((0, 1), (3, 2))), (af, (0, 1))]:
+        c = c.clone().detach()
+        x = yastn.rand_like(c)
+        b = yastn.rand_like(c.trace(axes=axes))
+        c.requires_grad_(True)
+        yastn.vdot(b, c.trace(axes=axes)).real.backward()
+        ref = yastn.vdot(b, x.trace(axes=axes)).real
+        assert abs(ref) > tol
+        assert abs(yastn.vdot(c.grad(), x).real - ref) < tol * c.size
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
-    # pytest.main([__file__, "-vs", "--durations=0"])
+    pytest.main([__file__, "-vs", "--durations=0"])

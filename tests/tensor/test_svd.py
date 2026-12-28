@@ -70,6 +70,13 @@ def test_svd_basic(config_kwargs, remove_blocks):
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
     svd_combine(a)
 
+    # U1 with a few blocks
+    a = yastn.Tensor(config=config_U1, s=(-1, -1, 1, 1))
+    a.set_block(ts=(1, 0, 1, 0), Ds=(2, 3, 4, 5), val='rand')
+    a.set_block(ts=(0, 1, 0, 1), Ds=(3, 2, 5, 4), val='rand')
+    a.set_block(ts=(0, 0, 0, 0), Ds=(3, 3, 5, 5), val='rand')
+    svd_combine(a)
+
     # Z2xU1
     config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
     legs = [yastn.Leg(config_Z2xU1, s=-1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(2, 3, 4, 5)),
@@ -145,21 +152,6 @@ def test_svd_transpose_meta(config_kwargs):
     assert yastn.norm(Uff - Um) < tol  # == 0.0
     assert yastn.norm(Sff - S) < tol  # == 0.0
     assert yastn.norm(Vff - Vm) < tol  # == 0.0
-
-
-def test_svd_sparse(config_kwargs):
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    a = yastn.Tensor(config=config_U1, s=(-1, -1, -1, 1, 1, 1), n=0)
-    a.set_block(ts=(1, 0, 0, 1, 0, 0), Ds=(2, 2, 2, 2, 2, 2), val='rand')
-    a.set_block(ts=(0, 1, 0, 0, 1, 0), Ds=(2, 2, 2, 2, 2, 2), val='rand')
-    a.set_block(ts=(0, 0, 1, 0, 0, 1), Ds=(2, 2, 2, 2, 2, 2), val='rand')
-    axes = ((1, 2, 0), (5, 3, 4))
-    U, S, V = yastn.linalg.svd(a, axes=axes)
-    assert all(x.is_consistent() for x in (U, S, V))
-
-    USV = U @ S @ V
-    b = a.transpose(axes=axes[0] + axes[1])
-    assert yastn.norm(b - USV) < tol  # == 0.0
 
 
 def test_svd_fix_signs(config_kwargs):
@@ -271,18 +263,22 @@ def test_svd_truncate_lowrank(config_kwargs):
 def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
     """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""
     config = yastn.make_config(sym=sym, **config_kwargs)
-    leg = yastn.Leg(config, s=1, t=ts, D=(8,) * len(ts))
-    D_block = {(t,): t + 4 for t in range(-3, 4)}  # a different limit for each charge
-    for s, n, sU, nU in product((1, -1), (0, 1), (1, -1), (True, False)):
-        a = yastn.rand(config=config, legs=[leg if s == 1 else leg.conj(), leg.conj() if s == 1 else leg], n=n)
-        U0, S0, V0 = yastn.svd_with_truncation(a, sU=sU, nU=nU, D_block=D_block)
-        U1, S1, V1 = yastn.svd_with_truncation(a, sU=sU, nU=nU, D_block=D_block, policy=policy)
+    leg = yastn.Leg(config, s=1, t=ts, D=(16,) * len(ts))
+    D_block = {(t,): t + 3 for t in range(-2, 3)}  # a different limit for each charge; from 1 to 5
+    opts = {'thresh': 1} if policy == 'block_arnoldi' else {}  # employ the partial solver also in small blocks
+    for s, n, sU, nU, dtype in product((1, -1), (0, 1), (1, -1), (True, False), ('float64', 'complex128')):
+        a = yastn.rand(config=config, legs=[leg if s == 1 else leg.conj(), leg.conj() if s == 1 else leg], n=n, dtype=dtype)
+        kwargs = {'sU': sU, 'nU': nU, 'D_block': D_block, 'fix_signs': True}
+        U0, S0, V0 = yastn.svd_with_truncation(a, **kwargs)
+        U1, S1, V1 = yastn.svd_with_truncation(a, policy=policy, **kwargs, **opts)
         l0, l1 = S0.get_legs(axes=1), S1.get_legs(axes=1)
         assert l0.s == sU
         assert l0.tD == {t: D_block[t] for t in l0.t}
         assert l0 == l1
         assert yastn.norm(S0 - S1) < tol
         assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < tol
+        assert yastn.norm(U0 - U1) < 1e-6  # less accurate for close singular values
+        assert yastn.norm(V0 - V1) < 1e-6
 
 
 @pytest.mark.parametrize('policy', ['block_arnoldi', 'block_propack'])
@@ -492,25 +488,6 @@ def test_svd_backward_no_blocks(config_kwargs, dtype):
         assert grad_empty.shape == (0,) and grad_empty.dtype == empty.data.dtype
 
 
-@torch_test
-@pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_svd_arnoldi(config_kwargs, remove_blocks):
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    for dtype in ["float64", "complex128"]:
-        a = yastn.rand(config=config_U1, s=(-1, -1, 1, 1),
-                       t=[(0, 1), (0, 1), (0, 1), (0, 1)],
-                       D=[(2, 3), (4, 5), (4, 3), (2, 1)], dtype=dtype)
-        a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-        U0, S0, V0 = yastn.svd(a, policy='block_arnoldi', D_block=1, axes=((0, 1), (2, 3)), fix_signs=True)
-        U1, S1, V1 = yastn.svd_with_truncation(a, D_block=1, axes=((0, 1), (2, 3)), fix_signs=True)
-        assert (S0 - S1).norm() < tol
-        assert (U0 - U1).norm() < tol
-        assert (V0 - V1).norm() < tol
-
-    # add backwards when available in svd(policy='arnoldi')
-    # import torch
-
-
 def test_svd_exceptions(config_kwargs):
     """ raising exceptions by svd(), and some corner cases. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
@@ -519,14 +496,11 @@ def test_svd_exceptions(config_kwargs):
             yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(2, 3, 4))]
     a = yastn.rand(config=config_U1, legs=legs)
 
-    with pytest.raises(yastn.YastnError):
-        _ = yastn.svd(a, axes=((0, 1), 2), policy='wrong_policy')
-        # svd policy should be one of (`lowrank`, `fullrank`)
-    with pytest.raises(yastn.YastnError):
-        _ = yastn.svd(a, axes=((0, 1), 2), policy='lowrank')
-        # lowrank policy in svd requires passing argument D_block
+    with pytest.raises(yastn.YastnError, match="Invalid SVD solver/policy wrong_policy."):
+        yastn.svd(a, axes=((0, 1), 2), policy='wrong_policy')
+    with pytest.raises(yastn.YastnError, match="lowrank policy in svd requires passing argument"):
+        yastn.svd(a, axes=((0, 1), 2), policy='lowrank')
 
 
 if __name__ == '__main__':
-    # pytest.main([__file__, "-vs", "--durations=0", "--backend", "np", '--device', "cpu", "--tensordot_policy", "no_fusion"])
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])
