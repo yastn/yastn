@@ -600,10 +600,12 @@ def truncation_mask(S, which='LR',
         ``'SM'`` : smallest magnitude.
 
     tol: float
-        Relative tolerance with respect to the largest absolut value element of ``S``.
+        Relative tolerance with respect to the largest absolute value among elements of ``S``.
+        Only elements above the tolerance are kept; in particular, ``tol=0`` removes zeros.
+        The default is ``-inf``, which means no tolerance.
 
     tol_block: float
-        Relative tolerance per block.
+        Relative tolerance per block. The default is ``-inf``, which means no tolerance.
 
     D_total: int
         Maximum number of elements kept across all blocks.
@@ -681,8 +683,8 @@ def truncation_mask(S, which='LR',
             finish = start + DD
             slc = slice(start, finish)
             D_bl = D_block[tt] if (isinstance(D_block, dict) and tt in D_block) else D_null
-            if which in ['LR', 'LM']:
-                tol_rel = tol_block[tt] if (isinstance(tol_block, dict) and tt in tol_block) else tol_null
+            tol_rel = tol_block[tt] if (isinstance(tol_block, dict) and tt in tol_block) else tol_null
+            if which in ['LR', 'LM'] and tol_rel != float('-inf'):
                 above_tol = ff(S.data[slc]) > tol_rel * backend.max_abs(S.data[slc])
                 D_tol = backend.sum_elements(above_tol).item()
                 D_bl = min(D_bl, D_tol)
@@ -695,7 +697,7 @@ def truncation_mask(S, which='LR',
             start = finish
     #
     D_total = min(D_total, len(S.data))
-    if which in ['LR', 'LM']:
+    if which in ['LR', 'LM'] and tol != float('-inf'):
         above_tol = ff(S.data) > tol * backend.max_abs(S.data)
         D_total = min(D_total, backend.sum_elements(above_tol).item())
     #

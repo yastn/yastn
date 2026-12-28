@@ -141,5 +141,37 @@ def test_truncation_mask_strongest_criterion(config_kwargs):
         assert sorted(Smask.apply_mask(S, axes=0).data.tolist()) == expected, kwargs
 
 
+def test_truncation_mask_zeros(config_kwargs):
+    """ default tolerance -inf switches the tolerance off, also for zero blocks and zero tensors; tol >= 0 removes zeros. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    inf = float('inf')
+
+    for val0, kwargs, expected in [([2, 1], {}, (2, 3)),
+                                   ([2, 1], {'D_total': 4}, (2, 2)),
+                                   ([2, 1], {'D_block': 10}, (2, 3)),
+                                   ([2, 1], {'D_block': 1}, (1, 1)),
+                                   ([2, 1], {'D_block': {(0,): 1, (1,): 2}}, (1, 2)),
+                                   ([2, 1], {'tol_block': {(0,): 0.6, (1,): -inf}}, (1, 3)),
+                                   ([2, 1], {'tol': 0}, (2, 0)),
+                                   ([2, 1], {'tol_block': 0}, (2, 0)),
+                                   ([0, 0], {}, (2, 3)),
+                                   ([0, 0], {'D_total': 10}, (2, 3)),
+                                   ([0, 0], {'D_block': 2}, (2, 2)),
+                                   ([0, 0], {'tol': 0}, (0, 0)),
+                                   ([0, 0], {'tol_block': 0}, (0, 0))]:
+        S = yastn.zeros(config=config_U1, legs=[leg, leg.conj()], isdiag=True)
+        S.set_block(ts=0, Ds=2, val=val0)
+        for which in ['LR', 'LM']:
+            Smask = yastn.truncation_mask(S, which=which, **kwargs)
+            assert (Smask[(0, 0)].sum().item(), Smask[(1, 1)].sum().item()) == expected, (val0, kwargs)
+
+    # svd_with_truncation keeps the legs if there is no tolerance
+    a = yastn.zeros(config=config_U1, legs=[leg, leg.conj()])
+    for kwargs in [{}, {'D_total': 10}, {'D_block': 10}]:
+        U, S, V = yastn.svd_with_truncation(a, axes=(0, 1), **kwargs)
+        assert (U @ S @ V).get_legs() == a.get_legs()
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
