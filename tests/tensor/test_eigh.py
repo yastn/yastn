@@ -54,7 +54,7 @@ def test_eigh_block_lanczos_dict_D_block(config_kwargs, sym, ts):
             assert abs(S[t + t] - S0[t + t][:D]).max() < tol
 
 
-def eigh_combine(a,which='SR'):
+def eigh_combine(a, which='SR'):
     """ decompose and contracts Hermitian tensor using eigh decomposition """
     a2 = yastn.tensordot(a, a, axes=((0, 1), (0, 1)), conj=(0, 1))  # makes Hermitian matrix from a
     S, U = yastn.linalg.eigh(a2, axes=((0, 1), (2, 3)), which=which)
@@ -74,12 +74,12 @@ def eigh_combine(a,which='SR'):
 
 
 @pytest.mark.parametrize("which", ['SR', 'LR', 'LM', 'SM'])
-def test_eigh_basic(config_kwargs,which):
+def test_eigh_basic(config_kwargs, which):
     """ test eigh decomposition for various symmetries """
     # dense
     config_dense = yastn.make_config(sym='none', **config_kwargs)
     a = yastn.rand(config=config_dense, s=(-1, 1, -1, 1), D=[11, 12, 13, 21])
-    eigh_combine(a,which=which)
+    eigh_combine(a, which=which)
 
     # U1
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
@@ -88,7 +88,7 @@ def test_eigh_basic(config_kwargs,which):
             yastn.Leg(config_U1, s=1, t=(-2, -1, 0, 1, 2), D=(6, 5, 4, 3, 2)),
             yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))]
     a = yastn.rand(config=config_U1, n=1, legs=legs)
-    eigh_combine(a,which=which)
+    eigh_combine(a, which=which)
 
     # Z2xU1
     config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
@@ -97,24 +97,46 @@ def test_eigh_basic(config_kwargs,which):
             yastn.Leg(config_Z2xU1, s=1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(3, 4, 5, 6)),
             yastn.Leg(config_Z2xU1, s=1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(1, 2, 3, 4))]
     a = yastn.ones(config=config_Z2xU1, legs=legs)
-    eigh_combine(a,which=which)
+    eigh_combine(a, which=which)
 
     # test eigh of empty Tensor
     for config in [config_dense, config_U1, config_Z2xU1]:
         a = yastn.Tensor(config, s=(1, -1, -1, 1))
-        S, U = yastn.linalg.eigh(a, axes=((0, 1), (2, 3)))
-        assert S.size == U.size == 0
+        for kwargs in [{}, {'policy': 'block_lanczos', 'D_block': 1}]:
+            S, U = yastn.linalg.eigh(a, axes=((0, 1), (2, 3)), **kwargs)
+            assert S.size == U.size == 0
+
+
+@pytest.mark.parametrize("which", ['LM', 'SR'])
+def test_eigh_block_lanczos(config_kwargs, which):
+    """ the partial solver gives the same result as truncation of the full decomposition """
+    for sym, ts, Ds in [('none', ((),), (12,)),
+                        ('U1', (-1, 0, 1), (6, 7, 5)),
+                        (yastn.sym.sym_Z2xU1, ((0, 0), (0, 2), (1, 0), (1, 2)), (7, 6, 5, 8))]:
+        config = yastn.make_config(sym=sym, **config_kwargs)
+        leg = yastn.Leg(config, s=1, t=ts, D=Ds)
+        a = yastn.rand(config=config, legs=[leg, leg.conj(), leg.conj(), leg])
+        a = a + a.transpose(axes=(2, 3, 0, 1)).conj()
+        for sU, Uaxis in [(1, -1), (-1, 0)]:
+            kwargs = {'axes': ((0, 1), (2, 3)), 'which': which, 'D_block': 5, 'sU': sU, 'Uaxis': Uaxis}
+            S, U = yastn.linalg.eigh(a, policy='block_lanczos', **kwargs)
+            S_full, U_full = yastn.linalg.eigh_with_truncation(a, policy='fullrank', **kwargs)
+            assert U.get_legs(axes=Uaxis).s == sU
+            assert U.is_consistent()
+            assert S.is_consistent()
+            assert yastn.norm(S - S_full) < tol
+            U, U_full = U.moveaxis(Uaxis, -1), U_full.moveaxis(Uaxis, -1)
+            USU = yastn.tensordot(U @ S, U, axes=(2, 2), conj=(0, 1))
+            USU_full = yastn.tensordot(U_full @ S_full, U_full, axes=(2, 2), conj=(0, 1))
+            assert yastn.norm(USU - USU_full) < tol
 
 
 @pytest.mark.parametrize("which", ['SR', 'LR', 'LM', 'SM'])
-def test_eigh_Z3(config_kwargs,which):
-    # Z3
+def test_eigh_Z3(config_kwargs, which):
     config_Z3 = yastn.make_config(sym='Z3', **config_kwargs)
-    s0set = (-1, 1)
-    sUset = (-1, 1)
-    for s, sU in product(s0set, sUset):
+    for s, sU in product((-1, 1), (-1, 1)):
         leg = yastn.Leg(config_Z3, s=s, t=(0, 1, 2), D=(2, 5, 3))
-        a = yastn.rand(config=config_Z3,legs=[leg, leg.conj()], dtype='complex128')
+        a = yastn.rand(config=config_Z3, legs=[leg, leg.conj()], dtype='complex128')
         a = a + a.transpose(axes=(1, 0)).conj()
         S, U = yastn.linalg.eigh(a, axes=(0, 1), sU=sU, which=which)
         assert yastn.norm(a - U @ S @ U.transpose(axes=(1, 0)).conj()) < tol  # == 0.0
@@ -239,14 +261,12 @@ def test_eigh_exceptions(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     legs = [yastn.Leg(config_U1, s=-1, t=(-1, 0), D=(2, 3)),
             yastn.Leg(config_U1, s=-1, t=(-1, 0), D=(5, 6))]
-    with pytest.raises(yastn.YastnError):
-        a = yastn.rand(config_U1, n=2, legs=legs)
-        _ = yastn.eigh(a, axes=(0, 1))
-        # eigh requires tensor charge to be zero.
-    with pytest.raises(yastn.YastnError):
-        a = yastn.rand(config_U1, n=0, legs=legs)
-        _ = yastn.eigh(a, axes=(0, 1))
-        # Tensor likely not Hermitian. Legs of effective square blocks not match.
+    a = yastn.rand(config_U1, n=2, legs=legs)
+    with pytest.raises(yastn.YastnError, match="eigh requires tensor charge to be zero."):
+        yastn.eigh(a, axes=(0, 1))
+    a = yastn.rand(config_U1, n=0, legs=legs)
+    with pytest.raises(yastn.YastnError, match="Tensor likely is not hermitian."):
+        yastn.eigh(a, axes=(0, 1))
 
 
 if __name__ == '__main__':
