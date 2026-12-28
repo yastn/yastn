@@ -368,6 +368,32 @@ def test_sliced_unroll_slices_order(config_kwargs):
         yastn.contract_with_unroll(A, 'ij', B, 'jk', 'ik', unroll={'i': slices})
 
 
+@pytest.mark.parametrize('sym', ['none', 'U1'])
+def test_sliced_unroll_diagonal_tensor(config_kwargs, sym):
+    """A slice cuts one leg of a diagonal tensor, also inside of a charge sector."""
+    cfg = yastn.make_config(sym=sym, **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, D=(5,)) if sym == 'none' else yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    a = yastn.rand(config=cfg, legs=[leg, leg.conj()], dtype='complex128')
+    d = yastn.rand(config=cfg, legs=leg, isdiag=True)
+    e = yastn.rand(config=cfg, legs=leg, isdiag=True)
+    networks = [((a, 'ij', d, 'jk', 'ik'), [(-0, 1), (1, -1)], 'ijk'),
+                ((d, 'ij', a, 'jk', 'ki'), [(-1, 1), (1, -0)], 'ijk'),
+                ((a, 'ij', d, 'jk', a, 'kl', 'il'), [(-0, 1), (1, 2), (2, -1)], 'jk'),
+                ((a, 'ij', d, 'ji', ''), [(1, 2), (2, 1)], 'ij'),
+                ((d, 'ij', e, 'jk', 'ik'), [(-0, 1), (1, -1)], 'ijk'),
+                ((d, 'ij', e, 'jk', 'ki'), [(-1, 1), (1, -0)], 'ijk'),
+                ((d, 'ij', e, 'ji', ''), [(1, 2), (2, 1)], 'ij')]
+    for args, inds, labels in networks:
+        ref = yastn.ncon(args[:-1:2], inds)
+        for size in (1, 2, 4, 100, 'sectors'):
+            for unrolled in [*labels, labels[:2]]:  # a single index, or two of them
+                unroll = {u: size if size != 'sectors' else yastn.make_sliced_legs(leg) for u in unrolled}
+                res = yastn.contract_with_unroll(*args, unroll=unroll)
+                assert res.is_consistent()
+                assert res.isdiag == ref.isdiag  # it is diagonal if all tensors are diagonal
+                assert (res - ref).norm() < tol
+
+
 def test_unroll_dict_reused(config_kwargs):
     """ An integer in unroll is resolved separately for each contraction. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)
@@ -1198,6 +1224,22 @@ def test_worker_pool_unroll_order(config_kwargs):
             unroll={label: chunks[label] for label in labels}, optimize=[(0, 1)],
             devices=['cpu:0'], mp_workers_per_device=2,
         )
+        assert yastn.norm(result - expected) < tol
+
+
+@torch_test
+def test_worker_pool_diagonal_result(config_kwargs):
+    """Contraction of diagonal tensors gives a diagonal tensor, also in a worker pool."""
+    if config_kwargs['default_device'] != 'cpu':
+        pytest.skip("Uses a pool of CPU workers.")
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    d, e = (yastn.rand(config=cfg, legs=leg, isdiag=True) for _ in range(2))
+    expected = yastn.ncon([d, e], [(-0, 1), (1, -1)])
+    for unroll in ({}, {'j': 2}, {'i': yastn.make_sliced_legs(leg)}):
+        result = yastn.contract_with_unroll(d, 'ij', e, 'jk', 'ik', unroll=unroll, optimize=[(0, 1)],
+                                            devices=['cpu:0'], mp_workers_per_device=2)
+        assert result.isdiag
         assert yastn.norm(result - expected) < tol
 
 

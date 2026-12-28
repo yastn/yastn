@@ -895,6 +895,14 @@ def _validate_and_resolve_unroll(*args,
     return unroll
 
 
+def _cuts_sectors(sliced_legs, full_leg):
+    r"""
+    Whether some of the slices contain only a part of a charge sector of the leg.
+    """
+    full_D = dict(zip(full_leg.t, full_leg.D))
+    return any(D != full_D.get(t, D) for sl in sliced_legs for t, D in sl.tD.items())
+
+
 def _order_output_slices(sliced_legs, full_leg):
     r"""
     Order slices of an output leg.
@@ -1437,10 +1445,21 @@ def contract_with_unroll(*args, **kwargs):
 
     if isinstance(unroll, dict):
         # block-sparse sliced unrolling: unroll is {label: [SlicedLeg, ...]}
-        return _contract_with_sliced_unroll(*args, unroll=unroll, optimize=optimize,
-                                            checkpoint_loop=checkpoint_loop, swap=swap,
-                                            devices=devices, distributed=distributed,
-                                            distributed_group=distributed_group, **kwargs)
+        # A slice cuts a single leg of a tensor. For a diagonal tensor, apply_mask cuts both of them, so it has
+        # to be turned into a matrix, unless slices contain whole charge sectors only.
+        # If all tensors are diagonal, it is always done, as diagonal partial results are not supported.
+        all_diag = all(t.isdiag for t in args[:-1:2])
+        args = list(args)
+        for i in range(0, len(args) - 1, 2):
+            if all_diag or (args[i].isdiag and any(_cuts_sectors(unroll[u], args[i].get_legs(ax))
+                                                   for ax, u in enumerate(args[i + 1]) if u in unroll)):
+                args[i] = args[i].diag()
+        result = _contract_with_sliced_unroll(*args, unroll=unroll, optimize=optimize,
+                                              checkpoint_loop=checkpoint_loop, swap=swap,
+                                              devices=devices, distributed=distributed,
+                                              distributed_group=distributed_group, **kwargs)
+        # product of diagonal tensors is diagonal, as without unrolling
+        return result.diag() if all_diag and result.ndim == 2 and not result.isdiag else result
 
     raise NotImplementedError(
         "contract_with_unroll: unsupported unroll type. "
