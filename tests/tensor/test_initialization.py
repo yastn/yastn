@@ -223,10 +223,17 @@ def test_rand_like(config_kwargs):
         assert c.size == yastn.ones(config=x.config, legs=x.get_legs(), n=x.n, isdiag=x.isdiag).size
         assert (c + x).struct == c.struct  # blocks of c include those of x
     #
+    # dtype and device follow the tensor, unless specified
+    for dtype in ['float64', 'float32', 'complex128', 'complex64', 'bool']:
+        x = yastn.ones(config=config_U1, legs=[leg, leg.conj()], dtype=dtype)
+        b = yastn.rand_like(x)
+        assert b.yastn_dtype == dtype
+        assert b.device == x.device
+        assert yastn.rand_like(x, dtype='complex128', device=x.device).yastn_dtype == 'complex128'
+    #
     # does not modify the original tensor
-    b = yastn.rand_like(a, distribution=(5, 7), dtype='complex128')
-    assert b.yastn_dtype == 'complex128'
-    assert 5 <= b.real().to_numpy().max() <= 7
+    b = yastn.rand_like(a, distribution=(5, 7))
+    assert 5 <= b.to_numpy().max() <= 7
     assert a.norm(p='inf') == 1
 
 

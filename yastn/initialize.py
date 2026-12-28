@@ -126,15 +126,14 @@ def rand_like(T: Tensor, distribution=(-1, 1), keep_lazy=True, dtype=None, devic
         If ``False``, all blocks allowed by the legs of ``T`` are filled with random numbers.
         The default is ``True``.
     dtype: str
-        Desired datatype. The default is :code:`default_dtype` specified in configuration of ``T``.
+        Desired datatype. The default is ``None``, which follows ``T``.
     device: str
-        Device on which the tensor should be initialized.
-        The default is :code:`default_device` specified in configuration of ``T``.
+        Device on which the tensor should be initialized. The default is ``None``, which follows ``T``.
     """
     struct = T.struct if keep_lazy else T.struct.replace(mask=None)
     size = get_blocks(T.config.sym, struct).size
-    dtype = T.config.default_dtype if dtype is None else dtype
-    device = T.config.default_device if device is None else device
+    dtype = T.yastn_dtype if dtype is None else dtype
+    device = T.device if device is None else device
     data = T.config.backend.rand((size,), distribution=distribution, dtype=dtype, device=device)
     return T._replace(struct=struct, data=data)
 
