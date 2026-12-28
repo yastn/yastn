@@ -379,6 +379,24 @@ def test_from_dict_dtype(config_kwargs, dtype):
         assert np.allclose(b.to_numpy(), ref.to_numpy().astype(dtype))
 
 
+def test_from_dict_independent_data(config_kwargs):
+    """ With the default level=2, tensor does not share memory with the dictionary it was created from. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    d = a.to_dict()
+    data = d['data'].copy()
+    for config in (None, config_U1):
+        b = yastn.from_dict(d, config=config)
+        b._data[:] = 0  # modify tensor in place
+        assert (d['data'] == data).all()
+        #
+        b = yastn.from_dict(d, config=config)
+        d['data'][:] = 0  # modify dictionary in place
+        assert yastn.norm(a.to(device='cpu') - b.to(device='cpu')) < tol
+        d['data'][:] = data
+
+
 def test_to_dict_exceptions(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
 

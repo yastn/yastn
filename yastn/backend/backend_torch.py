@@ -250,7 +250,10 @@ def randint(low, high):
 
 
 def to_tensor(val, Ds=None, dtype='float64', device='cpu'):
-    T = torch.as_tensor(val, dtype=DTYPE[dtype], device=device)
+    if isinstance(val, np.ndarray):  # as_tensor would share memory with numpy array
+        T = torch.tensor(val, dtype=DTYPE[dtype], device=device)
+    else:
+        T = torch.as_tensor(val, dtype=DTYPE[dtype], device=device)
     return T if Ds is None else T.reshape(Ds).contiguous()
 
 

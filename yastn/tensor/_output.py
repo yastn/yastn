@@ -57,6 +57,7 @@ def to_dict(a, level=2, meta=None, resolve_ops=False) -> dict:
         For level >= 1, converts information about config and tensor block structure into python dictionaries.
         For level >= 2, turns tensor data into numpy array.
         Level == 2 (or == 1 for numpy backend) allows saving with numpy.save, which is the default.
+        For level < 2, data are not copied: the dictionary, and possibly a tensor created from it, share memory with the tensor.
 
     meta: dict
         There is an option to provide meta-data obtained from earlier application of :meth:`yastn.Tensor.to_dict`.
