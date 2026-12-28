@@ -477,8 +477,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                                   per_combo_path=False, combo_path_kwargs=None,
                                   _precomputed_pf_trim=None,
                                   _precomputed_dim_overrides=None,
-                                  oom_retry:bool|None=None,
-                                  **kwargs):
+                                  oom_retry:bool|None=None, alloc_conf=None):
     r"""
     Contract a tensor network with block-sparse index unrolling.
 
@@ -537,8 +536,9 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         effectively forced: a torch/CUDA backend on a system lacking the
         pidfd_open syscall, where multi-device MP must run under expandable_segments:False.
         Set globally via env variable ``YASTN_OE_OOM_RETRY"="1"`` or per-call via this argument (priority).
-    **kwargs :
-        Forwarded to ``ncon``.
+    alloc_conf : str, optional
+        Allocator settings applied by each worker of the multiprocess pool at startup;
+        it has priority over env variable ``YASTN_OE_ALLOC_CONF``.
 
     Returns
     -------
@@ -567,7 +567,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 *args, unroll=unroll, optimize=optimize,
                 checkpoint_loop=checkpoint_loop, swap=swap,
                 group=distributed_group, per_combo_path=per_combo_path,
-                combo_path_kwargs=combo_path_kwargs, oom_retry=oom_retry, **kwargs)
+                combo_path_kwargs=combo_path_kwargs, oom_retry=oom_retry)
 
     _restore_device = None
     if devices is not None and _combo_indices is None and not _return_partials:
@@ -606,7 +606,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                     checkpoint_loop=checkpoint_loop, swap=swap, devices=devices,
                     mp_workers_per_device=mp_workers_per_device,
                     per_combo_path=per_combo_path,
-                    combo_path_kwargs=combo_path_kwargs, **kwargs)
+                    combo_path_kwargs=combo_path_kwargs, oom_retry=oom_retry, alloc_conf=alloc_conf)
 
     tensors = args[0 : 2 * (len(args) // 2) : 2]
     index_groups = list(args[1 : 2 * (len(args) // 2) : 2])
@@ -939,11 +939,11 @@ def _order_output_slices(sliced_legs, full_leg):
     return [part for _, _, part in sorted(parts, key=itemgetter(0, 1))]
 
 
-def _convert_path_to_ncon_args(*args, **kwargs):
-    path= kwargs.pop("optimize", None)
-    assert path is not None, "optimize (contraction path) has to be provided in kwargs"
-    swap= kwargs.pop("swap", None)
-    # TODO assert on format of path Sequence[Tuple[int]]
+def _convert_path_to_ncon_args(*args, optimize, swap=None):
+    path= optimize
+    if isinstance(path, str):
+        raise YastnError(f"optimize should be a contraction path; use optimizer={path!r} to select "
+                         "an algorithm of path search.")
 
     # args is either, case I, an interleaved sequence of tensors and index groups (Sequence[Hashable])
     # or, case II, there is a single extra index group at the end specifying output indices
@@ -969,6 +969,9 @@ def _convert_path_to_ncon_args(*args, **kwargs):
         im=len(in_igs)-1 # index of last original tensor in_igs
         orig_ig_inds= list(range(len(in_igs)))
         for n, p in enumerate(path):
+            if p[0] == p[1] or not all(0 <= x < len(in_igs) for x in p):
+                raise YastnError(f"optimize: {tuple(p)} should be two different positions "
+                                 f"among {len(in_igs)} remaining tensors.")
             p = sorted(p)  # tensor at the larger position is popped first
             ig2= in_igs.pop(p[1])
             ig1= in_igs.pop(p[0])
@@ -995,6 +998,9 @@ def _convert_path_to_ncon_args(*args, **kwargs):
             if (p[0] <= im or p[1] <= im):
                 im= im- (p[0] <= im) - (p[1] <= im)
             in_igs.append(out_inds)
+
+        if len(in_igs) != 1:
+            raise YastnError(f"optimize: path does not contract all {len(tensors)} tensors.")
 
         # assign outgoing indices
         for i,oi in enumerate(out_ig):
@@ -1383,58 +1389,92 @@ def _get_contraction_path_info(path, *operands, **kwargs):
     return path_print, mem_list
 
 
-def contract_with_unroll(*args, **kwargs):
-    r"""Extension of opt_einsum's contract allowing for index unrolling
+def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_swap=None, checkpoint_loop=False,
+                         optimizer=None, optimizer_kwargs=None, memory_limit=None, names=None, who=None,
+                         devices=None, mp_workers_per_device=0, distributed=False, distributed_group=None,
+                         per_combo_path=False, combo_path_kwargs=None, oom_retry=None, alloc_conf=None,
+                         verbosity=None) -> Tensor:
+    r"""
+    Extension of opt_einsum's contract allowing for index unrolling
     and use of checkpointing over unrolled loop.
 
-    :param args: input to einsum in interleaved format. Explicit index labeling
-                 of output is required
-    :param unroll: Mapping[Hashable,Sequence[SlicedLeg]] or None
-        indices to unroll
-    :param optimize: contraction path. Optional — if omitted, computed
-        internally via :func:`get_contraction_path` (with the same ``unroll``
-        and any path-search kwargs in ``kwargs``).
-    :param checkpoint_loop: if True, each unrolled loop iteration is wrapped in
-        :func:`torch.utils.checkpoint.checkpoint`, avoiding storage of masking
-        and ncon intermediates across all iterations simultaneously.
-    :param distributed: if True, dispatch the unrolled-combo sum across an
-        already-initialised ``torch.distributed`` process group (SPMD, one rank
-        per GPU, scales across nodes via NCCL). Every rank must reach this call
-        with a structurally identical copy of the inputs. Requires a dict
-        ``unroll`` and a torch backend; ``devices``/``mp_workers_per_device``
-        are ignored. See :mod:`._oe_blocksparse_dist`. A single-rank group falls
-        back to serial. Optional ``distributed_group`` selects a non-default
-        process group.
-    :param charge_swap: sequence of pairs ``(label, charge)``: a swap gate between the
-        leg ``label`` and a one-dimensional leg of fixed ``charge``, as in
-        :meth:`yastn.ncon`.  Applied to the input tensors before the path search and
+    Parameters
+    ----------
+    args:
+        Input to einsum in interleaved format. Explicit index labeling of output is required.
+
+    unroll: Mapping[Hashable, Sequence[SlicedLeg] | int] | None
+        Indices to unroll. An integer gives the maximal size of a slice.
+
+    optimize: Sequence[tuple[int, int]] | None
+        Contraction path. If omitted, it is computed via :func:`get_contraction_path` for the same ``unroll``,
+        and with ``optimizer``, ``optimizer_kwargs``, ``memory_limit``, ``names``, and ``who``.
+
+    swap: Sequence[tuple[Hashable, Hashable]] | None
+        Pairs of labels of legs where swap gate is applied, as in :meth:`yastn.ncon`.
+
+    charge_swap: Sequence[tuple[Hashable, Sequence[int]]] | None
+        Sequence of pairs ``(label, charge)``: a swap gate between the leg ``label`` and a one-dimensional leg
+        of fixed ``charge``, as in :meth:`yastn.ncon`. Applied to the input tensors before the path search and
         any unrolling, which it commutes with.
+
+    checkpoint_loop: bool
+        If True, each unrolled loop iteration is wrapped in :func:`torch.utils.checkpoint.checkpoint`,
+        avoiding storage of masking and ncon intermediates across all iterations simultaneously.
+
+    optimizer, optimizer_kwargs, memory_limit, names, who:
+        Arguments of the path search; see :func:`get_contraction_path`. Not used if ``optimize`` is provided.
+
+    devices: str | Sequence[str] | None
+        Devices to distribute the unrolled loop across. More than one device requires ``mp_workers_per_device >= 1``.
+        The default is None, which keeps the device of the tensors.
+
+    mp_workers_per_device: int
+        Number of worker processes per device.
+
+    distributed: bool
+        If True, dispatch the unrolled-combo sum across an already-initialised ``torch.distributed`` process group
+        (SPMD, one rank per GPU, scales across nodes via NCCL). Every rank must reach this call with a structurally
+        identical copy of the inputs. Requires a dict ``unroll`` and a torch backend;
+        ``devices``/``mp_workers_per_device`` are ignored. See :mod:`._oe_blocksparse_dist`.
+        A single-rank group falls back to serial.
+
+    distributed_group:
+        Selects a non-default process group for ``distributed=True``.
+
+    per_combo_path: bool
+        If True, search for a contraction path separately for each combination of slices.
+
+    combo_path_kwargs: dict | None
+        Arguments of the path search for ``per_combo_path=True``:
+        ``optimizer``, ``optimizer_kwargs``, ``memory_limit``, ``names``, ``who``.
+
+    oom_retry: bool | None
+        If True (torch/CUDA backends), retry a contraction once after an out-of-memory error.
+        The default is None, which follows env variable ``YASTN_OE_OOM_RETRY``.
+
+    alloc_conf: str | None
+        Allocator settings of the worker processes. The default is None, which follows env variable ``YASTN_OE_ALLOC_CONF``.
+
+    verbosity:
+        Accepted, but has no effect.
+
+    Returns
+    -------
+    yastn.Tensor
     """
-    swap = kwargs.pop("swap", None)
     _check_interleaved(args, swap)
-    charge_swap = kwargs.pop("charge_swap", None)
     if charge_swap:
         args = list(args)
         ts, inds = args[0: 2 * (len(args) // 2): 2], args[1: 2 * (len(args) // 2): 2]
         _apply_charge_swaps_(ts, inds, charge_swap)
         args[0: 2 * (len(args) // 2): 2] = ts
         args = tuple(args)
-    checkpoint_loop = kwargs.pop("checkpoint_loop", False)
-    who = kwargs.pop("who", None)
-    kwargs.pop("verbosity", None)
-    unroll = kwargs.pop("unroll", None)
-    devices = kwargs.pop("devices", None)
-    distributed = kwargs.pop("distributed", False)
-    distributed_group = kwargs.pop("distributed_group", None)
     unroll = _validate_and_resolve_unroll(*args, unroll=unroll)
 
-    optimize = kwargs.pop("optimize", None)
     if optimize is None:
-        path_search_kwargs = {k: kwargs[k] for k in ("optimizer", "optimizer_kwargs",
-                                "memory_limit", "names") if k in kwargs}
-        if who is not None:
-            path_search_kwargs["who"] = who
-        optimize, _ = get_contraction_path(*args, unroll=unroll, **path_search_kwargs)
+        optimize, _ = get_contraction_path(*args, unroll=unroll, names=names, who=who, optimizer=optimizer,
+                                           optimizer_kwargs=optimizer_kwargs or {}, memory_limit=memory_limit)
 
     if unroll is None:
         tensors_orig = args[0: 2 * (len(args) // 2): 2]
@@ -1451,7 +1491,7 @@ def contract_with_unroll(*args, **kwargs):
                 new_args[i] = new_args[i].to(target_dev)
             args = tuple(new_args)
         ts, inds, order, ncon_swap = _convert_path_to_ncon_args(
-            *args, swap=swap, optimize=optimize, **kwargs)
+            *args, swap=swap, optimize=optimize)
         do = lambda x: ncon(x, inds, order=order, swap=ncon_swap)
         return _checkpointed_call(ts, do) if checkpoint_loop else do(ts)
 
@@ -1468,8 +1508,10 @@ def contract_with_unroll(*args, **kwargs):
                 args[i] = args[i].diag()
         result = _contract_with_sliced_unroll(*args, unroll=unroll, optimize=optimize,
                                               checkpoint_loop=checkpoint_loop, swap=swap,
-                                              devices=devices, distributed=distributed,
-                                              distributed_group=distributed_group, **kwargs)
+                                              devices=devices, mp_workers_per_device=mp_workers_per_device,
+                                              distributed=distributed, distributed_group=distributed_group,
+                                              per_combo_path=per_combo_path, combo_path_kwargs=combo_path_kwargs,
+                                              oom_retry=oom_retry, alloc_conf=alloc_conf)
         # product of diagonal tensors is diagonal, as without unrolling
         return result.diag() if all_diag and result.ndim == 2 and not result.isdiag else result
 

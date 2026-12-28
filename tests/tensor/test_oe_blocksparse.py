@@ -594,6 +594,26 @@ def test_contract_with_unroll_exceptions(config_kwargs):
             with pytest.raises(yastn.YastnError, match=re.escape(message)):
                 yastn.contract_with_unroll(*network, unroll=unroll, **kwargs)
     #
+    # contraction path
+    network3 = (A, 'ij', A, 'jk', A, 'kl', 'il')
+    for message, path in (
+            ("optimize: path does not contract all 3 tensors.", [(0, 1)]),
+            ("optimize: path does not contract all 3 tensors.", []),
+            ("optimize: (0, 2) should be two different positions among 2 remaining tensors.", [(0, 1), (0, 2)]),
+            ("optimize: (0, 0) should be two different positions among 3 remaining tensors.", [(0, 0), (0, 1)]),
+            ("optimize: (-1, 0) should be two different positions among 3 remaining tensors.", [(-1, 0), (0, 1)]),
+            ("optimize: (0, 1) should be two different positions among 1 remaining tensors.", [(0, 1), (0, 1), (0, 1)]),
+            ("optimize should be a contraction path; use optimizer='greedy' to select", 'greedy')):
+        for unroll in [None, {'j': 1}]:
+            with pytest.raises(yastn.YastnError, match=re.escape(message)):
+                yastn.contract_with_unroll(*network3, unroll=unroll, optimize=path)
+    #
+    # unknown keywords are not ignored
+    for fun in (yastn.contract_with_unroll, yastn.get_contraction_path):
+        for kwargs in [{}, {'unroll': {'j': 1}}]:
+            with pytest.raises(TypeError, match="unrol_"):
+                fun(*network, unrol_=1, **kwargs)
+    #
     # unrolling a label absent from the network would sum the same contraction many times
     for slices in [yastn.make_sliced_legs(leg), 1, []]:
         for unroll in [{'x': slices}, {'j': 1, 'x': slices}]:
