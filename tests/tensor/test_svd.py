@@ -285,6 +285,10 @@ def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
 @pytest.mark.parametrize('name', ['thresh', 'svds_thresh'])
 def test_svd_partial_thresh(config_kwargs, monkeypatch, policy, name):
     """Partial solver is used in blocks where min(D) * thresh is not smaller than the number of requested singular values."""
+    scipy_version = tuple(int(x) for x in scipy.__version__.split('.')[:2])
+    if policy == 'block_propack' and scipy_version < (1, 13) and not os.environ.get('SCIPY_USE_PROPACK'):
+        pytest.skip("scipy < 1.13 requires environment variable SCIPY_USE_PROPACK to use propack.")
+
     solved = []  # sizes of blocks where the partial solver was used
     svds = scipy.sparse.linalg.svds
 

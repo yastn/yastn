@@ -980,7 +980,7 @@ def trace(a, axes=(0, 1), lazy_threshold=None) -> 'Tensor':
 
     if a.isdiag:
         struct = _struct(legs=(), n=a.n, isdiag=False)
-        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.data.device) \
+        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device) \
             if tracing else a.config.backend.sum_elements(a._data)
         return a._replace(struct=struct, mfs=mfs, hfs=hfs, isdiag=False, data=data, trans=None)
 
@@ -993,7 +993,7 @@ def trace(a, axes=(0, 1), lazy_threshold=None) -> 'Tensor':
         lazy_threshold = a.config.lazy_threshold
 
     meta, size, struct = _meta_trace(a.config.sym, a.struct, nin_0, nin_1, out, lazy_threshold)
-    data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.data.device) \
+    data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device) \
         if tracing else a.config.backend.trace(a._data, order, meta, size)
 
     out = a._replace(mfs=mfs, hfs=hfs, struct=struct, data=data, trans=None)
