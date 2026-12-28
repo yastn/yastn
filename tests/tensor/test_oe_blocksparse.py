@@ -571,6 +571,7 @@ def test_contract_with_unroll_special_tensors(config_kwargs):
                 ((x, '', x, '', ''), [(), ()]),
                 ((x, '', a, 'ij', 'ij'), [(), (-0, -1)]),
                 ((a, 'ij', x, '', a, 'jk', x, '', 'ik'), [(-0, 1), (), (1, -1), ()]),
+                ((a, 'ij', a, 'jk', a, 'kl', e, 'mn', e, 'nm', 'il'), [(-0, 1), (1, 2), (2, -1), (3, 4), (4, 3)]),
                 ((a, 'ij', a, 'jk', a, 'kl', e, 'mn', 'ilmn'), [(-0, 1), (1, 2), (2, -1), (-2, -3)]),
                 ((a, 'ij', a, 'jk', e, 'kl', a, 'lm', a, 'mn', 'in'), [(-0, 1), (1, 2), (2, 3), (3, 4), (4, -1)])]
     for args, inds in networks:

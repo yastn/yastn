@@ -435,6 +435,38 @@ def test_tensordot_lazy_trimmed(config_kwargs):
         assert all(np.array_equal(np.array(leg.t).ravel(), np.unique(blocks[:, n])) for n, leg in enumerate(struct.legs))
 
 
+def test_dot_scalar_without_blocks(config_kwargs):
+    """ scalar result has no blocks if charges of contracted legs do not match, or its total charge is not zero. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg0 = yastn.Leg(config_U1, s=1, t=(0,), D=(2,))
+    leg1 = yastn.Leg(config_U1, s=1, t=(1,), D=(2,))
+    leg01 = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a0 = yastn.rand(config=config_U1, legs=[leg0])
+    a1 = yastn.rand(config=config_U1, legs=[leg1], n=1)
+    b0 = yastn.rand(config=config_U1, legs=[leg0.conj()])
+    b1 = yastn.rand(config=config_U1, legs=[leg1.conj()], n=-1)
+    m0 = yastn.rand(config=config_U1, legs=[leg0, leg0.conj()])
+    m1 = yastn.rand(config=config_U1, legs=[leg1.conj(), leg1])
+    e = yastn.Tensor(config=config_U1, s=(-1,))  # no charges on its leg
+    x = yastn.rand(config=config_U1, legs=[leg01, leg01.conj()])
+
+    for a, b, axes, n in [(a0, b1, (0, 0), -1), (a1, b0, (0, 0), 1), (a0, e, (0, 0), 0), (m0, m1, ((0, 1), (0, 1)), 0)]:
+        r = yastn.tensordot(a, b, axes=axes)
+        assert r.is_consistent()
+        assert r.ndim == 0 and r.n == (n,)
+        assert r.size == 0 and len(r.get_blocks_charge()) == 0
+        assert r.item() == 0
+        #
+        # outer product with that scalar also has no blocks
+        for rx in (yastn.tensordot(r, x, axes=((), ())), yastn.tensordot(x, r, axes=((), ())), yastn.tensordot(r, r, axes=((), ()))):
+            assert rx.is_consistent()
+            assert rx.size == 0 and len(rx.get_blocks_charge()) == 0
+
+    r = yastn.tensordot(a1, b1, axes=(0, 0))  # charges do match
+    assert r.is_consistent()
+    assert r.size == 1 and r.get_blocks_charge() == ((),)
+
+
 def test_tensordot_exceptions(config_kwargs):
     """ special cases and exceptions"""
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)

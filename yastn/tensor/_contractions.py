@@ -166,8 +166,6 @@ def _tensordot_f2m(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
                                               connector_first=True, lazy_threshold=lazy_threshold)
     #
     meta_dot, size_cm, struct_cm = _meta_tensordot_f2m(a.config.sym, struct_am, struct_bm)
-    if not nout_a and not nout_b:
-        size_cm = 1
     data_cm = a.config.backend.dot(data_am, data_bm, meta_dot, size_cm)
     #
     hfs_cm, axes_cm, legs_cm = [], [], []
@@ -180,6 +178,8 @@ def _tensordot_f2m(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
         axes_cm.append(len(axes_cm))
         legs_cm.append(struct_cm.legs[1])
     struct_cm = struct_cm.replace(legs=legs_cm)
+    if not legs_cm and size_cm == 0:  # charges do not match; the resulting scalar has no blocks
+        struct_cm = struct_cm.mask_from_ind(a.config.sym, get_blocks(a.config.sym, struct_cm).nblocks, [])
     #
     data_c, struct_c = _unfuse_blocks(a.config, data_cm, struct_cm, tuple(axes_cm), tuple(hfs_cm),
                                       lazy_threshold=lazy_threshold)
