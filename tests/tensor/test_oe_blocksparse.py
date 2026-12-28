@@ -1339,6 +1339,22 @@ def test_worker_pool_unroll_order(config_kwargs):
 
 
 @torch_test
+def test_worker_pool_config(config_kwargs):
+    """Config rebuilt in workers has the same values of all fields; different configs do not share a pool."""
+    from yastn.tensor._oe_blocksparse_mp import _config_descriptor
+    changes = {'fermionic': True, 'default_device': 'cpu:0', 'default_dtype': 'complex128', 'default_fusion': 'meta',
+               'force_fusion': 'hard', 'tensordot_policy': 'no_fusion', 'meta_tensordot_policy': 'cpu', 'lazy_threshold': 0.25}
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    assert set(cfg._fields) == {'backend', 'sym', *changes}  # update the test if there is a new field
+
+    assert yastn.make_config(**_config_descriptor(cfg)) == cfg
+    for name, value in changes.items():
+        cfg_new = cfg._replace(**{name: value})
+        assert yastn.make_config(**_config_descriptor(cfg_new)) == cfg_new
+        assert cfg_new == cfg or _config_descriptor(cfg_new) != _config_descriptor(cfg)  # it is a part of the key of a pool
+
+
+@torch_test
 def test_worker_pool_diagonal_result(config_kwargs):
     """Contraction of diagonal tensors gives a diagonal tensor, also in a worker pool."""
     if config_kwargs['default_device'] != 'cpu':

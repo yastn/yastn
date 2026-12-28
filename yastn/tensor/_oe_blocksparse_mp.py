@@ -87,16 +87,8 @@ def _apply_allocator_conf(conf):
 
 
 def _config_descriptor(config):
-    return {
-        'backend': config.backend.BACKEND_ID,
-        'sym': config.sym.SYM_ID,
-        'default_device': config.default_device,
-        'default_dtype': config.default_dtype,
-        'fermionic': config.fermionic,
-        'default_fusion': config.default_fusion,
-        'force_fusion': config.force_fusion,
-        'tensordot_policy': config.tensordot_policy
-    }
+    """ All fields of config, with IDs in place of modules; ``make_config(**descriptor)`` rebuilds the config in a worker. """
+    return {**config._asdict(), 'backend': config.backend.BACKEND_ID, 'sym': config.sym.SYM_ID}
 
 
 def _serialize_yastn(t):
