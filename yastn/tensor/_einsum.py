@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from functools import lru_cache, partial
 from itertools import chain, product
 from operator import index
@@ -287,13 +288,10 @@ def _restrict_parity(a, axis, pv):
     from ..initialize import eye  # deferred: yastn.initialize imports the tensor package
     leg = a.get_legs(axis)
     fc = _fermionic_components(a.config)
-    if not any(all(t[i] % 2 == p for i, p in zip(fc, pv)) for t in leg.t):
+    tD = {t: D for t, D in zip(leg.t, leg.D) if all(t[i] % 2 == p for i, p in zip(fc, pv))}
+    if not tD:
         return None
-    m = eye(config=a.config, legs=leg, device=a.device)
-    for i, p in zip(fc, pv):
-        unit = tuple(int(j == i) for j in range(a.config.sym.NSYM))  # charge 1 on component i
-        string = m.swap_gate(axes=(0,), charge=unit)
-        m = (m + string) / 2 if p == 0 else (m - string) / 2
+    m = eye(config=a.config, legs=replace(leg, t=tuple(tD.keys()), D=tuple(tD.values())), device=a.device)
     return apply_mask(m, a, axes=axis)
 
 

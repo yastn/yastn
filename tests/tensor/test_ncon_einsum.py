@@ -708,6 +708,61 @@ def test_flop_tracing_ncon(config_kwargs):
         assert tr.total > 0
 
 
+@pytest.mark.parametrize('dtypes', [('float64', 'complex128'), ('complex128', 'float64'), ('complex128', 'complex128')])
+def test_flop_tracing_mixed_dtypes(config_kwargs, dtypes):
+    """ Contraction is complex if any of the tensors is complex; the traced result has the dtype of the actual one. """
+    config_U1 = yastn.make_config(sym='U1', **_nf_kwargs(config_kwargs))
+    l = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a, b = (yastn.rand(config=config_U1, legs=[l, l.conj()], dtype=dtype) for dtype in dtypes)
+    d = yastn.rand(config=config_U1, legs=l, isdiag=True, dtype=dtypes[1])
+    with yastn.trace_flops() as tr:
+        ab, abb, ad = a @ b, a @ b @ b, a @ d
+    assert ab.yastn_dtype == abb.yastn_dtype == ad.yastn_dtype == 'complex128'
+    gemm, acc = 2 ** 3 + 3 ** 3, 2 ** 2 + 3 ** 2
+    assert (tr.gemm, tr.sum) == (3 * 8 * gemm, 3 * 2 * acc)
+
+
+def test_flop_tracing_ncon_diagonal(config_kwargs):
+    """ Tracing networks where a diagonal tensor is multiplied by an intermediate result, which has empty data. """
+    config_U1 = yastn.make_config(sym='U1', **_nf_kwargs(config_kwargs))
+    l = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[l, l.conj()])
+    c = yastn.rand(config=config_U1, legs=[l, l.conj(), l])
+    d = yastn.rand(config=config_U1, legs=l, isdiag=True)
+    plain = 2 * (2 ** 3 + 3 ** 3)  # gemm of a @ a
+    for ts, inds, gemm in [((a, a, d), [(-0, 1), (1, 2), (2, -1)], plain),
+                           ((d, a, d, a), [(-0, 1), (1, 2), (2, 3), (3, -1)], plain),
+                           ((a, a, d), [(3, 1), (1, 2), (2, 3)], plain),
+                           ((d, d, d), [(-0, 1), (1, 2), (2, -1)], 0),
+                           ((d, d), [(1, 2), (2, 1)], 0),
+                           ((c, a, d), [(-0, 1, -2), (1, 2), (2, -1)], None)]:
+        ref = yastn.ncon(ts, inds)
+        with yastn.trace_flops() as tr:
+            out = yastn.ncon(ts, inds)
+        assert out.struct == ref.struct and out.trans == ref.trans
+        assert out.mfs == ref.mfs and out.hfs == ref.hfs and out.isdiag == ref.isdiag
+        assert out.config.backend.get_size(out.data) == 0
+        assert gemm is None or tr.gemm == gemm
+
+
+def test_flop_tracing_ncon_gadget(config_kwargs):
+    """ Tracing a fermionic network, where a contraction is split into parity sectors (see test_ncon_gadget_and_warning). """
+    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **_nf_kwargs(config_kwargs))
+    mk = lambda: yastn.Leg(config_Z2, s=1, t=(0, 1), D=(2, 3))
+    ts = _mini_tensors(config_Z2, mk, _IND_CYCLE + ((7, 8), ), (0, 0, 0, 0, 0))
+    # an extra tensor is contracted first, so an intermediate result with empty data enters the split contraction
+    inds = ((7, 2, 3), (1, 2, 4), (3, 5, 6), (4, 5, 6), (1, 7))
+    ts[4] = yastn.rand(config=config_Z2, legs=[ts[1].get_legs(0).conj(), ts[0].get_legs(0).conj()])
+    order = (7,) + _FORCED_CYCLE
+    assert any(c[0].endswith('_psplit') for c in _plan(inds, _SWAP_CYCLE, order))
+    ref = yastn.ncon(ts, inds, swap=_SWAP_CYCLE, order=order)
+    with yastn.trace_flops() as tr:
+        out = yastn.ncon(ts, inds, swap=_SWAP_CYCLE, order=order)
+    assert out.struct == ref.struct
+    assert out.config.backend.get_size(out.data) == 0
+    assert tr.gemm > 0
+
+
 def test_ncon_gadget_result_size(config_kwargs):
     """A gadget step stores no more than the same step without the gadget, and tracing its pair gives that step."""
     from yastn.tensor._einsum import _contract_psplit  # pylint: disable=import-outside-toplevel

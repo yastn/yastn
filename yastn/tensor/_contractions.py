@@ -217,10 +217,10 @@ def _tensordot_nf(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
                                                                           lazy_threshold=lazy_threshold)
     tracer = active_flop_tracer()
     if tracer is not None:  # metadata-only tracing: accumulate FLOPs, skip the data GEMM
-        gemm, acc = _flops_tensordot_nf(meta_dot, reshape_a, 'complex' in a.yastn_dtype)
+        gemm, acc = _flops_tensordot_nf(meta_dot, reshape_a, a.is_complex() or b.is_complex())
         tracer.gemm += gemm
         tracer.sum += acc
-        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+        data = a._data[:0] * b._data[:0]  # empty data of a proper dtype
         return data, struct_c
     order_a = nout_a + nin_a
     order_b = nin_b + nout_b
@@ -756,7 +756,10 @@ def broadcast(a, *args, axes=0, lazy_threshold=None) -> 'Tensor' | tuple['Tensor
             raise YastnError('Second tensor`s leg specified in axes cannot be fused.')
 
         meta, size_c, struct_c, ax, ndim = _meta_broadcast(a.config.sym, a.struct, b.struct, ax)
-        data = b.config.backend.dot_diag(a._data, b._data, meta, size_c, ax, ndim)
+        if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+            data = a._data[:0] * b._data[:0]
+        else:
+            data = b.config.backend.dot_diag(a._data, b._data, meta, size_c, ax, ndim)
         results.append(b._replace(struct=struct_c, data=data))
     return results if multiple_axes else results.pop()
 
@@ -857,7 +860,10 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
                 raise YastnError(f"apply_mask: dimensions of the mask and the leg do not match for charge {t}.")
 
         meta, size_c, struct_c, ax, ndim = _meta_mask(b.config.sym, b.struct, mask_t, mask_D, ax)
-        data = a.config.backend.apply_mask(b._data, mask, meta, size_c, ax, ndim)
+        if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+            data = b._data[:0]
+        else:
+            data = a.config.backend.apply_mask(b._data, mask, meta, size_c, ax, ndim)
         results.append(b._replace(struct=struct_c, data=data))
     return results.pop() if len(results) == 1 else results
 

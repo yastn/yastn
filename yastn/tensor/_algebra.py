@@ -26,6 +26,7 @@ from ._legs import legs_union
 from ._merging import _embed_tensor
 from ._tests import YastnError, _test_can_be_combined, _unpack_trans_test_axes_pair
 from .._cache_registry import DEFAULT_CACHE_SIZE
+from .._profile import active_flop_tracer
 
 if TYPE_CHECKING:
     from . import Tensor
@@ -94,7 +95,10 @@ def add(*tensors, amplitudes=None, lazy_threshold=None, **kwargs) -> 'Tensor':
     if lazy_threshold is None:
         lazy_threshold = tensors[0].config.lazy_threshold
     metas, size, struct_new = _meta_addition(tensors[0].config.sym, *structs, lazy_threshold=lazy_threshold)
-    data = tensors[0].config.backend.add([v._data for v in tensors], metas, size)
+    if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+        data = sum(v._data[:0] for v in tensors)
+    else:
+        data = tensors[0].config.backend.add([v._data for v in tensors], metas, size)
     out = tensors[0]._replace(hfs=hfs, struct=struct_new, data=data)
     return out
 
