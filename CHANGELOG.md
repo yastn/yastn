@@ -5,6 +5,8 @@
 - `contract_with_unroll` raises `TypeError` for unknown keyword arguments; previously they were silently ignored.
 - `contract_with_unroll` and `get_contraction_path` raise `YastnError` if slices in `unroll` do not cover the leg exactly once;
   previously, the result was a sum over the provided slices.
+- `eig`: argument `nU` is removed, as the charge of the tensor has to be zero. `ValueError` is raised if a full set of linearly independent
+  eigenvectors is not found, e.g., for a defective matrix; previously, incorrect `U` and `V` were returned.
 
 
 27-12-2026
