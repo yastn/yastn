@@ -430,79 +430,43 @@ def eig_lowrank(data, meta, sizes, **kwargs):
 def eig(data, meta=None, sizes=(1, 1), biorth_tol=None, **kwargs):
     if meta is None:
         return np.linalg.eig(data)  # S, U
-    # NOTE Unlike backend_torch.eig, which has access to right eigenvectors only and thus
-    # takes V = U^{-1} leaving U as normalized by the eigensolver, here LAPACK provides both
-    # left and right eigenvectors. They are scaled symmetrically, U -> U / sqrt(d) and
-    # V -> V / conj(sqrt(d)). The two backends hence differ in how the overall scale is split
-    # between U and V, while the product U @ diag(S) @ V agrees.
     dtype = dtype_to_complex(data)  # Assume worst case ?
     eps = np.finfo(data.dtype).eps
     Udata = np.empty((sizes[0],), dtype=dtype)
     Sdata = np.empty((sizes[1],), dtype=dtype)
     Vdata = np.empty((sizes[2],), dtype=dtype)
     for slo, Do, slU, DU, slS, slV, DV in meta:
-        S, V, U = scipy.linalg.eig(data[slo].reshape(Do), left=True, right=True)
+        M = data[slo].reshape(Do)
+        S, U = scipy.linalg.eig(M)
         #
-        # in general diag(U.H @ U) = 1 but not U.H @ U = I, i.e. right eigenvectors are not orthogonal
-        # same is true for left eigenvectors V, diag(V.H @ V) = 1 but not V.H @ V = I
-        #
-        # The solutions satisfy
-        # M @ U / U = S (as cols)
-        # V.H @ M / V.H = S (as rows)
-        #
-        # However, in general V and U are not biorthogonal, i.e. V.H @ U != I
-        #
-        # For distinct eigenvalues V.H @ U is diagonal, and it is enough to rescale pairs of eigenvectors.
-        # For a repeated eigenvalue, left and right eigenvectors are two unrelated bases of its eigenspaces,
-        # and V.H @ U is not diagonal; then one has to replace V.H -> (V.H @ U)^{-1} @ V.H = U^{-1}.
-
-        overlap_tol = 1e-12 if np.iscomplexobj(data) else 1e-14
+        # Columns of U are normalized right eigenvectors, M @ U = U * S; in general, they are not orthogonal.
+        # Rows of V are left eigenvectors, V @ M = S * V, fixed by biorthogonality V @ U = I, i.e., V = U^{-1}.
+        # Left eigenvectors provided by LAPACK are not used: for a repeated eigenvalue they are not biorthogonal to U.
         Id = np.eye(len(S), dtype=U.dtype)
+        try:
+            V = np.linalg.solve(U.conj().T, Id).conj().T
+        except np.linalg.LinAlgError as e:
+            raise ValueError("eig: could not find a full set of linearly independent eigenvectors.") from e
 
-        # Column-wise overlaps d_j = v_j^H u_j
-        d = np.sum(np.conjugate(V) * U, axis=0)
-
-        # Guard against overlap ~0, where a pair cannot be rescaled.
-        # |d_j| <= 1 by Cauchy-Schwarz for the unit-norm columns returned by LAPACK,
-        # so an absolute floor is meaningful here.
-        rescale = np.all(np.abs(d) >= overlap_tol)
-        if rescale:
-            # Symmetric scaling: divide U by sqrt(d), and V by conj(sqrt(d)),
-            # so that V'^H U' has ones on the diagonal.
-            s = np.sqrt(d)
-            _U = U / s
-            _V = (V / np.conjugate(s)).conj().T
-            # smaller residuals are removed by the refinement step below
-            rescale = np.max(np.abs(_V @ _U - Id)) < np.sqrt(eps)
-
-        if not rescale:
-            try:
-                # V.H @ U != I -> solve U.H @ V = I for V
-                _V = scipy.linalg.solve(U.conj().T, Id, lower=False, overwrite_a=False, overwrite_b=False,
-                                    check_finite=True, assume_a='gen', transposed=False)
-                _U, _V = U, _V.conj().T
-            except (scipy.linalg.LinAlgError, np.linalg.LinAlgError) as e:
-                raise ValueError("Biorthonormalization of left/right eigenvector pairs failed.") from e
-
-        err = np.max(np.abs(_V @ _U - Id))
+        err = np.max(np.abs(V @ U - Id))
         if err > 8 * eps:
             # V <- V + (I - V @ U) @ V; two matmuls, error is squared so a single step suffices (Newton-Schulz refinement)
-            _V = _V + (Id - _V @ _U) @ _V
-            err = np.max(np.abs(_V @ _U - Id))
+            V = V + (Id - V @ U) @ V
+            err = np.max(np.abs(V @ U - Id))
 
-        # The attainable residual is O(eps * cond(U)) -- no amount of refinement beats it.
-        # ||U||_1 ||V||_1 upper-bounds cond(U) in O(n^2), reusing the pair computed above.
-        tol = biorth_tol if biorth_tol is not None else \
-              10 * eps * np.linalg.norm(_U, 1) * np.linalg.norm(_V, 1)
-        if err > tol:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed: residual "
-                            f"{err:.3e} exceeds tolerance {float(tol):.3e}. The matrix of right "
-                            "eigenvectors is numerically singular (defective or nearly-defective input).")
+        # U is close to singular for a matrix without a full set of eigenvectors (defective, or numerically close to it);
+        # sometimes also for a repeated eigenvalue of a diagonalizable matrix, e.g., 4x4 matrix of ones.
+        # Then V @ U or U @ S @ V, or both, are wrong. Condition is negated to catch also nan.
+        tol = biorth_tol if biorth_tol is not None else np.sqrt(eps)
+        err_M = np.max(np.abs((U * S) @ V - M))
+        if not (err <= tol and err_M <= tol * np.max(np.abs(M))):
+            raise ValueError("eig: could not find a full set of linearly independent eigenvectors: "
+                             f"max|V @ U - 1| = {err:.1e}, max|U @ S @ V - M| = {err_M:.1e}.")
 
         s_order = argsort_which(S, which=kwargs.get('which', 'LM'))
-        Udata[slU].reshape(DU)[:] = _U[:,s_order]
+        Udata[slU].reshape(DU)[:] = U[:,s_order]
         Sdata[slS] = S[s_order]
-        Vdata[slV].reshape(DV)[:] = _V[s_order,:]
+        Vdata[slV].reshape(DV)[:] = V[s_order,:]
     return Udata, Sdata, Vdata
 
 

@@ -496,24 +496,25 @@ def eig(data, meta=None, sizes=(1, 1), biorth_tol=None, **kwargs):
             V = torch.linalg.solve(U.conj().T, Id, left=True, out=None)
             V = V.conj().T
         except Exception as e:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed.") from e
+            raise ValueError("eig: could not find a full set of linearly independent eigenvectors.") from e
 
         eps = torch.finfo(U.dtype).eps
-        err = torch.abs(torch.sum(V.T * U, axis=0) - 1).max()
+        err = torch.abs(V @ U - Id).max()
         if err > 8 * eps:
             # V <- V + (I - V @ U) @ V; two matmuls, error is squared so a single step suffices (Newton-Schulz refinement)
             V = V + (Id - V @ U) @ V
-            err = torch.abs(torch.sum(V.T * U, axis=0) - 1).max()
+            err = torch.abs(V @ U - Id).max()
 
-        # The attainable residual is O(eps * cond(U)) -- no amount of refinement beats it.
-        # ||U||_1 ||V||_1 upper-bounds cond(U) in O(n^2), reusing the inverse computed above.
-        # NOTE keep this per-block; assigning to biorth_tol would judge later blocks by the first block's bound.
-        tol = biorth_tol if biorth_tol is not None else \
-              10 * eps * torch.linalg.matrix_norm(U, 1) * torch.linalg.matrix_norm(V, 1)
-        if err > tol:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed: residual "
-                            f"{err.item():.3e} exceeds tolerance {float(tol):.3e}. The matrix of right "
-                            "eigenvectors is numerically singular (defective or nearly-defective input).")
+        # U is close to singular for a matrix without a full set of eigenvectors (defective, or numerically close to it);
+        # sometimes also for a repeated eigenvalue of a diagonalizable matrix, e.g., 4x4 matrix of ones.
+        # Then V @ U or U @ S @ V, or both, are wrong. Condition is negated to catch also nan.
+        with torch.no_grad():
+            M = data[slo].reshape(Do)
+            tol = biorth_tol if biorth_tol is not None else eps ** 0.5
+            err_M = torch.abs((U * S) @ V - M).max()
+            if not (err <= tol and err_M <= tol * torch.abs(M).max()):
+                raise ValueError("eig: could not find a full set of linearly independent eigenvectors: "
+                                 f"max|V @ U - 1| = {err.item():.1e}, max|U @ S @ V - M| = {err_M.item():.1e}.")
 
         s_order= argsort_which(S, which=kwargs.get('which', 'LM'))
         Udata[slU].reshape(DU)[:] = U[:,s_order]

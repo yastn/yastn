@@ -420,6 +420,11 @@ def eig(a, axes=(0, 1), sU=1, compute_uv=True,
     are not necessarily related and need not form orthonormal bases.
     The charge of ``a`` has to be zero.
 
+    Such a decomposition does not exist for a matrix without a full set of eigenvectors, e.g., ``[[0, 1], [0, 0]]``.
+    ``ValueError`` is raised if a full set of linearly independent eigenvectors is not found (only for ``compute_uv=True``).
+    For a repeated eigenvalue this can happen even if such a set exists; for a Hermitian matrix,
+    use :meth:`yastn.linalg.eigh`.
+
     Parameters
     ----------
     axes: tuple[int, int] | tuple[Sequence[int], Sequence[int]]

@@ -186,8 +186,11 @@ def test_eig_eigh_fused_leg_lost_charge(config_kwargs):
     assert ab.get_legs(axes=0).tD == ab.get_legs(axes=1).tD == {(0,): 2, (1,): 4}
     assert ab.hfs[0] != ab.hfs[1].conj()
 
-    U, S, V = yastn.eig(ab, axes=(0, 1), sU=-1, which='LM')
+    S = yastn.eig(ab, axes=(0, 1), sU=-1, which='LM', compute_uv=False)
     assert abs(S[(0, 0)][0] - 2) < tol and abs(S[(1, 1)][0] - 4) < tol
+    c = yastn.rand_like(ab)  # eigenvectors of a matrix of ones might be numerically dependent
+    U, S, V = yastn.eig(c, axes=(0, 1), sU=-1, which='LM')
+    assert yastn.norm(U @ S @ V - c) < tol
     S, U = yastn.eigh(ab, axes=(0, 1), sU=-1, which='LM')
     assert abs(S[(0, 0)][0] - 2) < tol and abs(S[(1, 1)][0] - 4) < tol
     assert yastn.norm(U @ S @ U.H - ab) < tol
@@ -232,6 +235,19 @@ def test_eig_exceptions(config_kwargs):
     for compute_uv in (True, False):
         with pytest.raises(yastn.YastnError, match="eig requires tensor charge to be zero"):
             yastn.eig(a, axes=(0, 1), compute_uv=compute_uv)
+
+    # matrix without a full set of eigenvectors has no U, S, V, but has eigenvalues
+    for val in ([[0, 1, 0], [0, 0, 0], [0, 0, 2]],
+                [[1, 1, 0], [0, 1, 1], [0, 0, 1]],
+                [[-1, 0, 1], [0, -1, 1], [1, -1, -1]]):
+        a = yastn.Tensor(config=config_U1, s=(1, -1), dtype='float64')
+        a.set_block(ts=(0, 0), Ds=(2, 2), val=[[2, 1], [1, 2]])
+        a.set_block(ts=(1, 1), Ds=(3, 3), val=val)
+        for b in (a, 1j * a):
+            with pytest.raises(ValueError, match="eig: .*full set of linearly independent eigenvectors"):
+                yastn.eig(b, axes=(0, 1))
+            S = yastn.eig(b, axes=(0, 1), compute_uv=False)
+            assert abs(S.trace() - b.trace()).to_number() < tol
 
 
 if __name__ == '__main__':
