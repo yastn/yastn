@@ -27,20 +27,6 @@ from yastn.tensor._auxiliary import get_blocks
 tol = 1e-10
 
 
-def _struct_t(t):
-    """leg_first: nested block-charge tuples for ncon_prefilter (from get_blocks)."""
-    bl = get_blocks(t.config.sym, t.struct)
-    return tuple(tuple(map(tuple, blk)) for blk in bl.t.tolist())
-
-
-def _nblocks(t):
-    return get_blocks(t.config.sym, t.struct).nblocks
-
-
-def _data_size(t):
-    return get_blocks(t.config.sym, t.struct).size
-
-
 torch_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
                                 reason="Uses torch.utils.checkpoint.")
 
@@ -313,87 +299,32 @@ def test_sliced_unroll_output_index_fused_spectator(config_kwargs, mode):
             assert yastn.norm(r.unfuse_legs(axes=0) - e.unfuse_legs(axes=0)) < tol
 
 
-def test_prefilter_meta_fused_axes(config_kwargs):
-    """Prefilter expands meta-fused user axes before comparing block charges."""
+def test_ncon_prefilter(config_kwargs):
+    """ Prefilter selects blocks that can contribute to the result; gives None if there are no such blocks. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)
 
-    leg_u0 = yastn.Leg(cfg, s=1, t=(1,), D=(1,))
-    leg_u1 = yastn.Leg(cfg, s=1, t=(0,), D=(1,))
-    leg_v = yastn.Leg(cfg, s=1, t=(1,), D=(1,))
+    def prefilter(ts, inds):
+        ts_meta = {}
+        for n, x in enumerate(ts):
+            blocks = get_blocks(cfg.sym, x.struct).t.tolist()
+            ts_meta[n] = (tuple(tuple(map(tuple, block)) for block in blocks), x.ndim_n, x.trans, x.mfs)
+        return ncon_prefilter(ts_meta, inds, cfg.sym.NSYM)
 
-    a = yastn.ones(config=cfg, legs=[leg_u0, leg_u1, leg_v.conj()], n=0)
-    af = a.fuse_legs(axes=((0, 1), 2), mode='meta')
-    b = yastn.ones(config=cfg, legs=[leg_v], n=1)
-
-    expected = yastn.ncon([af, b], [(-1, 1), (1,)])
-    assert float(expected.norm()) > tol
-
-    ts_meta = {
-        1: (_struct_t(b), b.ndim_n, b.trans, b.mfs),
-        0: (_struct_t(af), af.ndim_n, af.trans, af.mfs),
-    }
-    trim = ncon_prefilter(ts_meta, ((-1, 1), (1,)), cfg.sym.NSYM)
-
-    assert trim is not None
-    assert trim[0] in (None, frozenset({0}))
-    assert trim[1] in (None, frozenset({0}))
-
-
-def test_prefilter_nonzero_output_trims_blocks(config_kwargs):
-    """Prefilter keeps non-zero contractions and trims blocks that cannot match."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j_full = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_j_partial = yastn.Leg(cfg, s=1, t=(0,), D=(3,))
-    leg_k = yastn.Leg(cfg, s=1, t=(0,), D=(2,))
-
-    a = yastn.rand(config=cfg, legs=[leg_i, leg_j_full.conj()], n=0)
-    b = yastn.rand(config=cfg, legs=[leg_j_partial, leg_k.conj()], n=0)
-
-    trim = ncon_prefilter(
-        {
-            0: (_struct_t(a), a.ndim_n, a.trans, a.mfs),
-            1: (_struct_t(b), b.ndim_n, b.trans, b.mfs),
-        },
-        ((-1, 1), (1, -2)),
-        cfg.sym.NSYM,
-    )
-
-    assert trim is not None
-    assert trim[0] is not None and len(trim[0]) < _nblocks(a)
-    assert trim[1] is None or len(trim[1]) == _nblocks(b)
-
-
-def test_output_unroll_all_prefiltered_zero(config_kwargs):
-    """All-skipped output-unrolled slices give zero, the value ncon gives."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j_left = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j_right = yastn.Leg(cfg, s=1, t=(2,), D=(1,))
-    leg_k = yastn.Leg(cfg, s=1, t=(0,), D=(1,))
-
-    a = yastn.ones(config=cfg, legs=[leg_i, leg_j_left.conj()], n=0)
-    b = yastn.ones(config=cfg, legs=[leg_j_right, leg_k.conj()], n=2)
-
-    expected = yastn.ncon([a, b], [[-1, 1], [1, -2]])
-    assert float(expected.norm()) < tol
-
-    unroll = {'i': yastn.make_sliced_legs(leg_i)}
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'), unroll=unroll
-    )
-
-    result = yastn.contract_with_unroll(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path,
-    )
-    # Structurally identical to the unsliced path, not merely equal in value:
-    # ncon returns a blockless tensor here and so must the sliced sum.
-    assert float((result - expected).norm()) < tol
-    assert result.get_legs() == expected.get_legs()
-    assert len(result.get_blocks_charge()) == 0
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg0, leg1, leg2 = (yastn.Leg(cfg, s=1, t=(t,), D=(2,)) for t in (0, 1, 2))
+    a = yastn.rand(config=cfg, legs=[leg, leg.conj()])  # blocks (0, 0), (1, 1)
+    b = yastn.rand(config=cfg, legs=[leg0, leg0.conj()])
+    c = yastn.rand(config=cfg, legs=[leg2, leg0.conj()], n=2)
+    trim = prefilter([a, b], ((-1, 1), (1, -2)))
+    assert trim[0] == {0} and trim[1] in (None, {0})
+    assert prefilter([a, c], ((-1, 1), (1, -2))) is None
+    #
+    # meta-fused legs; indices refer to fused legs
+    a = yastn.rand(config=cfg, legs=[leg, leg, yastn.Leg(cfg, s=-1, t=(0, 1, 2), D=(1, 2, 3))])
+    assert a.get_blocks_charge() == ((0, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 2))
+    b = yastn.rand(config=cfg, legs=[leg1], n=1)
+    trim = prefilter([a.fuse_legs(axes=((0, 1), 2), mode='meta'), b], ((-1, 1), (1,)))
+    assert trim[0] == {1, 2} and trim[1] in (None, {0})
 
 
 @pytest.mark.parametrize('lazy_threshold', [0, 0.5, 1])
@@ -429,8 +360,8 @@ def test_output_unroll_zero_result_legs(config_kwargs, lazy_threshold):
 
 
 @pytest.mark.parametrize('sym', ['none', 'U1', 'U1xU1'])
-def test_unroll_leg_without_charges(config_kwargs, sym):
-    """ Unrolling a leg without charges gives a tensor without blocks, as ncon. """
+def test_unroll_result_without_blocks(config_kwargs, sym):
+    """ Result has no blocks, as in ncon, if some leg has no charges, or if charges of contracted legs do not match. """
     cfg = yastn.make_config(sym=sym, **config_kwargs)
     ts = {'none': [()], 'U1': [(0,), (1,)], 'U1xU1': [(0, 0), (1, 0)]}[sym]
     leg = yastn.Leg(cfg, s=1, t=ts, D=(2, 3)[:len(ts)])
@@ -438,17 +369,30 @@ def test_unroll_leg_without_charges(config_kwargs, sym):
     E = yastn.zeros(config=cfg, legs=[leg, leg.conj()]).remove_zero_blocks()
     assert E.get_legs(axes=0).t == ()
 
-    for a, b in [(E, A), (A, E), (E, E)]:
-        expected = yastn.ncon([a, b], [(-0, 1), (1, -1)])
-        for unroll in [{'i': 1}, {'j': 1}, {'k': 1}, {'i': 1, 'j': 2, 'k': 1}, {'i': yastn.make_sliced_legs(a.get_legs(axes=0))}]:
-            for kwargs in [{}, {'optimize': [(0, 1)]}, {'per_combo_path': True}]:
-                result = yastn.contract_with_unroll(a, 'ij', b, 'jk', 'ik', unroll=unroll, **kwargs)
+    networks = [(E, A), (A, E), (E, E)]
+    if sym != 'none':
+        leg0, leg1 = (yastn.Leg(cfg, s=1, t=(t,), D=(D,)) for t, D in zip(leg.t, leg.D))
+        A0 = yastn.rand(config=cfg, legs=[leg0, leg0.conj()])
+        A1 = yastn.rand(config=cfg, legs=[leg1, leg1.conj()])
+        networks += [(A0, A1), (A, A0, A1)]  # in the last one, charges of outer legs allow for a nonzero block
+
+    for tensors in networks:
+        N = len(tensors)
+        args = [x for n, a in enumerate(tensors) for x in (a, 'ijkl'[n: n + 2])]
+        expected = yastn.ncon(tensors, [(-0, 1), (1, -1)] if N == 2 else [(-0, 1), (1, 2), (2, -1)])
+        assert expected.size == 0
+        labels = 'ijkl'[:N + 1]
+        for unroll in [*({label: 1} for label in labels), {label: 2 if label == 'j' else 1 for label in labels},
+                       {'i': yastn.make_sliced_legs(tensors[0].get_legs(axes=0))}]:
+            for kwargs in [{}, {'optimize': [(0, 1)] * (N - 1)}, {'per_combo_path': True}]:
+                result = yastn.contract_with_unroll(*args, 'i' + labels[-1], unroll=unroll, **kwargs)
                 assert result.is_consistent()
                 assert result.get_legs() == expected.get_legs()
                 assert result.size == 0
 
-        result = yastn.contract_with_unroll(a, 'ij', b, 'ji', '', unroll={'j': 1})
-        assert result.item() == 0
+        if N == 2:  # trace gives a scalar
+            result = yastn.contract_with_unroll(tensors[0], 'ij', tensors[1], 'ji', '', unroll={'j': 1})
+            assert result.item() == 0
 
 
 def test_contract_with_unroll_special_tensors(config_kwargs):
@@ -604,369 +548,115 @@ def test_contraction_path_pair_order(config_kwargs):
                 assert (result - expected).norm() < tol
 
 
-def test_output_unroll_partial_prefiltered_zero(config_kwargs):
-    """Skipping an output-unroll position should preserve the numerical result."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j_full = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j0 = yastn.Leg(cfg, s=1, t=(0,), D=(1,))
-    leg_k = yastn.Leg(cfg, s=1, t=(0,), D=(1,))
-
-    a = yastn.ones(config=cfg, legs=[leg_i, leg_j_full.conj()], n=0)
-    b = yastn.ones(config=cfg, legs=[leg_j0, leg_k.conj()], n=0)
-
-    expected = yastn.ncon([a, b], [[-1, 1], [1, -2]])
-
-    unroll = {'i': yastn.make_sliced_legs(leg_i)}
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'), unroll=unroll
-    )
-
-    result = yastn.contract_with_unroll(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path,
-    )
-
-    assert float((result - expected).norm()) < tol
-
-
-def test_covering_unroll_empty_chain_matches_ncon(config_kwargs):
-    """A COVERING unroll whose every combo is skipped must return exactly what
-    the unsliced path returns -- same legs, no blocks -- not a zero-filled
-    tensor over every charge-allowed block.
-
-    The chain is genuinely empty while the output legs could still host the
-    total charge: A carries both j sectors, B only j=0 -> k=0, C only k=1.
-    That combination is what makes the two paths disagree if the zero is
-    materialised with blocks.
+def test_unroll_skipped_combinations(config_kwargs, monkeypatch):
+    """
+    Combinations of slices that do not contribute are skipped, and it does not change the result.
+    Those where some tensor has no blocks are dropped before ncon_prefilter is called;
+    in others, ncon_prefilter detects that charges do not match.
     """
     cfg = yastn.make_config(sym='U1', **config_kwargs)
-
-    A = yastn.Tensor(config=cfg, s=(1, -1), n=0)
-    for t in (0, 1):
-        A.set_block(ts=(t, t), Ds=(2, 2), val='rand')
-    B = yastn.Tensor(config=cfg, s=(1, -1), n=0)
-    B.set_block(ts=(0, 0), Ds=(2, 2), val='rand')
-    C = yastn.Tensor(config=cfg, s=(1, -1), n=0)
-    C.set_block(ts=(1, 1), Ds=(2, 2), val='rand')
-
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-    assert len(expected.get_blocks_charge()) == 0  # the chain really is empty
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(A.get_legs(1).conj()),
-                'k': yastn.make_sliced_legs(C.get_legs(0))}, optimize=path)
-
-    assert result.get_legs() == expected.get_legs()
-    assert result.get_shape() == expected.get_shape()
-    assert len(result.get_blocks_charge()) == 0
-    assert float((result - expected).norm()) < tol
-
-
-def test_contracted_unroll_all_skipped_gives_zero(config_kwargs, monkeypatch):
-    """All skipped contracted-only slices give zero, the value ncon gives."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-
-    a = yastn.ones(config=cfg, legs=[leg_i, leg_j.conj()], n=0) * 0
-    b = yastn.ones(config=cfg, legs=[leg_j, leg_k.conj()], n=0) * 0
-
-    monkeypatch.setattr(oe_blocksparse, "ncon_prefilter", lambda *args, **kwargs: None)
-
-    unroll = {'j': yastn.make_sliced_legs(leg_j)}
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'), unroll=unroll
-    )
-    result = yastn.contract_with_unroll(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path,
-    )
-    # Only the VALUE is defined here: the tensors do have valid charge sectors
-    # and the prefilter was monkeypatched into skipping them, so the struct is
-    # whatever evaluating one combo yields, not necessarily blockless.
-    assert float(result.norm()) < tol
-    assert float((result - yastn.ncon([a, b], [[-1, 1], [1, -2]])).norm()) < tol
-
-
-def test_contracted_unroll_natural_skips_preserve_numeric_result(config_kwargs, monkeypatch):
-    """Slices skipped by the metadata pipeline itself must preserve the numeric result.
-
-    Unrolling j gives three combos, each with a different fate: j=0 carries real
-    weight and survives; for j=1 both sliced tensors keep blocks, but a's j=1
-    blocks have x = i + 1 in {1, 2} while b's only j=1 block has x=0, so no
-    (j, x) charge pair matches and ncon_prefilter detects a zero combo; b has no
-    j=2 blocks at all, so that combo is dropped by the empty-slice check before
-    the prefilter runs. No behavior is faked: the monkeypatch only spies.
-    """
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-
+    leg = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 3, 2))
     leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
-    leg_x = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 2, 2))
+    a = yastn.rand(config=cfg, legs=[leg_i, leg.conj(), leg])  # charges of legs i, x, j satisfy x = i + j
 
-    a = yastn.rand(config=cfg, legs=[leg_i, leg_x.conj(), leg_j], n=0)  # x = i + j
-    b = yastn.Tensor(config=cfg, s=(-1, 1, 1), n=0)  # legs (j, x, k); k = j - x
-    b.set_block(ts=(0, 0, 0), Ds=(2, 2, 3), val='rand')
-    b.set_block(ts=(1, 0, 1), Ds=(2, 2, 2), val='rand')
-
-    expected = yastn.ncon([a, b], [[-1, 1, 2], [2, 1, -2]])
-    assert float(expected.norm()) > tol
-
-    original_prefilter = oe_blocksparse.ncon_prefilter
-    calls = []
+    calls = set()
 
     def spy(ts_meta, inds, nsym):
-        out = original_prefilter(ts_meta, inds, nsym)
-        calls.append(({blk[2] for blk in ts_meta[0][0]}, out is None))
+        """ store charges of legs i and j in the blocks of a, and if ncon_prefilter gives zero """
+        out = ncon_prefilter(ts_meta, inds, nsym)
+        blocks = ts_meta[0][0]
+        calls.add((tuple(sorted({bl[0] for bl in blocks})), tuple(sorted({bl[2] for bl in blocks})), out is None))
         return out
 
     monkeypatch.setattr(oe_blocksparse, "ncon_prefilter", spy)
 
-    unroll = {'j': yastn.make_sliced_legs(leg_j)}
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'x', 'j'), b, ('j', 'x', 'k'), ('i', 'k'), unroll=unroll
-    )
-    result = yastn.contract_with_unroll(
-        a, ('i', 'x', 'j'), b, ('j', 'x', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path,
-    )
+    t0, t1 = (0,), (1,)
+    slices = yastn.make_sliced_legs(leg)
+    for unroll, blocks_b, expected_calls in (
+            # b has no charge j=2
+            ({'j': slices}, [(0, 0, 0), (1, 0, 1)], {((t0, t1), (t0,), False), ((t0, t1), (t1,), True)}),
+            # additionally, a has no charge i=2; it does not appear in the result
+            ({'i': slices, 'j': slices}, [(0, 0, 0), (1, 2, -1)],
+             {((t0,), (t0,), False), ((t1,), (t1,), False), ((t0,), (t1,), True), ((t1,), (t0,), True)})):
+        b = yastn.Tensor(config=cfg, s=(-1, 1, 1))  # legs j, x, k
+        for ts in blocks_b:
+            b.set_block(ts=ts, Ds=(leg.D[ts[0]], leg.D[ts[1]], 2), val='rand')
+        expected = yastn.ncon([a, b], [(-0, 1, 2), (2, 1, -1)])
+        assert expected.norm() > tol
 
-    assert ({(0,)}, False) in calls  # j=0 combo survived the prefilter
-    assert ({(1,)}, True) in calls  # j=1 combo prefiltered to zero
-    assert all(js != {(2,)} for js, _ in calls)  # j=2 combo dropped before the prefilter
-    assert float((result - expected).norm()) < tol
-
-
-def test_output_unroll_missing_positions_preserve_numeric_result(config_kwargs, monkeypatch):
-    """Output positions with no valid combos are dropped; numerics are preserved.
-
-    'i' is unrolled over a leg with an extra charge sector (2,) that a does not
-    carry, so every (i=2, j) combo masks a to zero blocks and is dropped by the
-    empty-slice check before the prefilter runs — the i=2 output position gets
-    no partial at all. Off-diagonal (i, j) combos are empty the same way
-    (a's blocks sit at i = j), so the prefilter only ever sees the two
-    surviving diagonal combos. The monkeypatch only spies.
-    """
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
-    leg_i_ext = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 3, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-
-    a = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)  # blocks (0,0), (1,1)
-    b = yastn.rand(config=cfg, legs=[leg_j, leg_j.conj()], n=0)
-
-    expected = yastn.ncon([a, b], [[-1, 1], [1, -2]])
-    assert float(expected.norm()) > tol
-
-    original_prefilter = oe_blocksparse.ncon_prefilter
-    calls = []
-
-    def spy(ts_meta, inds, nsym):
-        out = original_prefilter(ts_meta, inds, nsym)
-        calls.append(({blk[0] for blk in ts_meta[0][0]}, out is None))
-        return out
-
-    monkeypatch.setattr(oe_blocksparse, "ncon_prefilter", spy)
-
-    unroll = {
-        'i': yastn.make_sliced_legs(leg_i_ext),
-        'j': yastn.make_sliced_legs(leg_j),
-    }
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'), unroll=unroll
-    )
-    result = yastn.contract_with_unroll(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path,
-    )
-
-    assert ({(0,)}, False) in calls and ({(1,)}, False) in calls
-    assert all(i_c != {(2,)} for i_c, _ in calls)  # i=2 combos never reached the prefilter
-    assert result.get_legs(axes=0).t == ((0,), (1,))
-    assert float((result - expected).norm()) < tol
+        calls.clear()
+        result = yastn.contract_with_unroll(a, 'ixj', b, 'jxk', 'ik', unroll=unroll)
+        assert calls == expected_calls
+        assert result.get_legs() == expected.get_legs()
+        assert (result - expected).norm() < tol
 
 
-def test_output_unroll_surviving_position_preserves_numeric_result(config_kwargs, monkeypatch):
-    """Naturally skipped combos must not disturb the surviving output positions.
-
-    i (output) and j (contracted) are unrolled together; x is also contracted.
-    Charge conservation puts a's blocks at x = i + j, while b carries only
-    (j=0, x=0) and (j=1, x=2). The (i=0, j=0) and (i=1, j=1) combos match and
-    survive; (i=0, j=1) and (i=1, j=0) keep blocks on both sides but share no
-    (j, x) charge pair, so ncon_prefilter detects the zero combos naturally.
-    Each output position thus mixes one surviving and one skipped combo. The
-    monkeypatch only spies.
-    """
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
-    leg_x = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-
-    a = yastn.rand(config=cfg, legs=[leg_i, leg_x.conj(), leg_j], n=0)  # x = i + j
-    b = yastn.Tensor(config=cfg, s=(-1, 1, 1), n=0)  # legs (j, x, k); k = j - x
-    b.set_block(ts=(0, 0, 0), Ds=(2, 2, 3), val='rand')
-    b.set_block(ts=(1, 2, -1), Ds=(2, 2, 2), val='rand')
-
-    expected = yastn.ncon([a, b], [[-1, 1, 2], [2, 1, -2]])
-    assert float(expected.norm()) > tol
-
-    original_prefilter = oe_blocksparse.ncon_prefilter
-    calls = []
-
-    def spy(ts_meta, inds, nsym):
-        out = original_prefilter(ts_meta, inds, nsym)
-        i_charges = {blk[0] for blk in ts_meta[0][0]}
-        j_charges = {blk[2] for blk in ts_meta[0][0]}
-        calls.append(((i_charges, j_charges), out is None))
-        return out
-
-    monkeypatch.setattr(oe_blocksparse, "ncon_prefilter", spy)
-
-    unroll = {
-        'i': yastn.make_sliced_legs(leg_i),
-        'j': yastn.make_sliced_legs(leg_j),
-    }
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'x', 'j'), b, ('j', 'x', 'k'), ('i', 'k'), unroll=unroll
-    )
-    result = yastn.contract_with_unroll(
-        a, ('i', 'x', 'j'), b, ('j', 'x', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path,
-    )
-
-    assert (({(0,)}, {(0,)}), False) in calls  # surviving combos
-    assert (({(1,)}, {(1,)}), False) in calls
-    assert (({(0,)}, {(1,)}), True) in calls  # naturally skipped combos
-    assert (({(1,)}, {(0,)}), True) in calls
-    assert float((result - expected).norm()) < tol
-
-
+@torch_test
 def test_checkpoint_loop_applies_prefilter_trim(config_kwargs, monkeypatch):
-    """Checkpointed iterations should receive prefilter trims for in-checkpoint application."""
+    """ Blocks that do not contribute are filtered out inside of the checkpointed region. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)
-    if not hasattr(cfg.backend, "checkpoint"):
-        pytest.skip("Uses torch.utils.checkpoint.")
+    leg0, leg01 = yastn.Leg(cfg, s=1, t=(0,), D=(2,)), yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=cfg, legs=[leg01, leg01.conj()])  # block (1, 1) does not contribute
+    b = yastn.rand(config=cfg, legs=[leg0, leg0.conj()])
+    log = []
 
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j_full = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
-    leg_j0 = yastn.Leg(cfg, s=1, t=(0,), D=(1,))
-    leg_k = yastn.Leg(cfg, s=1, t=(0,), D=(1,))
+    def spy_checkpoint(tensors, do_contract, fun=oe_blocksparse._checkpointed_call):
+        log.append('enter')
+        result = fun(tensors, do_contract)
+        log.append('exit')
+        return result
 
-    a = yastn.ones(config=cfg, legs=[leg_i, leg_j_full.conj()], n=0)
-    b = yastn.ones(config=cfg, legs=[leg_j0, leg_k.conj()], n=0)
+    def spy_filter(tensor, block_indices):
+        log.append(block_indices)
+        return _filter_tensor_blocks(tensor, block_indices)
 
-    # leg_first: the checkpointed iteration runs _contract_single_combo ->
-    # _checkpointed_call(base_tensors, _do_contract); the prefilter trim is
-    # applied by _filter_tensor_blocks *inside* _do_contract, i.e. within the
-    # checkpointed region (recomputed on backward). Validate that the trim is
-    # applied while execution is inside _checkpointed_call.
-    in_checkpoint = {'active': False}
-    trims_under_checkpoint = []
-
-    original_ckpt = oe_blocksparse._checkpointed_call
-    def wrapped_ckpt(tensors, do_contract):
-        in_checkpoint['active'] = True
-        try:
-            return original_ckpt(tensors, do_contract)
-        finally:
-            in_checkpoint['active'] = False
-
-    original_filter = oe_blocksparse._filter_tensor_blocks
-    def wrapped_filter(tensor, block_indices):
-        if in_checkpoint['active']:
-            trims_under_checkpoint.append(block_indices)
-        return original_filter(tensor, block_indices)
-
-    def fake_prefilter(ts_meta, inds, nsym):
-        trim = {tid: None for tid in ts_meta}
-        trim[0] = frozenset({0})
-        return trim
-
-    monkeypatch.setattr(oe_blocksparse, "_checkpointed_call", wrapped_ckpt)
-    monkeypatch.setattr(oe_blocksparse, "_filter_tensor_blocks", wrapped_filter)
-    monkeypatch.setattr(oe_blocksparse, "ncon_prefilter", fake_prefilter)
-
-    unroll = {'j': yastn.make_sliced_legs(leg_j_full)}
-    path, _ = yastn.get_contraction_path(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'), unroll=unroll
-    )
-
-    result = yastn.contract_with_unroll(
-        a, ('i', 'j'), b, ('j', 'k'), ('i', 'k'),
-        unroll=unroll, optimize=path, checkpoint_loop=True,
-    )
-
-    expected = yastn.ncon([a, b], [[-1, 1], [1, -2]])
-
-    # the prefilter trim was applied *under* checkpointing, not just anywhere
-    assert frozenset({0}) in trims_under_checkpoint
-    assert result.get_legs(axes=0) == expected.get_legs(axes=0)
-    assert float((result - expected).norm()) < tol
+    monkeypatch.setattr(oe_blocksparse, "_checkpointed_call", spy_checkpoint)
+    monkeypatch.setattr(oe_blocksparse, "_filter_tensor_blocks", spy_filter)
+    result = yastn.contract_with_unroll(a, 'ij', b, 'jk', 'ik', unroll={'k': 2}, checkpoint_loop=True)
+    assert log[0] == 'enter' and {0} in log[1:-1] and log[-1] == 'exit'
+    assert (result - a @ b).norm() < tol
 
 
 @pytest.mark.parametrize('sym', ['none', 'U1', 'Z2'])
 @pytest.mark.parametrize('dtype', ['float64', 'complex128'])
 def test_filter_tensor_blocks_zero_scalar(config_kwargs, sym, dtype):
-    """Filtering out a scalar leaves a consistent zero that adds normally."""
+    """ Filtering out a scalar leaves a consistent zero that adds normally, and stays attached to autograd. """
     cfg = yastn.make_config(sym=sym, **config_kwargs)
     value = 2 + 3j if dtype == 'complex128' else 2
     scalar = yastn.ones(config=cfg, s=(), dtype=dtype) * value
-
     zero = _filter_tensor_blocks(scalar, frozenset())
-
     assert zero.is_consistent()
     assert zero.struct == scalar.struct
-    assert zero.get_shape() == ()
-    assert _nblocks(zero) == 1
-    assert _data_size(zero) == zero.config.backend.get_size(zero._data) == 1
-    assert zero.get_dtype() == scalar.get_dtype()
+    assert zero.size == 1
+    assert zero.yastn_dtype == dtype
     assert zero.device == scalar.device
     assert zero.item() == 0
     assert scalar.item() == value
-    for result in (zero + scalar, scalar + zero):
+    for result, ref in ((zero + scalar, value), (scalar + zero, value), (zero + zero, 0)):
         assert result.is_consistent()
-        assert result.item() == value
-    assert (zero + zero).is_consistent()
-    assert (zero + zero).item() == 0
+        assert result.item() == ref
 
-
-@torch_test
-@pytest.mark.parametrize('sym', ['none', 'U1', 'Z2'])
-@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
-def test_filter_tensor_blocks_zero_scalar_gradient(config_kwargs, sym, dtype):
-    """A filtered scalar stays attached to autograd with a zero derivative."""
-    cfg = yastn.make_config(sym=sym, **config_kwargs)
-    scalar = yastn.ones(config=cfg, s=(), dtype=dtype)
-    scalar.requires_grad_(True)
-
-    zero = _filter_tensor_blocks(scalar, frozenset())
-    assert zero.is_consistent()
-    assert zero.requires_grad
-    zero._data.real.sum().backward()
-    assert scalar.grad() is not None
-    assert scalar.grad().norm().item() == 0
+    if 'torch' in config_kwargs['backend']:
+        scalar.requires_grad_(True)
+        zero = _filter_tensor_blocks(scalar, frozenset())
+        assert zero.requires_grad
+        zero._data.real.sum().backward()
+        assert scalar.grad().norm().item() == 0
 
 
 def test_filter_tensor_blocks_compacts_data_for_swap(config_kwargs):
-    """Trimmed tensors must remain structurally consistent under swap_gate."""
+    """ Data of removed blocks are removed, so the tensor remains consistent under swap_gate. """
     cfg = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
-    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    tensor = yastn.rand(config=cfg, n=0, legs=[leg, leg.conj()])
-
-    trimmed = _filter_tensor_blocks(tensor, frozenset({0}))
-    assert _data_size(trimmed) == trimmed.config.backend.get_size(trimmed._data)
-    assert trimmed.is_consistent()
-
-    swapped = trimmed.swap_gate(axes=(0, 1))
-    assert _data_size(swapped) == swapped.config.backend.get_size(swapped._data)
-    assert swapped.is_consistent()
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    tensor = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    for ind, ts, size in ((0, (0, 0), 4), (1, (1, 1), 9)):
+        trimmed = _filter_tensor_blocks(tensor, frozenset({ind}))
+        swapped = trimmed.swap_gate(axes=(0, 1))
+        for x in (trimmed, swapped):
+            assert x.is_consistent()
+            assert x.get_blocks_charge() == (ts,) and x.size == size
+    for ind in (None, frozenset({0, 1})):  # all blocks are kept
+        assert _filter_tensor_blocks(tensor, ind) is tensor
 
 
 @torch_test
