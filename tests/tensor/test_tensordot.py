@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 import yastn
 import re
+from yastn.tensor import _contractions, _contractions_cutensor
 from yastn.tensor._auxiliary import get_blocks
 from yastn.tensor._contractions import _meta_tensordot_cutensor_cpu
 
@@ -465,6 +466,36 @@ def test_dot_scalar_without_blocks(config_kwargs):
     r = yastn.tensordot(a1, b1, axes=(0, 0))  # charges do match
     assert r.is_consistent()
     assert r.size == 1 and r.get_blocks_charge() == ((),)
+
+
+def test_meta_cutensor_policy(monkeypatch):
+    """ choice between CPU and GPU builders of cuTensor metadata; tested with stand-ins, does not need a GPU. """
+    class Backend:
+        @staticmethod
+        def is_cpu_device(device):
+            return device == 'cpu'
+
+    monkeypatch.setattr(_contractions, 'import_backend', lambda backend_id: Backend)
+    monkeypatch.setattr(_contractions, '_meta_tensordot_cutensor_cpu', lambda *args, **kwargs: 'cpu')
+    monkeypatch.setattr(_contractions_cutensor, '_meta_tensordot_cutensor_gpu', lambda *args, **kwargs: 'gpu')
+
+    def builder(policy, env, device):
+        monkeypatch.setattr(_contractions, '_META_CUTENSOR_VERSION', env)
+        return _contractions._meta_tensordot_cutensor(None, None, None, (), (), (), (), policy=policy, device=device)
+
+    for device in ('cpu', 'cuda'):
+        # policy 'auto' follows the device, unless overridden by YASTN_META_CUTENSOR
+        assert builder('auto', 'auto', device) == ('cpu' if device == 'cpu' else 'gpu')
+        assert builder('auto', 'cpu', device) == 'cpu'
+        assert builder('auto', 'gpu', device) == 'gpu'
+        # YASTN_META_CUTENSOR does not change a policy set explicitly
+        for env in ('auto', 'cpu', 'gpu'):
+            assert builder('cpu', env, device) == 'cpu'
+            assert builder('gpu', env, device) == 'gpu'
+
+    # GPU builder returns None if it cannot encode charges in int64
+    monkeypatch.setattr(_contractions_cutensor, '_meta_tensordot_cutensor_gpu', lambda *args, **kwargs: None)
+    assert builder('gpu', 'auto', 'cuda') == 'cpu'
 
 
 def test_tensordot_exceptions(config_kwargs):

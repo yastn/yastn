@@ -582,8 +582,9 @@ def _meta_tensordot_cutensor(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout
     """ Dispatch to the optimized CPU or GPU _meta_tensordot_cutensor builder.
     ``device`` (the first operand's data device) is used only by GPU. """
 
-    if policy in ["gpu",] or ((policy in ["auto"] and not import_backend(backend_id).is_cpu_device(device)) \
-                              or _META_CUTENSOR_VERSION in ["gpu",]):
+    if policy == "auto" and _META_CUTENSOR_VERSION in ("cpu", "gpu"):
+        policy = _META_CUTENSOR_VERSION
+    if policy == "gpu" or (policy == "auto" and not import_backend(backend_id).is_cpu_device(device)):
         from ._contractions_cutensor import _meta_tensordot_cutensor_gpu  # lazy: avoids import cycle
         meta= _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b,
                     lazy_threshold=lazy_threshold, device=device, backend_id=backend_id)

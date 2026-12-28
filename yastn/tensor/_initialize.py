@@ -110,7 +110,7 @@ def make_config(**kwargs) -> _config:
     meta_tensordot_policy: str = "cpu"|"gpu"|"auto"
         Block-sparsity algorithm used by :meth:`yastn.tensordot`. The default is ``'auto'``,
         which uses the optimized GPU algorithm if available, otherwise the CPU algorithm.
-        When "auto" can be also overriden by setting the environment variable ``YASTN_META_CUTENSOR`` to ``"GPU"`` or ``"CPU"``.
+        "auto" can be overridden by setting the environment variable ``YASTN_META_CUTENSOR`` to ``"GPU"`` or ``"CPU"``.
 
     Example
     -------
