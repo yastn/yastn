@@ -261,7 +261,7 @@ def test_svd_truncate_lowrank(config_kwargs):
     # new factors, especially for different values of nU and sU.
     opts = {'D_block': {(1,): 2}, 'policy': 'lowrank'}
     U2, S2, V2 = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), nU=False, sU=-1, **opts)
-    assert S1.get_shape() == (2, 2)
+    assert S2.get_shape() == (2, 2)
     a2 = U2 @ S2 @ V2
     assert yastn.norm(a1 - a2) < tol
 
@@ -352,14 +352,16 @@ def test_svd_randomized_q(config_kwargs, monkeypatch):
         assert S.get_legs(axes=0).D == (2, 3, 3)
 
 
-@pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False)
+@pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False,
+                   raises=(RuntimeError, np.linalg.LinAlgError))  # only no convergence; wrong result is a failure
 def test_svd_ill_conditioned(config_kwargs):
     """ test svd on ill-conditioned matrix """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     fname = os.path.join(os.path.dirname(__file__), 'inputs/ill_conditioned_svd.npy')
     tensor_dict = np.load(fname, allow_pickle=True).item()
     tensor = yastn.from_dict(tensor_dict, config_U1)
-    yastn.svd(tensor, axes=((0, 1), (2, 3)))
+    U, S, V = yastn.svd(tensor, axes=((0, 1), (2, 3)))
+    assert (U @ S @ V - tensor).norm() < tol * tensor.norm()
 
 
 def test_svd_tensor_charge_division(config_kwargs):

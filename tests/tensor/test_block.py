@@ -199,7 +199,7 @@ def run_block_embed_fuse(a, b):
     fbd1 = yastn.block({(0, 0): fbah, (1, 0): fabh})
     ffad = fad.fuse_legs(axes=[(0, 1)], mode='hard')
     ffbd = fbd.fuse_legs(axes=[(0, 1)], mode='hard')
-    ffad.get_legs(axes=0).history() == 'p(s(p(oo)p(oo))s(p(oo)p(oo)))'
+    assert ffad.get_legs(axes=0).history() == 'p(s(p(oo)p(oo))s(p(oo)p(oo)))'
 
     fabbav = yastn.block({(0, 0): fabv, (1, 0): fbav})
     fbaabv = yastn.block({(0, 0): fbav, (1, 0): fabv})

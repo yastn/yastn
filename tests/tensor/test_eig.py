@@ -111,20 +111,6 @@ def test_eig_repeated_eigenvalues(config_kwargs):
         assert yastn.norm(VU - yastn.eye(config_U1, legs=VU.get_legs(), isdiag=False)) < tol
 
 
-@pytest.mark.xfail(reason='Raising error might depend on linear algebra backend', strict=False)
-def test_eig_degeneracy_fail(config_kwargs):
-    # Z2xU1
-    config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
-    legs = [yastn.Leg(config_Z2xU1, s=-1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(1, 2, 3, 1)),
-            yastn.Leg(config_Z2xU1, s=1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(1, 2, 3, 1)),
-            yastn.Leg(config_Z2xU1, s=1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(1, 2, 3, 1)),
-            yastn.Leg(config_Z2xU1, s=-1, t=((0, 0), (0, 2), (1, 0), (1, 2)), D=(1, 2, 3, 1))]
-    a = yastn.ones(config=config_Z2xU1, legs=legs)
-    with pytest.raises(ValueError):
-        eig_combine(a)
-        # fails to biorthogonalize due to degeneracies in eigenspaces
-
-
 def test_eig_complex(config_kwargs):
     """ test eig decomposition and dtype propagation """
     # dense
@@ -221,12 +207,11 @@ def test_eig_exceptions(config_kwargs):
             yastn.Leg(config_U1, s=-1, t=(0, 1), D=(5, 6)),]
     a = yastn.rand(config=config_U1, legs=legs)
 
-    with pytest.raises(yastn.YastnError):
-        _ = yastn.eig(a, axes=((0, 1), 2), policy='wrong_policy')
-        # svd policy should be one of (`lowrank`, `fullrank`)
-    with pytest.raises(yastn.YastnError):
-        _ = yastn.eig(a, axes=((0, 1), 2), policy='lowrank')
-        # lowrank policy in svd requires passing argument D_block
+    with pytest.raises(yastn.YastnError, match="Provided axes do not match tensor ndim"):
+        yastn.eig(a, axes=((0, 1), 2))
+    for policy in ('wrong_policy', 'lowrank'):
+        with pytest.raises(yastn.YastnError, match="eig.* policy should"):
+            yastn.eig(a, axes=(0, 1), policy=policy)
 
     # blocks of a tensor with nonzero charge connect different charge sectors
     config_Z2 = yastn.make_config(sym='Z2', **config_kwargs)

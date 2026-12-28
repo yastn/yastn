@@ -105,7 +105,7 @@ def test_eigs_mismatches(config_kwargs):
     # Make sure to fill in zero blocks, as in this example tm is not a square matrix.
     legs_for_tm = {0: tm.get_legs(1).conj(), 1: tm.get_legs(0).conj()}
     tmn = tm.to_numpy(legs=legs_for_tm)
-    wn, vn = eigs(tmn, k=5, which='LM')  # scipy
+    wn = np.linalg.eigvals(tmn)  # full spectrum, all charges
 
     ## initializing random tensor matching TM, with 3-rd leg extra carrying charges -1, 0, 1
     leg02 = yastn.legs_union(leg0, leg2)
@@ -121,6 +121,8 @@ def test_eigs_mismatches(config_kwargs):
 
     # Run eigs through the YASTN tensor interface.
     wy1, vy1d = eigs(ff, v0=r1d, k=5, which='LM', tol=1e-10)  # scipy going though yastn.tensor
+    assert all(min(abs(wn - w)) < tol for w in wy1)
+    assert abs(max(abs(wn)) - max(abs(wy1))) < tol  # dominant eigenvector of transfer matrix has charge 0
 
     # transform eigenvectors into yastn tensors
     vy = [yastn.Tensor.from_dict(yastn.combine_data_and_meta(x, meta)) for x in vy1d.T]

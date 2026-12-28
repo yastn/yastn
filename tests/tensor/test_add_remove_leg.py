@@ -181,13 +181,13 @@ def test_operators_chain(config_kwargs):
     assert T1.n == (2,)
     #
     # remove fused leg of dim=1; with transpose
-
+    T1 = T1.consume_transpose()  # ncon might leave a pending transpose
     T3 = T1.fuse_legs(axes=((1, 4, (2, 5, 3), 6, 0, 7)), mode='hard')
     T4 = T1.fuse_legs(axes=((1, 4, (2, 5, 3), 6, 0, 7)), mode='meta')
     T3 = T3.remove_leg(axis=2)
     T4 = T4.remove_leg(axis=2)
-    T3.trans == (0, 1, 2, 3, 4)
-    T4.trans == (1, 2, 3, 0, 4)
+    assert T3.trans == (0, 1, 2, 3, 4)
+    assert T4.trans == (1, 2, 3, 0, 4)
     assert yastn.norm(T3 - T4) < tol
     #
     # special case when there are no blocks in the tensor

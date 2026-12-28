@@ -64,8 +64,8 @@ def test_transpose_syntax(config_kwargs):
     #
     # If axes is not provided, reverse the order.
     # This can also be done with the shorthand self.T.
-    a.transpose().get_shape() == (3, 7, 11, 13, 9, 5)
-    a.T.get_shape() == (3, 7, 11, 13, 9, 5)
+    assert a.transpose().get_shape() == (3, 7, 11, 13, 9, 5)
+    assert a.T.get_shape() == (3, 7, 11, 13, 9, 5)
 
     #
     # Sometimes it is more convenient to specify only the pairs of legs to swap

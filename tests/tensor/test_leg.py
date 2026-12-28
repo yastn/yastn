@@ -44,9 +44,9 @@ def test_leg_basic(config_kwargs):
     assert leg0.union(leg3) == leg0
     assert leg0.intersection(leg3) == leg3
     #
-    leg2.add_charge((1,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (1,), (2,)), D=(2, 3, 5, 4))
-    leg2.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (2,)), D=(2, 5, 4))
-    leg3.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((0,),), D=(5,))
+    assert leg2.add_charge((1,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (1,), (2,)), D=(2, 3, 5, 4))
+    assert leg2.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (2,)), D=(2, 5, 4))
+    assert leg3.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((0,),), D=(5,))
 
 
 def test_leg(config_kwargs):

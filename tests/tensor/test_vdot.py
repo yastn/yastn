@@ -192,21 +192,21 @@ def test_vdot_exceptions(config_kwargs):
     assert abs(a.vdot(c, conj=(0, 0))) < tol  # == 0 as charges do not match for that conj
     assert abs(a.vdot(c, conj=(1, 1))) < tol  # == 0 as charges do not match for that conj
 
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Signatures do not match"):
         d = yastn.rand(config=config_U1, legs=[leg.conj(), leg.conj(), leg, leg.conj()], n=1)
-        a.vdot(d)  # Error in vdot: signatures do not match.
-    with pytest.raises(yastn.YastnError):
-        d = yastn.rand(config=config_U1, egs=[leg.conj(), leg, leg], n=1)
-        a.vdot(d)  # Error in vdot: mismatch in number of legs.
-    with pytest.raises(yastn.YastnError):
+        a.vdot(d)
+    with pytest.raises(yastn.YastnError, match="different number of legs"):
+        d = yastn.rand(config=config_U1, legs=[leg.conj(), leg, leg], n=1)
+        a.vdot(d)
+    with pytest.raises(yastn.YastnError, match="different number of meta-fused legs or sub-fusions order"):
         af = a.fuse_legs(axes=((0, 1), (2, 3)), mode='meta')
         bf = b.fuse_legs(axes=(0, (1, 2, 3)), mode='meta')
-        af.vdot(bf)  # Error in vdot: mismatch in number of fused legs or fusion order.
-    with pytest.raises(yastn.YastnError):
+        af.vdot(bf)
+    with pytest.raises(yastn.YastnError, match="Bond dimensions of some charges do not match"):
         a = yastn.rand(config=config_U1, legs=[leg, leg.conj(), leg, leg])
         leg2 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 4, 5))
         b = yastn.rand(config=config_U1, legs=[leg, leg.conj(), leg, leg2])
-        yastn.vdot(a, b)  # Bond dimensions of some charges do not match.
+        yastn.vdot(a, b)
 
 
 def test_hf_intersect_exceptions(config_kwargs):
