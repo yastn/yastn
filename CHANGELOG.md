@@ -3,6 +3,8 @@
 - `contract_with_unroll` and `get_contraction_path` raise `YastnError` for inconsistent labels, as `ncon` and `einsum`;
   previously, a contracted index listed in the output was silently dropped.
 - `contract_with_unroll` raises `TypeError` for unknown keyword arguments; previously they were silently ignored.
+- `contract_with_unroll` and `get_contraction_path` raise `YastnError` if slices in `unroll` do not cover the leg exactly once;
+  previously, the result was a sum over the provided slices.
 
 
 27-12-2026

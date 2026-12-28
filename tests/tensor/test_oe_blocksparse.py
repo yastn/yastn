@@ -21,7 +21,7 @@ import yastn
 import yastn.tensor.oe_blocksparse as oe_blocksparse
 from opt_einsum.contract import PathInfo
 from yastn.tensor._einsum import ncon_prefilter
-from yastn.tensor.oe_blocksparse import _filter_tensor_blocks
+from yastn.tensor.oe_blocksparse import _build_mask_tensor, _filter_tensor_blocks
 from yastn.tensor._auxiliary import get_blocks
 
 tol = 1e-10
@@ -556,10 +556,19 @@ def test_unroll_leg_without_charges(config_kwargs, sym):
         result = yastn.contract_with_unroll(a, 'ij', b, 'ji', '', unroll={'j': 1})
         assert result.item() == 0
 
-    # an empty list does not cover a leg with charges
-    for label in 'ij':
-        with pytest.raises(yastn.YastnError, match="List of slices of an unrolled leg is empty."):
-            yastn.contract_with_unroll(A, 'ij', A, 'jk', 'ik', unroll={label: []})
+
+def test_unroll_slices_from_other_leg(config_kwargs):
+    """ Slices of a contracted leg have to cover only charges that appear in both tensors. """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg1 = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 3, 4))
+    leg2 = yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    A = yastn.rand(config=cfg, legs=[leg1, leg1.conj()])
+    B = yastn.rand(config=cfg, legs=[leg2, leg2.conj()])
+    expected = A @ B
+    for leg in (leg1, leg2):
+        for slices in (yastn.make_sliced_legs(leg), slice_leg_uniform(leg, 2)):
+            result = yastn.contract_with_unroll(A, 'ij', B, 'jk', 'ik', unroll={'j': slices})
+            assert (result - expected).norm() < tol
 
 
 def test_contract_with_unroll_exceptions(config_kwargs):
@@ -593,6 +602,35 @@ def test_contract_with_unroll_exceptions(config_kwargs):
         for unroll in [None, {'j': 1}]:
             with pytest.raises(yastn.YastnError, match=re.escape(message)):
                 yastn.contract_with_unroll(*network, unroll=unroll, **kwargs)
+    #
+    # slices have to cover the leg
+    def sliced(D=None, **kw):  # charge 0 of dimension 2 and charge 1 of dimension 3
+        slices = {(int(t[1:]),): slice(*x) for t, x in kw.items()}
+        if D is None:
+            D = [len(range(*s.indices(leg[t]))) for t, s in slices.items()]
+        return yastn.SlicedLeg(t=slices.keys(), D=D, slices=slices)
+
+    for message, slices in (
+            ("should cover charge sector (0,) exactly once.", []),
+            ("should cover charge sector (1,) exactly once.", [sliced(t0=(0, 2))]),  # missing sector
+            ("should cover charge sector (1,) exactly once.", [sliced(t0=(0, 2), t1=(0, 1)), sliced(t1=(2, 3))]),  # gap
+            ("should cover charge sector (1,) exactly once.", [sliced(t0=(0, 2), t1=(0, 2)), sliced(t1=(1, 3))]),  # overlap
+            ("should cover charge sector (0,) exactly once.", [sliced(t0=(0, 2), t1=(0, 3)), sliced(t0=(0, 2))]),  # repeated
+            ("has D=2 for charge (1,), but selects 3 elements.", [sliced(t0=(0, 2), t1=(0, 3), D=(2, 2))]),
+            ("has D=4 for charge (1,), but selects 3 elements.", [yastn.SlicedLeg(t=(0, 1), D=(2, 4))])):
+        for label in 'ijk':
+            with pytest.raises(yastn.YastnError, match=f"unrolled leg '{label}' .*{re.escape(message)}"):
+                yastn.contract_with_unroll(*network, unroll={label: slices})
+            with pytest.raises(yastn.YastnError, match=f"unrolled leg '{label}' .*{re.escape(message)}"):
+                yastn.get_contraction_path(*network, unroll={label: slices})
+    #
+    # fused legs
+    for mode in ('hard', 'meta'):
+        F = (yastn.ncon([A, A], [(-0, -2), (-1, -3)])).fuse_legs(axes=((0, 1), (2, 3)), mode=mode)
+        for slices in [1, yastn.make_sliced_legs(F.get_legs(0))]:
+            for label in 'ij':
+                with pytest.raises(yastn.YastnError, match=f"Unrolled leg '{label}' is fused"):
+                    yastn.contract_with_unroll(F, 'ij', F, 'jk', 'ik', unroll={label: slices})
     #
     # contraction path
     network3 = (A, 'ij', A, 'jk', A, 'kl', 'il')
@@ -1057,16 +1095,14 @@ def test_partial_block_structure(config_kwargs):
     leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 2))
     A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
     B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    path, _ = yastn.get_contraction_path(A, ('i', 'j'), B, ('j', 'k'), ('i', 'k'))
     expected = yastn.ncon([A, B], [[-1, 1], [1, -2]])
 
-    partials = [
-        yastn.contract_with_unroll(
-            A, ('i', 'j'), B, ('j', 'k'), ('i', 'k'),
-            unroll={'j': [sl]}, optimize=path,
-        )
-        for sl in yastn.make_sliced_legs(leg_j)
-    ]
+    def partial_result(A, B, sl):
+        """ contraction for a single slice of the contracted leg """
+        mask = _build_mask_tensor(sl, B.get_legs(axes=0), cfg)
+        return yastn.ncon([mask.apply_mask(A, axes=1), mask.apply_mask(B, axes=0)], [[-1, 1], [1, -2]])
+
+    partials = [partial_result(A, B, sl) for sl in yastn.make_sliced_legs(leg_j)]
     blocks = [set(p.get_blocks_charge()) for p in partials]
     assert blocks[0].isdisjoint(blocks[1]), "Charge-sector partials must be disjoint"
     total = partials[0] + partials[1]
@@ -1085,13 +1121,7 @@ def test_partial_block_structure(config_kwargs):
         yastn.SlicedLeg(t=[(0,)], D=[2], slices={(0,): slice(2, 4)}),
         yastn.SlicedLeg(t=[(0,)], D=[2], slices={(0,): slice(4, 6)}),
     ]
-    partials2 = [
-        yastn.contract_with_unroll(
-            A2, ('i', 'j'), B2, ('j', 'k'), ('i', 'k'),
-            unroll={'j': [sl]}, optimize=path2,
-        )
-        for sl in slices_j
-    ]
+    partials2 = [partial_result(A2, B2, sl) for sl in slices_j]
     # All three cover the same single block
     assert all(len(p.get_blocks_charge()) == 1 for p in partials2)
     assert partials2[0].get_blocks_charge() == partials2[1].get_blocks_charge()
@@ -1112,17 +1142,6 @@ def test_partial_block_structure(config_kwargs):
         A3, ('i', 'j'), B3, ('j', 'k'), C3, ('k', 'l'), ('i', 'l')
     )
     expected3 = yastn.ncon([A3, B3, C3], [[-1, 1], [1, 2], [2, -2]])
-    # (j=sector0, k=sector1) is incompatible with B3 (n=0 requires j==k), so
-    # the only combo is skipped and the unrolled sum is zero — with the legs
-    # the full contraction would have produced.
-    sl_j0 = yastn.SlicedLeg(t=[(0,)], D=[4])
-    sl_k1 = yastn.SlicedLeg(t=[(1,)], D=[3])
-    zero3 = yastn.contract_with_unroll(
-        A3, ('i', 'j'), B3, ('j', 'k'), C3, ('k', 'l'), ('i', 'l'),
-        unroll={'j': [sl_j0], 'k': [sl_k1]}, optimize=path3,
-    )
-    assert yastn.norm(zero3) < tol
-    assert zero3.s == expected3.s and zero3.ndim == expected3.ndim
     result3 = yastn.contract_with_unroll(
         A3, ('i', 'j'), B3, ('j', 'k'), C3, ('k', 'l'), ('i', 'l'),
         unroll={'j': yastn.make_sliced_legs(leg_j3), 'k': yastn.make_sliced_legs(leg_k3)},

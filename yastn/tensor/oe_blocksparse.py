@@ -890,23 +890,44 @@ def _validate_and_resolve_unroll(*args,
     unroll = dict(unroll)  # do not modify the input, which can be reused for other tensors
     for k, v in unroll.items():
         assert isinstance(v, (list, int)), "unroll values must be either list of SlicedLeg or integer"
-        # Find the leg with label k in the network
-        full_leg = next((t.get_legs(list(ig).index(k)) for t, ig in zip(args[0 : 2 * (len(args) // 2) : 2],
-                                                                        args[1 : 2 * (len(args) // 2) : 2]) if k in ig), None)
-        if full_leg is None:
+        # Find legs with label k in the network; there are two of them for a contracted index
+        legs = [t.get_legs(tuple(ig).index(k)) for t, ig in zip(args[:-1:2], args[1::2]) if k in tuple(ig)]
+        if not legs:
             raise YastnError(f"Unrolled label {k} does not label any leg of the input tensors.")
+        if any(leg.is_fused() for leg in legs):
+            raise YastnError(f"Unrolled leg {k!r} is fused, which is not supported. Use unfuse_legs() first.")
         if isinstance(v, list):
             assert all(isinstance(sl, SlicedLeg) for sl in v), "unroll list values must be of type SlicedLeg"
-            if k in args[-1]:
-                unroll[k] = _order_output_slices(v, full_leg)
+            _check_slices(k, v, legs)
+            if k in tuple(args[-1]):
+                unroll[k] = _order_output_slices(v, legs[0])
         else:
             assert v > 0, "unroll integer value must be positive"
-            unroll[k] = slice_leg_uniform(full_leg, v)
+            unroll[k] = slice_leg_uniform(legs[0], v)
         if not unroll[k]:
-            if full_leg.t:
-                raise YastnError("List of slices of an unrolled leg is empty.")
-            unroll[k] = [SlicedLeg(t=(), D=())]  # leg without charges; a single slice gives an empty tensor
+            unroll[k] = [SlicedLeg(t=(), D=())]  # no charges to cover; a single slice gives an empty tensor
     return unroll
+
+
+def _check_slices(label, sliced_legs, legs):
+    r"""
+    Check if slices cover the unrolled leg, with no gaps and overlaps.
+
+    ``legs`` are all legs with that label. Charges that are not present in all of them do not contribute
+    to the contraction, so they are not checked.
+    """
+    counts = {t: np.zeros(D, dtype=np.int64) for t, D in zip(legs[0].t, legs[0].D) if all(t in leg.t for leg in legs)}
+    for sl in sliced_legs:
+        for t, D in sl.tD.items():
+            if t in counts:
+                selected = counts[t][sl.slices.get(t, slice(None))]
+                if selected.size != D:
+                    raise YastnError(f"A slice of unrolled leg {label!r} has D={D} for charge {t}, "
+                                     f"but selects {selected.size} elements.")
+                selected += 1  # view of counts[t]
+    for t, count in counts.items():
+        if np.any(count != 1):
+            raise YastnError(f"Slices of unrolled leg {label!r} should cover charge sector {t} exactly once.")
 
 
 def _cuts_sectors(sliced_legs, full_leg):
@@ -1405,6 +1426,7 @@ def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_sw
 
     unroll: Mapping[Hashable, Sequence[SlicedLeg] | int] | None
         Indices to unroll. An integer gives the maximal size of a slice.
+        Otherwise, slices have to cover the leg exactly once. Fused legs are not supported.
 
     optimize: Sequence[tuple[int, int]] | None
         Contraction path. If omitted, it is computed via :func:`get_contraction_path` for the same ``unroll``,
