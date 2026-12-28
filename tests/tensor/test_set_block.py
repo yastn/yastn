@@ -191,39 +191,17 @@ def test_contains_transpose(config_kwargs):
 def test_dense(config_kwargs):
     """ initialization of dense tensor with no symmetry """
     config_dense = yastn.make_config(sym='none', **config_kwargs)
-    # 3-dim tensor
-    a = yastn.Tensor(config=config_dense, s=(-1, 1, 1))  # initialize empty tensor
-    a.set_block(Ds=(4, 5, 6), val='rand')  # add the only possible block for dense tensor
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == (4, 5, 6)
-    assert a.is_consistent()
-
-    # 0-dim tensor
-    a = yastn.Tensor(config=config_dense)  # s=()
-    a.set_block(val=3)  # 0-dim tensor is a number
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == ()
-    assert pytest.approx(a.item(), rel=tol) == 3
-    assert a.is_consistent()
-
-    # 1-dim tensor
-    a = yastn.Tensor(config=config_dense, s=1)  # s=(1,)
-    a.set_block(Ds=5, val='ones')
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == (5,)
-    assert a.is_consistent()
-
-    # diagonal tensor
-    a = yastn.Tensor(config=config_dense, isdiag=True)
-    a.set_block(Ds=5, val='ones')
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == (5, 5)
-    assert a.is_consistent()
-    assert np.linalg.norm(np.diag(np.diag(npa)) - npa) < tol  # == 0.0
+    for init, block, expected in [({'s': (-1, 1, 1)}, {'Ds': (4, 5, 6), 'val': 'ones'}, np.ones((4, 5, 6))),
+                                  ({}, {'val': 3}, np.array(3)),  # 0-dim tensor is a number; s=()
+                                  ({'s': 1}, {'Ds': 5, 'val': 'ones'}, np.ones(5)),  # 1-dim tensor; s=(1,)
+                                  ({'isdiag': True}, {'Ds': 5, 'val': 'ones'}, np.eye(5))]:
+        a = yastn.Tensor(config=config_dense, **init)  # initialize empty tensor
+        a.set_block(**block)  # add the only possible block for dense tensor
+        npa = a.to_numpy()
+        assert npa.dtype == config_dense.default_dtype
+        assert npa.shape == a.get_shape() == expected.shape
+        assert np.array_equal(npa, expected)
+        assert a.is_consistent()
 
 
 def test_set_block_hard_fused(config_kwargs):
@@ -304,4 +282,4 @@ def test_set_block_exceptions(config_kwargs):
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])
