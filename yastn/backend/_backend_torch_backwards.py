@@ -88,8 +88,8 @@ class kernel_svd(torch.autograd.Function):
     @staticmethod
     def backward(ctx, Udata_b, Sdata_b, Vhdata_b):
         Udata, Sdata, Vhdata, reg = ctx.saved_tensors
-        Smax = Sdata.max()
-        data_b= torch.zeros((ctx.size_in,), dtype=Udata.dtype, device=Udata.device)
+        Smax = Sdata.max() if ctx.meta else None  # not used if there are no blocks
+        data_b = torch.zeros((ctx.size_in,), dtype=Udata.dtype, device=Udata.device)
         for slo, Do, slU, DU, slS, slV, DV in ctx.meta:
             loc_ctx = SimpleNamespace(diagnostics=ctx.diagnostics,
                 saved_tensors = (Udata[slU].view(DU), Sdata[slS], Vhdata[slV].view(DV), reg, Smax))

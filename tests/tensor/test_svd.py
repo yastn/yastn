@@ -471,6 +471,26 @@ def test_svd_backward_truncate(config_kwargs, remove_blocks):
 
 
 @torch_test
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_svd_backward_no_blocks(config_kwargs, dtype):
+    """ a tensor without blocks adds nothing to the gradient, and backward does not raise. """
+    import torch
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()], dtype=dtype)
+    empty = yastn.Tensor(config=config_U1, s=(1, -1), dtype=dtype)
+    a.requires_grad_(True)
+    empty.requires_grad_(True)
+
+    for svd in (yastn.svd, yastn.svd_with_truncation):
+        U, S, V = svd(empty, axes=(0, 1))
+        cost = a.norm() ** 2 + S.norm() ** 2 + (U @ S @ V).norm() ** 2
+        grad_a, grad_empty = torch.autograd.grad(cost, (a.data, empty.data))
+        assert torch.allclose(grad_a, 2 * a.data, rtol=tol, atol=tol)
+        assert grad_empty.shape == (0,) and grad_empty.dtype == empty.data.dtype
+
+
+@torch_test
 @pytest.mark.parametrize('remove_blocks', [0, 5])
 def test_svd_arnoldi(config_kwargs, remove_blocks):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
