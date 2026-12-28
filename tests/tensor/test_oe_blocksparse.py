@@ -15,6 +15,7 @@
 # ==============================================================================
 """Tests for yastn.get_contraction_path and yastn.contract_with_unroll."""
 from itertools import product
+import re
 import pytest
 import yastn
 import yastn.tensor.oe_blocksparse as oe_blocksparse
@@ -546,12 +547,39 @@ def test_unroll_leg_without_charges(config_kwargs, sym):
             yastn.contract_with_unroll(A, 'ij', A, 'jk', 'ik', unroll={label: []})
 
 
-def test_unroll_unknown_label(config_kwargs):
-    """ Unrolling a label absent from the network would sum the same contraction many times. """
+def test_contract_with_unroll_exceptions(config_kwargs):
+    """ exceptions raised for inconsistent labels in contract_with_unroll and get_contraction_path. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
     A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
     network = (A, 'ij', A, 'jk', 'ik')
+    #
+    # consistency of the network; the same rules as in ncon and einsum
+    for message, args in (
+            ("Outgoing index 'j' labels more than one leg.", (A, 'ij', A, 'jk', 'ijk')),
+            ("Index 'k' appears only once, so it cannot be contracted; mark it as outgoing.", (A, 'ij', A, 'jk', 'i')),
+            ("Index 'j' labels 3 legs; a contracted index should label exactly two.", (A, 'ij', A, 'jk', A, 'jl', 'ikl')),
+            ("Outgoing index 'i' is repeated.", (A, 'ij', A, 'jk', 'iik')),
+            ("Outgoing index 'x' does not label any leg.", (A, 'ij', A, 'jk', 'ikx')),
+            ("Outgoing index 'ik' does not label any leg.", (A, 'ij', A, 'jk', ('ik',))),
+            ("Outgoing index 'i' does not label any leg.", (A, ('ik', 'j'), A, 'jl', 'ikl')),
+            ("Tensor 1 has 2 legs, but 1 indices were provided.", (A, 'ij', A, 'j', 'i')),
+            ("Index 'j' labels two legs of tensor 1.", (A, 'ik', A, 'jj', 'ik')),
+            ("Labels of the result should be provided as the last argument.", (A, 'ij', A, 'jk'))):
+        with pytest.raises(yastn.YastnError, match=re.escape(message)):
+            yastn.get_contraction_path(*args)
+        for kwargs in [{}, {'optimize': [(0, 1)]}, {'unroll': {'j': 1}}, {'unroll': {'j': 1}, 'optimize': [(0, 1)]}]:
+            with pytest.raises(yastn.YastnError, match=re.escape(message)):
+                yastn.contract_with_unroll(*args, **kwargs)
+    for message, kwargs in (
+            ("swap: index 'x' does not label any leg.", {'swap': [('i', 'x')]}),
+            ("swap should consist of pairs of indices; got ('i', 'j', 'k').", {'swap': [('i', 'j', 'k')]}),
+            ("charge_swap: index 'x' does not label any leg.", {'charge_swap': [('x', (1,))]})):
+        for unroll in [None, {'j': 1}]:
+            with pytest.raises(yastn.YastnError, match=re.escape(message)):
+                yastn.contract_with_unroll(*network, unroll=unroll, **kwargs)
+    #
+    # unrolling a label absent from the network would sum the same contraction many times
     for slices in [yastn.make_sliced_legs(leg), 1, []]:
         for unroll in [{'x': slices}, {'j': 1, 'x': slices}]:
             for kwargs in [{}, {'optimize': [(0, 1)]}]:

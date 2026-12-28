@@ -218,13 +218,6 @@ def test_ncon_einsum_exceptions(config_kwargs):
         with pytest.raises(yastn.YastnError,
                            match="Only alphabetic characters can be used to index legs."):
             yastn.einsum(subscripts, a, a)
-    with pytest.raises(yastn.YastnError,
-                       match="Repeated index after ->"):
-        yastn.einsum('klm, klm-> mm', a, a)
-    for subscripts in ('klm, kln -> mnx', 'klm, kln -> xmn', 'klm, klm -> x'):
-        with pytest.raises(yastn.YastnError,
-                           match="Index after -> does not appear in the subscripts of the operands."):
-            yastn.einsum(subscripts, a, a.conj())
     #
     # syntax of ncon
     with pytest.raises(yastn.YastnError,
@@ -260,6 +253,10 @@ def test_ncon_einsum_exceptions(config_kwargs):
             ("Index 'm' appears only once, so it cannot be contracted; mark it as outgoing.", 'klm, kln ->', {}),
             ("Index 'k' labels 4 legs; a contracted index should label exactly two.", 'kkm, kkn -> mn', {}),
             ("Outgoing index 'k' labels more than one leg.", 'klm, kln -> kmn', {}),
+            ("Outgoing index 'm' is repeated.", 'klm, klm -> mm', {}),
+            ("Outgoing index 'x' does not label any leg.", 'klm, kln -> mnx', {}),
+            ("Outgoing index 'x' does not label any leg.", 'klm, kln -> xmn', {}),
+            ("Outgoing index 'x' does not label any leg.", 'klm, klm -> x', {}),
             ("order: index 'l' is repeated.", subs, {'order': 'kll'}),
             ("order should list all contracted indices, and only them; missing: 'l'.", subs, {'order': 'k'}),
             ("order should list all contracted indices, and only them; not contracted: 'm', 'x'.", subs, {'order': 'klmx'}),

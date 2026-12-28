@@ -96,11 +96,6 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
        any(v not in alphabet + ',' for v in sin):
         raise YastnError('Only alphabetic characters can be used to index legs.')
 
-    if len(sout) != len(set(sout)):
-        raise YastnError('Repeated index after ->')
-    if any(v not in sin for v in sout):
-        raise YastnError('Index after -> does not appear in the subscripts of the operands.')
-
     inds = sin.split(',')
     if order is not None:
         order = order.replace(' ', '')
@@ -199,8 +194,9 @@ def _check_network(ts, inds, out, order, swap):
     """
     Check if the specification of the contraction is consistent.
 
-    It is shared by einsum and ncon. Indices are letters for einsum and integers for ncon;
-    error messages show them as provided by the user. ``out`` contains outgoing indices.
+    It is shared by einsum, ncon and contract_with_unroll. Indices are letters for einsum, integers for ncon,
+    and any labels for contract_with_unroll; error messages show them as provided by the user.
+    ``out`` contains outgoing indices.
     """
     if len(ts) != len(inds):
         raise YastnError(f"Got {len(ts)} tensors, but indices for {len(inds)}.")
@@ -209,6 +205,11 @@ def _check_network(ts, inds, out, order, swap):
             raise YastnError(f"Tensor {n} has {t.ndim} legs, but {len(ind)} indices were provided.")
 
     counts = Counter(chain.from_iterable(inds))
+    for ind, count in Counter(out).items():
+        if ind not in counts:
+            raise YastnError(f"Outgoing index {ind!r} does not label any leg.")
+        if count > 1:
+            raise YastnError(f"Outgoing index {ind!r} is repeated.")
     for ind, count in counts.items():
         if ind in out:
             if count > 1:

@@ -33,7 +33,7 @@ from . import Tensor, ncon, split_data_and_meta, combine_data_and_meta
 from .._profile import nvtx, nsys_profile
 from ..initialize import block as yastn_block
 from ._legs import Leg
-from ._einsum import ncon_prefilter, _apply_charge_swaps_
+from ._einsum import ncon_prefilter, _apply_charge_swaps_, _check_network
 from ._auxiliary import _clear_axes, _unpack_axes, get_blocks, get_trimmed_struct
 from ._merging import _meta_mask
 from ._yastnerror import YastnError
@@ -857,6 +857,20 @@ def _block_partials(partials, common_legs):
     return result._replace(mfs=mfs)
 
 
+def _check_interleaved(args, swap=None):
+    r"""
+    Check if the network in the interleaved format is consistent, using labels provided by the user.
+    """
+    if len(args) % 2 == 0:
+        raise YastnError("Labels of the result should be provided as the last argument.")
+    inds = args[1::2]
+    _check_network(args[:-1:2], inds, tuple(args[-1]), None, swap or ())
+    for n, ind in enumerate(inds):
+        for label in ind:
+            if list(ind).count(label) > 1:
+                raise YastnError(f"Index {label!r} labels two legs of tensor {n}. Use yastn.trace() first.")
+
+
 def _validate_and_resolve_unroll(*args,
         unroll=None) \
             -> Mapping[Hashable,Union[Sequence[SlicedLeg],int]]:
@@ -1096,10 +1110,7 @@ def get_contraction_path(*tn_to_contract, unroll=None,
     path_info : opt_einsum.contract.PathInfo
          Detailed information about the contraction path, including shapes and memory usage of intermediate tensors.
     """
-    # require explicit specification of output index labels
-    assert (
-        len(tn_to_contract) % 2 == 1
-    ), "Explicit specification of output index labels is required"
+    _check_interleaved(tn_to_contract)
     unroll = _validate_and_resolve_unroll(*tn_to_contract, unroll=unroll)
 
     # Both _log_input_mem_size and _get_contraction_path_cached are
@@ -1399,6 +1410,8 @@ def contract_with_unroll(*args, **kwargs):
         :meth:`yastn.ncon`.  Applied to the input tensors before the path search and
         any unrolling, which it commutes with.
     """
+    swap = kwargs.pop("swap", None)
+    _check_interleaved(args, swap)
     charge_swap = kwargs.pop("charge_swap", None)
     if charge_swap:
         args = list(args)
@@ -1410,7 +1423,6 @@ def contract_with_unroll(*args, **kwargs):
     who = kwargs.pop("who", None)
     kwargs.pop("verbosity", None)
     unroll = kwargs.pop("unroll", None)
-    swap = kwargs.pop("swap", None)
     devices = kwargs.pop("devices", None)
     distributed = kwargs.pop("distributed", False)
     distributed_group = kwargs.pop("distributed_group", None)
