@@ -534,6 +534,38 @@ def test_output_unroll_all_prefiltered_zero(config_kwargs):
     assert len(result.get_blocks_charge()) == 0
 
 
+@pytest.mark.parametrize('lazy_threshold', [0, 0.5, 1])
+def test_output_unroll_zero_result_legs(config_kwargs, lazy_threshold):
+    """
+    All combinations of slices are skipped, but ncon gives a tensor with zero blocks (for lazy_threshold < 1).
+    Charges present in the result have full dimensions, not those of a single slice.
+    Some charges may be missing, as lazy_threshold applies to each combination separately.
+    """
+    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_threshold})
+
+    def leg(s, *t):
+        return yastn.Leg(cfg, s=s, t=t, D=[q + 3 for q in t])
+
+    a = yastn.rand(config=cfg, legs=[leg(1, 0), leg(-1, 0)])
+    b = yastn.rand(config=cfg, legs=[leg(1, 0), leg(-1, 0, 1), leg(1, 0, 1), leg(1, -1, 0, 1)])
+    c = yastn.rand(config=cfg, legs=[leg(1, 1), leg(-1, 1), leg(-1, 0)])
+    # c requires the block (0, 1, 1, 0) of b; without it the contraction is zero.
+    # The remaining 3 out of 4 blocks of b are enough for tensordot(a, b) to store all of them for lazy_threshold=0.5.
+    b[(0, 1, 1, 0)][:] = 0
+    b = b.remove_zero_blocks()
+
+    expected = yastn.ncon([a, b, c], [(-0, 1), (1, 2, 3, -1), (2, 3, -2)])
+    assert expected.size > 0 or lazy_threshold == 1
+    for unroll in [{'i': 1}, {'m': 2}, {'i': 1, 'm': 1, 'p': 1}, {'i': 1, 'j': 1}, {'j': 1}]:
+        for kwargs in [{}, {'per_combo_path': True}]:
+            result = yastn.contract_with_unroll(a, 'ij', b, 'jklp', c, 'klm', 'ipm', unroll=unroll,
+                                                optimize=[(0, 1), (0, 1)], **kwargs)
+            assert result.is_consistent()
+            for leg_r, leg_e in zip(result.get_legs(), expected.get_legs()):
+                assert set(zip(leg_r.t, leg_r.D)) <= set(zip(leg_e.t, leg_e.D))
+            assert (result - expected).norm() < tol
+
+
 @pytest.mark.parametrize('sym', ['none', 'U1', 'U1xU1'])
 def test_unroll_leg_without_charges(config_kwargs, sym):
     """ Unrolling a leg without charges gives a tensor without blocks, as ncon. """
@@ -582,7 +614,8 @@ def test_contract_with_unroll_special_tensors(config_kwargs):
                 result = yastn.contract_with_unroll(*args, unroll=unroll, **kwargs)
                 assert result.is_consistent()
                 assert result.isdiag == expected.isdiag
-                assert result.get_legs() == expected.get_legs()
+                if cfg.lazy_threshold > 0:  # otherwise, charges with zeros only may be missing
+                    assert result.get_legs() == expected.get_legs()
                 assert (result - expected).norm() < tol
 
 

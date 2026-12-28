@@ -817,12 +817,14 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
     if not output_pos_partials and all_combos:
         log.debug("no valid charge sectors in any of %d combos -> zero",
                   len(all_combos))
-        # EVERY combo was skipped by the charge prefilter, so the sum over
-        # combos is empty and the contraction is zero. We return the first combo
-        # evaluation, which is empty.
-        result = _contract_single_combo(
-            tensors, dict(zip(unroll_labels, all_combos[0])))
-        return result if _restore_device is None else result.to(_restore_device)
+        # EVERY combo was skipped by the charge prefilter, so the contraction is zero.
+        # Zero blocks can still appear in the result (it depends on lazy_threshold), so evaluate
+        # one combo for each position along output-unrolled axes to get legs of full dimensions.
+        for combo in all_combos:
+            sl_map = dict(zip(unroll_labels, combo))
+            opk = tuple(sl_to_idx[u][id(sl_map[u])] for u in output_unroll_labels)
+            if opk not in output_pos_partials:
+                output_pos_partials[opk] = _contract_single_combo(tensors, sl_map)
 
     if not output_unroll_info:
         result = output_pos_partials.get((), None)
