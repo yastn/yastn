@@ -305,6 +305,8 @@ def _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
     # dot product, which cannot be simply dispatched to vdot
     #              and either one of operands is (effectively) zero
     if not (len(slc_a) > 0 and len(slc_b) > 0):
+        if bl_c.nblocks:  # a scalar for lazy_threshold=0; there is no data for its block
+            struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, [])
         return struct_c, 0, *([None] * 18)
     else:
         dot_product = len(nout_a) + len(nout_b) == 0

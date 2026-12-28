@@ -468,6 +468,28 @@ def test_dot_scalar_without_blocks(config_kwargs):
     assert r.size == 1 and r.get_blocks_charge() == ((),)
 
 
+@pytest.mark.parametrize('lazy_threshold', [0, 0.5])
+def test_cutensor_result_without_blocks(config_kwargs, lazy_threshold, monkeypatch):
+    """ cuTensor is not called if the result has no blocks; this path is tested with any backend. """
+    config_U1 = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_threshold}, meta_tensordot_policy='cpu')
+    monkeypatch.setattr(config_U1.backend, 'BACKEND_ID', 'torch_cutensor')
+    leg0 = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    leg1 = yastn.Leg(config_U1, s=1, t=(2, 3), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg0, leg0.conj()], dtype='float64')
+    b = yastn.rand(config=config_U1, legs=[leg1, leg1.conj()], dtype='complex128')
+    if 'torch' in config_kwargs['backend']:
+        a.requires_grad_(True)
+        b.requires_grad_(True)
+    for x, y in ((a, b), (b, a)):
+        for axes, ndim in (((1, 0), 2), (((0, 1), (1, 0)), 0)):
+            r = yastn.tensordot(x, y, axes=axes)
+            assert r.is_consistent()
+            assert r.ndim == ndim and r.size == 0 and len(r.get_blocks_charge()) == 0
+            assert r.yastn_dtype == 'complex128'
+            if 'torch' in config_kwargs['backend']:
+                assert r.requires_grad
+
+
 def test_meta_cutensor_policy(monkeypatch):
     """ choice between CPU and GPU builders of cuTensor metadata; tested with stand-ins, does not need a GPU. """
     class Backend:

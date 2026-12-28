@@ -268,7 +268,7 @@ def _tensordot_cutensor(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
             lazy_threshold=lazy_threshold, policy=a.config.meta_tensordot_policy,
             device=a.device, backend_id=a.config.backend.BACKEND_ID)
     if size_c == 0:
-        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+        data = a._data[:0] * b._data[:0]  # empty data of a proper dtype; keeps gradient history
         return data, struct_c
 
     dot_product= len(nout_a)+len(nout_b) == 0
@@ -689,6 +689,8 @@ def _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
     # dot product, which cannot be simply dispatched to vdot
     #              and either one of operands is (effectively) zero
     if not (len(slc_a) > 0 and len(slc_b) > 0):
+        if bl_c.nblocks:  # a scalar for lazy_threshold=0; there is no data for its block
+            struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, [])
         return struct_c, 0, *([None] * 18)
     else:
         dot_product = len(nout_a) + len(nout_b) == 0
