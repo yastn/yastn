@@ -377,7 +377,7 @@ def test_hf_union_exceptions(config_kwargs):
     leg1 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 2))
     leg2 = yastn.Leg(config_U1, s=1, t=(-2, 0, 2), D=(2, 3, 5))
     leg3 = yastn.Leg(config_U1, s=1, t=(-2, 0, 2), D=(2, 5, 2))
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Bond dimensions of fused legs do not match"):
         a = yastn.Tensor(config=config_U1, s=(1, -1, 1, -1))
         a.set_block(ts=(1, 1, 0, 0), Ds=(2, 2, 1, 1), val='normal')
         b = yastn.Tensor(config=config_U1, s=(1, -1, 1, -1))
@@ -385,50 +385,41 @@ def test_hf_union_exceptions(config_kwargs):
         a = a.fuse_legs(axes=[(0, 1, 2, 3)], mode='hard')
         b = b.fuse_legs(axes=[(0, 1, 2, 3)], mode='hard')
         _ = a + b
-        # Bond dimensions of fused legs do not match.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Legs have inconsistent dimensions"):
         a = yastn.rand(config=config_U1, legs=[leg1, leg1.conj(), leg1])
         b = yastn.rand(config=config_U1, legs=[leg2, leg3.conj(), leg2])
         a = a.fuse_legs(axes=((0, 2), 1), mode='hard')
         b = b.fuse_legs(axes=((0, 2), 1), mode='hard')
         _ = a + b
-        # Bond dimensions of some charges do not match.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Signatures of hard-fused legs do not match"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         b = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2.conj(), leg1, leg2.conj()])
         a = a.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
         b = b.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
         _ = a + b
-        # Signatures of hard-fused legs do not match.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="different number of hard-fused legs or sub-fusions order"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         b = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         a = a.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
         b = b.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
         _ = a + b
-        # Indicated axes of two tensors have different number of hard-fused legs or sub-fusions order.
 
     test_array = a.config.backend.to_tensor([[1], [2]], device=a.device)
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Multiplication cannot change data size; broadcasting not supported"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         _ = a * test_array
-        # Multiplication cannot change data size; broadcasting not supported.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="truediv cannot change data size; broadcasting not supported"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         _ = a / test_array
-        # truediv cannot change data size; broadcasting not supported.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Exponent cannot change data size; broadcasting not supported"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         _ = a ** test_array
-        # Exponent cannot change data size; broadcasting not supported.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="is supported; add was called"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         _ = np.float64(10) + a
-        # Only np.float * Mps is supported; add was called.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Operation requires two yastn.Tensor-s"):
         a = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1.conj(), leg2.conj()])
         _ = a + 1
-        # Operation requires two yastn.Tensor-s
 
 
 def test_auxiliary():

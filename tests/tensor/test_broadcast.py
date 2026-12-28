@@ -182,22 +182,18 @@ def test_broadcast_exceptions(config_kwargs):
     b = yastn.rand(config=config, s=(-1, 1, 1, -1),
                     t=((-1, 1, 2), (-1, 1, 2), (-1, 1, 2), (-1, 1, 2)),
                     D=((1, 2, 3), (4, 5, 6), (7, 8, 9), (10, 11, 12)))
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="First tensor should be diagonal"):
         _ = a_nondiag.broadcast(b, axes=2)
-        # First tensor should be diagonal.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Second tensor`s leg specified .* cannot be fused"):
         bmf = b.fuse_legs(axes=(0, (1, 2), 3), mode='meta')
         _ = a.broadcast(bmf, axes=1)
-        # Second tensor`s leg specified by axes cannot be fused.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Second tensor`s leg specified .* cannot be fused"):
         bhf = b.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
         _ = a.broadcast(bhf, axes=1)
-        # Second tensor`s leg specified by axes cannot be fused.
-    with pytest.raises(yastn.YastnError):
-        a.broadcast(b, axes=1)  # Bond dimensions of some charges do not match.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Bond dimensions of some charges do not match"):
+        a.broadcast(b, axes=1)
+    with pytest.raises(yastn.YastnError, match="There should be exactly one axis for each tensor to be projected"):
         _, _ = a.broadcast(b, b, axes=(1, 1, 1))
-        # There should be exactly one axes for each tensor to be projected.
 
 
 if __name__ == '__main__':

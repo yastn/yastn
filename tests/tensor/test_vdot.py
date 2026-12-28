@@ -214,32 +214,32 @@ def test_hf_intersect_exceptions(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     t1, t2 = (-1, 0, 1), (-2, 0, 2)
     D1, D2 = (2, 3, 2), (2, 5, 2)
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Bond dimensions of fused legs do not match"):
         a = yastn.Tensor(config=config_U1, s=(1, -1, 1, -1))
         a.set_block(ts=(1, 1, 0, 0), Ds=(2, 2, 1, 1), val='rand')
         b = yastn.Tensor(config=config_U1, s=(1, -1, 1, -1))
         b.set_block(ts=(1, 1, 1, 1), Ds=(1, 1, 1, 1), val='rand')
         a = a.fuse_legs(axes=[(0, 1, 2, 3)], mode='hard')
         b = b.fuse_legs(axes=[(0, 1, 2, 3)], mode='hard')
-        yastn.vdot(a, b)  # Error in intersect: mismatch of native bond dimensions of fused legs.
-    with pytest.raises(yastn.YastnError):
+        yastn.vdot(a, b)
+    with pytest.raises(yastn.YastnError, match="Bond dimensions of some charges do not match"):
         a = yastn.rand(config=config_U1, s=(1, -1, 1), t=(t1, t1, t1), D=(D1, D1, D1))
         b = yastn.rand(config=config_U1, s=(1, -1, 1), t=(t2, t2, t2), D=(D1, D2, D1))
         a = a.fuse_legs(axes=((0, 2), 1), mode='hard')
         b = b.fuse_legs(axes=((0, 2), 1), mode='hard')
-        yastn.vdot(a, b)  # Error in union: mismatch of bond dimensions of unfused legs.
-    with pytest.raises(yastn.YastnError):
+        yastn.vdot(a, b)
+    with pytest.raises(yastn.YastnError, match="Signatures of hard-fused legs do not match"):
         a = yastn.rand(config=config_U1, s=(-1, 1, -1, -1), t=(t1, t1, t1, t1), D=(D1, D2, D1, D2))
         b = yastn.rand(config=config_U1, s=(-1, -1, 1, -1), t=(t1, t1, t1, t1), D=(D1, D2, D1, D2))
         a = a.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
         b = b.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
-        yastn.vdot(a, b)  # Error in vdot: signatures of fused legs do not match.
-    with pytest.raises(yastn.YastnError):
+        yastn.vdot(a, b)
+    with pytest.raises(yastn.YastnError, match="different number of hard-fused legs or sub-fusions order"):
         a = yastn.rand(config=config_U1, s=(-1, 1, -1, -1), t=(t1, t1, t1, t1), D=(D1, D2, D1, D2))
         b = yastn.rand(config=config_U1, s=(-1, 1, -1, -1), t=(t1, t1, t1, t1), D=(D1, D2, D1, D2))
         a = a.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
         b = b.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
-        yastn.vdot(a, b)  # Error in vdot: signatures of fused legs do not match.
+        yastn.vdot(a, b)
 
 
 if __name__ == '__main__':

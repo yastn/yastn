@@ -130,9 +130,8 @@ def test_gaussian_leg(config_kwargs):
                 check_gaussian_distribution(leg, nc=2, sigma=sigma, D_total=D_total)
                 assert leg.t == ((0,), (1,), (2,))
                 #
-                with pytest.raises(yastn.YastnError):
+                with pytest.raises(yastn.YastnError, match="is not consistent with provided symmetry"):
                     yastn.gaussian_leg(config_U1, n=(0, 0), D_total=D_total)
-                    # len(n) is not consistent with provided symmetry.
                 #
                 leg0 = yastn.Leg(config_U1, s=-1, t=(0, 1), D=(1, 1))
                 # limit charges on random leg, to be consistent with provided legs (e.g. for creation of a tensor with 3 legs)

@@ -41,14 +41,12 @@ def test_entropy(config_kwargs):
     assert yastn.entropy(b) == 0
 
 
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="yastn.linalg.entropy requires diagonal tensor"):
         Pnondiag = P.diag()
         entropy = yastn.entropy(Pnondiag)
-        # yastn.linalg.entropy requires diagonal tensor.
 
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="yastn.linalg.entropy requires positive order alpha"):
         entropy = yastn.entropy(P, alpha=-2)
-        # yastn.linalg.entropy requires positive order alpha.
 
 
 @pytest.mark.parametrize("dtype", ["float64", "complex128"])

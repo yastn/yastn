@@ -100,9 +100,8 @@ def test_to_raw_tensor(config_kwargs):
 
     # add 2nd block to the tensor
     a.set_block(ts=((1, 0), (1, 0), (0, 0)), Ds=(2, 2, 2), val='ones')
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Only tensor with a single block can be converted to raw tensor"):
         _ = a.to_raw_tensor()
-        # Only tensor with a single block can be converted to raw tensor.
 
     # tensor with a pending transpose
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
@@ -188,17 +187,15 @@ def test_to_nonsymmetric_basic(config_kwargs):
     an = a.to_nonsymmetric(legs=dict(enumerate(b.get_legs())))
     bn = b.to_nonsymmetric(legs=dict(enumerate(a.get_legs())))
     assert pytest.approx(yastn.vdot(an, bn).item(), rel=tol) == yastn.vdot(a, b).item()
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Two tensors have different symmetry rules"):
         a.vdot(bn)
-        # Two tensors have different symmetry rules.
     assert an.are_independent(a)
     assert bn.are_independent(b)
     assert an.is_consistent()
     assert bn.is_consistent()
 
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Specified leg out of ndim"):
         _ = a.to_nonsymmetric(legs={5: legs[0]})
-        # Specified leg out of ndim
 
 
 def test_to_nonsymmetric_reverse(config_kwargs):
