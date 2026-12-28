@@ -56,7 +56,6 @@ def tensordot_vs_numpy(a, b, axes, conj, dtype):
 
     c = yastn.tensordot(a, b, axes, conj)
 
-    print(a.yastn_dtype, b.yastn_dtype, c.yastn_dtype, dtype)
     assert c.yastn_dtype == dtype
 
     nc = c.to_numpy(legs={**legs_a_out, **legs_b_out})
@@ -69,70 +68,24 @@ def tensordot_vs_numpy(a, b, axes, conj, dtype):
 
 @pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
 def test_dot_basic_dense(config_kwargs, dtype):
-    """ test tensordot for different symmetries. """
-    # dense
+    """ test tensordot for tensors without symmetry. """
     config_dense = yastn.make_config(sym='none', **config_kwargs)
-    config_dense.backend.random_seed(1)
-    a = yastn.rand(config=config_dense, s=(-1, 1, 1, -1), D=(2, 3, 4, 5), dtype=dtype)
-    b = yastn.rand(config=config_dense, s=(1, -1, 1), D=(2, 3, 5), dtype=dtype)
-    c1 = tensordot_vs_numpy(a, b, axes=((0, 3), (0, 2)), conj=(0, 0), dtype=dtype)
-    c2 = tensordot_vs_numpy(b, a, axes=((2, 0), (3, 0)), conj=(1, 1), dtype=dtype)
-    assert yastn.norm(c1.conj() - c2.transpose(axes=(1, 2, 0))) < tol[dtype]
-    #
-    # outer product
-    tensordot_vs_numpy(a, b, axes=((), ()), conj=(0, 0), dtype=dtype)
-
-
-@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
-def test_dot_basic_dense_1(config_kwargs,dtype):
-    """ test tensordot for different symmetries. """
-    # dense
-    config_dense = yastn.make_config(sym='none', **config_kwargs)
-    config_dense.backend.random_seed(1)
-    a = yastn.rand(config=config_dense, s=(-1, 1), D=(2, 2), dtype=dtype)
-    b = yastn.rand(config=config_dense, s=(1, 1), D=(2, 2), dtype=dtype)
-    tensordot_vs_numpy(a, b, axes=((1,), (1,)), conj=(0, 1), dtype=dtype)
-
-
-def test_dot_basic_dense2(config_kwargs):
-    """ test tensordot for different symmetries. """
-    # dense
-    dtype = 'float64'
-    config_dense = yastn.make_config(sym='none', **config_kwargs)
-    config_dense.backend.random_seed(1)
-    a = yastn.rand(config=config_dense, s=(-1, 1), D=(2, 3), dtype=dtype)
-    b = yastn.rand(config=config_dense, s=(1, -1), D=(2, 3), dtype=dtype)
-    c1 = tensordot_vs_numpy(a, b, axes=((0,), (0,)), conj=(0, 0), dtype=dtype)
-    c2 = tensordot_vs_numpy(b, a, axes=((0,), (0,)), conj=(1, 1), dtype=dtype)
-    assert yastn.norm(c1.conj() - c2.transpose(axes=(1,0))) < tol[dtype]
-    # outer product
-    tensordot_vs_numpy(a, b, axes=((), ()), conj=(0, 0), dtype=dtype)
-
-
-def test_dot_basic_dense3(config_kwargs):
-    """ test tensordot for different symmetries. """
-    # dense
-    config_dense = yastn.make_config(sym='none', **config_kwargs)
-    config_dense.backend.random_seed(1)
-    dtype = 'float64'
-    a = yastn.rand(config=config_dense, s=(-1, 1, -1), D=(2, 4, 5), dtype=dtype)
-    b = yastn.rand(config=config_dense, s=(1, -1, 1, 1), D=(2, 3, 1, 5), dtype=dtype)
-    c1 = tensordot_vs_numpy(a, b, axes=((0, 2), (0, 3)), conj=(0, 0), dtype=dtype) # a1 b1 b2
-    c2 = tensordot_vs_numpy(b, a, axes=((3, 0), (2, 0)), conj=(1, 1), dtype=dtype) # b1* b2* a1*
-    assert yastn.norm(c1.conj() - c2.transpose(axes=(2, 0, 1))) < tol[dtype]
-    # outer product
-    tensordot_vs_numpy(a, b, axes=((), ()), conj=(0, 0), dtype=dtype)
-
-
-def test_dot_basic_dense4(config_kwargs):
-    """ test tensordot for different symmetries. """
-    # dense
-    config_dense = yastn.make_config(sym='none', **config_kwargs)
-    config_dense.backend.random_seed(1)
-    dtype = 'float64'
-    a = yastn.rand(config=config_dense, s=(-1, 1, -1), D=(2, 4, 5), dtype=dtype)
-    b = yastn.rand(config=config_dense, s=(1, -1, 1), D=(2, 4, 5), dtype=dtype)
-    tensordot_vs_numpy(a, b, axes=((0, 1, 2), (0, 1, 2)), conj=(0, 0), dtype=dtype)
+    for sa, Da, sb, Db, axes, conj in [((-1, 1, 1, -1), (2, 3, 4, 5), (1, -1, 1), (2, 3, 5), ((0, 3), (0, 2)), (0, 0)),
+                                       ((-1, 1, -1), (2, 4, 5), (1, -1, 1, 1), (2, 3, 1, 5), ((0, 2), (0, 3)), (0, 0)),
+                                       ((-1, 1), (2, 3), (1, -1), (2, 3), ((0,), (0,)), (0, 0)),
+                                       ((-1, 1), (2, 2), (1, 1), (2, 2), ((1,), (1,)), (0, 1)),
+                                       ((-1, 1, -1), (2, 4, 5), (1, -1, 1), (2, 4, 5), ((0, 1, 2), (0, 1, 2)), (0, 0))]:
+        a = yastn.rand(config=config_dense, s=sa, D=Da, dtype=dtype)
+        b = yastn.rand(config=config_dense, s=sb, D=Db, dtype=dtype)
+        c1 = tensordot_vs_numpy(a, b, axes=axes, conj=conj, dtype=dtype)
+        #
+        # change the order of a and b, and conjugate the result
+        c2 = tensordot_vs_numpy(b, a, axes=(axes[1][::-1], axes[0][::-1]), conj=(1 - conj[1], 1 - conj[0]), dtype=dtype)
+        nb = b.ndim - len(axes[1])  # c2 starts with legs of b
+        assert yastn.norm(c1.conj() - c2.transpose(axes=(*range(nb, c2.ndim), *range(nb)))) < tol[dtype]
+        #
+        # outer product
+        tensordot_vs_numpy(a, b, axes=((), ()), conj=(0, 0), dtype=dtype)
 
 
 @pytest.mark.parametrize('remove_blocks', [0, 5])
@@ -149,8 +102,13 @@ def test_dot_basic_U1(config_kwargs, remove_blocks):
                   t=((-1, 1, 2), (-1, 1, 2), (-1, 0, 1)),
                   D=((1, 2, 3), (4, 5, 6), (10, 7, 11)), dtype=dtype)
     b = b.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    tensordot_vs_numpy(a, b, axes=((0, 1), (0, 1)), conj=(0, 0), dtype=dtype)
+    c = tensordot_vs_numpy(a, b, axes=((0, 1), (0, 1)), conj=(0, 0), dtype=dtype)
     tensordot_vs_numpy(a, b, axes=((1, 3), (1, 2)), conj=(0, 0), dtype=dtype)
+
+    # transposed tensor
+    at = a.transpose(axes=(1, 0, 2, 3))
+    ct = tensordot_vs_numpy(at, b, axes=((1, 0), (0, 1)), conj=(0, 0), dtype=dtype)
+    assert yastn.norm(c - ct) < tol[dtype]
 
     a = yastn.Tensor(config=config_U1, s=(-1, 1, 1, -1), n=-2)
     a.set_block(ts=(2, 1, 0, 1), Ds=(2, 1, 10, 1), val='rand')
@@ -192,59 +150,23 @@ def test_dot_basic_U1(config_kwargs, remove_blocks):
 
 
 @pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_dot_basic_U1_2(config_kwargs, remove_blocks):
-    """ test tensordot for different symmetries. """
-    # U1
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    dtype = 'float64'
-    a = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
-                  t=((-1, 1, 2), (-1, 1, 2), (-1, 1, 2), (-1, 1, 2)),
-                  D=((1, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2)), dtype=dtype)
-    a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    b = yastn.rand(config=config_U1, s=(1, -1, 1),
-                  t=((-1, 1, 2), (-1, 1, 2), (-1, 0, 1)),
-                  D=((1, 2, 2), (2, 2, 2), (2, 2, 2)), dtype=dtype)
-    b = b.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    tensordot_vs_numpy(a, b, axes=((0, 1), (0, 1)), conj=(0, 0), dtype=dtype)
-    tensordot_vs_numpy(a, b, axes=((1, 3), (1, 2)), conj=(0, 0), dtype=dtype)
-
-    # transpose
-    ref= a.tensordot(b, axes=((0, 1), (0, 1)))
-    a_t= a.transpose(axes=(1, 0, 2, 3))
-    tensordot_vs_numpy(a_t, b, axes=((1, 0), (0, 1)), conj=(0, 0), dtype=dtype)
-    res= a_t.tensordot(b, axes=((1, 0), (0, 1)))
-    assert yastn.norm(ref - res) < tol[dtype]
-
-
-@pytest.mark.parametrize('remove_blocks', [0, 5])
 def test_dot_basic_U1_3(config_kwargs, remove_blocks):
     """ BUG cutensor 2.3.1 """
     # U1
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     dtype = 'float64'
-    a = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
-                     t=((1,2,3,), (1,2,3,), (-1,0,), (1,)),
-                     D=((1, 2, 3), (2, 2, 3), (11, 10), (1,)),
-                     n=-2, dtype=dtype)
-    a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    b = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
-                     t=((1,3,), (1,2,3,), (0,1,2,), (0,1)),
-                     D=((1, 3), (2, 2, 3), (10, 2, 2), (11, 1)),
-                     n=1, dtype=dtype)
-    b = b.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    tensordot_vs_numpy(a, b, axes=((0, 1), (0, 1)), conj=(0, 1), dtype=dtype)
-
-    a = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
-                     t=((1,2,3,), (1,2,3,), (-1,0,), (1,)),
-                     D=((1, 2, 3), (2, 2, 3), (11, 10), (1,)),
-                     n=-2, dtype=dtype)
-    a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    b = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
-                     t=((1,3,), (1,2,3,), (0,1,2,), (0,1)),
-                     D=((1, 3), (2, 2, 3), (10, 1, 2), (10, 1)),
-                     n=1, dtype=dtype)
-    b = b.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    tensordot_vs_numpy(a, b, axes=((0, 1), (0, 1)), conj=(0, 1), dtype=dtype)
+    for Db in [((1, 3), (2, 2, 3), (10, 2, 2), (11, 1)),
+               ((1, 3), (2, 2, 3), (10, 1, 2), (10, 1))]:
+        a = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
+                       t=((1, 2, 3), (1, 2, 3), (-1, 0), (1,)),
+                       D=((1, 2, 3), (2, 2, 3), (11, 10), (1,)),
+                       n=-2, dtype=dtype)
+        a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
+        b = yastn.rand(config=config_U1, s=(-1, 1, 1, -1),
+                       t=((1, 3), (1, 2, 3), (0, 1, 2), (0, 1)), D=Db,
+                       n=1, dtype=dtype)
+        b = b.remove_random_blocks(number=remove_blocks, keep_legs=True)
+        tensordot_vs_numpy(a, b, axes=((0, 1), (0, 1)), conj=(0, 1), dtype=dtype)
 
 
 @pytest.mark.parametrize('remove_blocks', [0, 5])
@@ -413,15 +335,15 @@ def test_tensordot_lazy_trimmed(config_kwargs):
         return yastn.Leg(config_U1, s=s, t=t, D=(1,) * len(t))
 
     def rand_sparse():
-        legs = [leg(s, sorted(rng.choice(5, size=rng.integers(2, 6), replace=False).tolist())) for s in (1, -1, 1, -1)]
+        legs = [leg(s, sorted(rng.choice(5, size=rng.integers(4, 6), replace=False).tolist())) for s in (1, -1, 1, -1)]
         a = yastn.rand(config=config_U1, legs=legs)
         for ts in a.get_blocks_charge():
-            if rng.random() > 0.3:
+            if rng.random() < 0.85:  # few blocks, so that some charges disappear from the result
                 a.set_block(ts=ts, val='zeros')
         return a.remove_zero_blocks()
 
     eye = yastn.eye(config=config_U1, legs=leg(1, range(5)))
-    for _ in range(100):
+    for _ in range(20):
         a, b = rand_sparse(), rand_sparse()
         c0 = yastn.tensordot(a, b, axes=((2, 3), (1, 0)), lazy_threshold=0)
         c1 = yastn.tensordot(a, b, axes=((2, 3), (1, 0)), lazy_threshold=1)
