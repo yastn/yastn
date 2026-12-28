@@ -321,8 +321,12 @@ def test_hard_dot_sparse(config_kwargs):
     leg = aa.get_legs(0)
     xx = yastn.rand(config=aa.config, legs=[leg, leg.conj()])
 
-    yastn.tensordot(xx, aa, axes=(1, 0))
-    yastn.tensordot(xx.conj(), aa, axes=(0, 0))
+    xa = yastn.tensordot(xx, aa, axes=(1, 0))
+    ref = yastn.tensordot(xx.unfuse_legs(axes=1), a, axes=((1, 2), (1, 0)))
+    assert yastn.norm(xa - ref) < tol
+    xa = yastn.tensordot(xx.conj(), aa, axes=(0, 0))
+    ref = yastn.tensordot(xx.conj().unfuse_legs(axes=0), a, axes=((0, 1), (1, 0)))
+    assert yastn.norm(xa - ref) < tol
 
     c = yastn.tensordot(a.conj(), b, axes=((0, 1), (0, 1)))
     cc = yastn.tensordot(aa.conj(), bb, axes=(0, 0))
@@ -405,7 +409,7 @@ def _test_fuse_mix(a):
     mha = ha.fuse_legs(axes=((1, 0), 4, (3, 2)), mode='meta')
     assert mha.trans == (1, 0, 4, 3, 2)
     assert mha.mfs == ((2, 1, 1), (1,), (2, 1, 1))
-    assert umha.is_consistent()
+    assert mha.is_consistent()
     #
     umha = mha.unfuse_legs(axes=(0, 1, 2))
     assert umha.trans == (1, 0, 4, 5, 3, 2)
@@ -677,67 +681,34 @@ def test_fuse_hard_dense(config_kwargs):
 
 
 @torch_test
-@pytest.mark.exclude_fusion_scatter_tiled
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
 @pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_transpose_and_merge_backward(config_kwargs, remove_blocks):
-    import torch
-    # U1
+def test_fuse_unfuse_backward(config_kwargs, remove_blocks, dtype):
+    """
+    Gradients of fuse_legs and unfuse_legs.
+
+    Both operations only change positions of elements, hence the gradient of vdot(f(b), f(a)) over a is equal to b.
+    """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     legs = [yastn.Leg(config_U1, s=-1, t=(-1, 1, 2), D=(1, 2, 3)),
             yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(4, 5, 6)),
             yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(3, 8, 9)),
             yastn.Leg(config_U1, s=-1, t=(-1, 1, 2), D=(3, 11, 12))]
-    a = yastn.rand(config=config_U1, legs=legs)
+    a = yastn.rand(config=config_U1, legs=legs, dtype=dtype)
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
+    b = yastn.rand_like(a)
 
-    b = yastn.fuse_legs(a, axes=((0, 1), 2, 3), mode='hard')
+    def fuse(x):
+        return x.fuse_legs(axes=((0, 2), 1, 3), mode='hard')
 
-    target_block = (1, 1, -1, -1)
-    if target_block in a:  # can be removed by remove_blocks
-        target_block_size = a[target_block].size()
+    def fuse_unfuse(x):
+        return x.fuse_legs(axes=((3, 0, 1), 2), mode='hard').unfuse_legs(axes=0)
 
-        def test_f(block):
-            a.set_block(ts=target_block, val=block)
-            tmp_a = yastn.fuse_legs(a, axes=((0, 1), 2, 3), mode='hard')
-            ab = yastn.vdot(b, tmp_a)
-            return ab
-
-        op_args = (torch.randn(target_block_size, dtype=a.get_dtype(),requires_grad=True),)
-        test = torch.autograd.gradcheck(test_f, op_args, eps=1e-6, atol=1e-4, check_undefined_grad=False)  # TODO check_undefined_grad=True
-        assert test
-
-
-@torch_test
-@pytest.mark.exclude_fusion_scatter_tiled
-@pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_unmerge_backward(config_kwargs, remove_blocks):
-    import torch
-    # U1
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    legs = [yastn.Leg(config_U1, s=-1, t=(-1, 1, 2), D=(1, 2, 3)),
-            yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(4, 5, 6)),
-            yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(3, 8, 9)),
-            yastn.Leg(config_U1, s=-1, t=(-1, 1, 2), D=(3, 11, 12))]
-    a = yastn.rand(config=config_U1, legs=legs)
-    a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-
-    b = yastn.fuse_legs(a, axes=(0, (1, 2), 3), mode='hard')
-
-    target_block = (1, 1, -1, -1)
-    if target_block in a:  # can be removed by remove_blocks
-        target_block_size = a[target_block].size()
-
-        def test_f(block):
-            a.set_block(ts=target_block, val=block)
-            tmp_a = yastn.fuse_legs(a, axes=((0, 1, 2), 3), mode='hard')
-            tmp_a = yastn.unfuse_legs(tmp_a, axes=0)
-            tmp_a = yastn.fuse_legs(tmp_a, axes=(0, (1, 2), 3), mode='hard')
-            ab = yastn.vdot(b, tmp_a)
-            return ab
-
-        op_args = (torch.randn(target_block_size, dtype=a.get_dtype(), requires_grad=True),)
-        test = torch.autograd.gradcheck(test_f, op_args, eps=1e-6, atol=1e-4, check_undefined_grad=False)  # TODO check_undefined_grad=True
-        assert test
+    for f in (fuse, fuse_unfuse):
+        c = a.clone().detach()
+        c.requires_grad_(True)
+        yastn.vdot(f(b), f(c)).real.backward()
+        assert yastn.norm(c.grad() - b) < tol
 
 
 @pytest.mark.parametrize('remove_blocks', [0, 5])
@@ -773,59 +744,42 @@ def test_leg_product(config_kwargs, remove_blocks):
 
 
 def test_initialize_eye(config_kwargs):
+    """ eye() for legs resulting from nested hard fusions. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    legs = [yastn.Leg(config_U1, s=-1, t=(-1, 1, 2), D=(1, 2, 3)),
-            yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(4, 5, 6)),
-            yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(3, 8, 9)),
-            yastn.Leg(config_U1, s=-1, t=(-1, 1, 2), D=(3, 11, 12))]
+    legs = [yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 2, 1)),
+            yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 2)),
+            yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 4, 3)),
+            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 3, 1))]
     a = yastn.rand(config=config_U1, legs=legs)
     b = a.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
     c = b.fuse_legs(axes=(0, (1, 2)), mode='hard')
-
-    leg = c.get_legs(axes=1)
-    e = yastn.eye(a.config, legs=leg.conj(), isdiag=False)
-
+    leg = c.get_legs(axes=1).conj()
+    #
+    # legs with opposite signatures; identity
+    e = yastn.eye(config_U1, legs=leg, isdiag=False)
     assert e.isdiag is False
     assert (c - c @ e).norm() < tol
-
-    e = e.unfuse_legs(axes=(0, 1))
-    e = e.unfuse_legs(axes=(0, 2))
-    legse = e.get_legs()
-    assert legse[0].conj() == legs[1] == legse[3]
-    assert legse[1].conj() == legs[2] == legse[4]
-    assert legse[2].conj() == legs[3] == legse[5]
+    #
+    e = e.unfuse_legs(axes=(0, 1)).unfuse_legs(axes=(0, 2))
+    assert e.get_legs() == (*(l.conj() for l in legs[1:]), *legs[1:])
     aa = yastn.tensordot(a, e, axes=((1, 2, 3), (0, 1, 2)))
     assert (a - aa).norm() < tol
-
-    leg = a.get_legs(axes=0)
-    e = yastn.eye(a.config, legs=[leg, leg], isdiag=False)
-    assert e.get_shape() == (3, 3)
-    assert yastn.vdot(e, e) == 2
-
-    with pytest.raises(yastn.YastnError):
-        c = b.fuse_legs(axes=(0, (1, 2)), mode='meta')
-        leg = c.get_legs(axes=1)
-        e = yastn.eye(a.config, legs=leg.conj(), isdiag=False)
-        # eye does not support 'meta'-fused legs
-
-    # eye with (+1, +1) fused signature
-    legs = [yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 2, 1)),
-            yastn.Leg(config_U1, s=1,  t=(-1, 0, 1), D=(2, 3, 2)),
-            yastn.Leg(config_U1, s=1,  t=(-1, 0, 1), D=(2, 3, 2)),
-            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(2, 3, 2))]
-    a = yastn.rand(config=config_U1, legs=legs)
-    b = a.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
-    c = b.fuse_legs(axes=(0, (1, 2)), mode='hard')
-
-    leg = c.get_legs(axes=1).conj()
-    d = yastn.eye(a.config, legs=[leg, leg], isdiag=False)
-    e = c @ d
-
+    #
+    # legs with the same signature; equivalent to flip_charges on all fused legs
+    e = yastn.eye(config_U1, legs=[leg, leg], isdiag=False)
     af = a.flip_charges(axes=(1, 2, 3))
-    bf = af.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
-    ef = bf.fuse_legs(axes=(0, (1, 2)), mode='hard')
+    cf = af.fuse_legs(axes=(0, (1, 2), 3), mode='hard').fuse_legs(axes=(0, (1, 2)), mode='hard')
+    assert (c @ e - cf).norm() < tol
+    #
+    # not fused legs with the same signature; only charges -1 and 1 have a match
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(1, 2, 3))
+    e = yastn.eye(config_U1, legs=[leg, leg], isdiag=False)
+    assert e.get_shape() == (3, 3)
+    assert abs(yastn.vdot(e, e) - 2) < tol
 
-    assert (e - ef).norm() < tol
+    leg = b.fuse_legs(axes=(0, (1, 2)), mode='meta').get_legs(axes=1)
+    with pytest.raises(yastn.YastnError, match="does not support 'meta'-fused legs"):
+        yastn.eye(config_U1, legs=leg.conj(), isdiag=False)
 
 
 @pytest.mark.parametrize('default_fusion', ['hard', 'meta'])
@@ -903,4 +857,4 @@ def test_initialize_eye_fused_legs_charges(config_kwargs):
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])
