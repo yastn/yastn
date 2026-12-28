@@ -557,6 +557,34 @@ def test_unroll_leg_without_charges(config_kwargs, sym):
         assert result.item() == 0
 
 
+def test_contract_with_unroll_special_tensors(config_kwargs):
+    """ networks with a single tensor, tensors without legs, and tensors without charges. """
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    d = yastn.rand(config=cfg, legs=leg, isdiag=True)
+    x = yastn.rand(config=cfg, legs=())
+    e = yastn.Tensor(config=cfg, s=(1, -1))  # no charges on its legs
+    networks = [((a, 'ij', 'ji'), [(-1, -0)]),
+                ((d, 'ij', 'ij'), [(-0, -1)]),
+                ((x, '', ''), [()]),
+                ((x, '', x, '', ''), [(), ()]),
+                ((x, '', a, 'ij', 'ij'), [(), (-0, -1)]),
+                ((a, 'ij', x, '', a, 'jk', x, '', 'ik'), [(-0, 1), (), (1, -1), ()]),
+                ((a, 'ij', a, 'jk', a, 'kl', e, 'mn', 'ilmn'), [(-0, 1), (1, 2), (2, -1), (-2, -3)]),
+                ((a, 'ij', a, 'jk', e, 'kl', a, 'lm', a, 'mn', 'in'), [(-0, 1), (1, 2), (2, 3), (3, 4), (4, -1)])]
+    for args, inds in networks:
+        expected = yastn.ncon(args[:-1:2], inds)
+        labels = sorted(set(''.join(args[1::2])))
+        for unroll in [None, {}] + [{label: size} for label in labels for size in (1, 100)]:
+            for kwargs in [{}, {'optimizer': 'greedy'}, {'per_combo_path': True}]:
+                result = yastn.contract_with_unroll(*args, unroll=unroll, **kwargs)
+                assert result.is_consistent()
+                assert result.isdiag == expected.isdiag
+                assert result.get_legs() == expected.get_legs()
+                assert (result - expected).norm() < tol
+
+
 def test_unroll_slices_from_other_leg(config_kwargs):
     """ Slices of a contracted leg have to cover only charges that appear in both tensors. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)

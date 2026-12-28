@@ -965,6 +965,8 @@ def _convert_path_to_ncon_args(*args, optimize, swap=None):
     if isinstance(path, str):
         raise YastnError(f"optimize should be a contraction path; use optimizer={path!r} to select "
                          "an algorithm of path search.")
+    if len(args) == 3 and [tuple(p) for p in path] == [(0,)]:  # opt_einsum has a single step also for a single tensor
+        path= []
 
     # args is either, case I, an interleaved sequence of tensors and index groups (Sequence[Hashable])
     # or, case II, there is a single extra index group at the end specifying output indices
@@ -1210,7 +1212,8 @@ def _get_contraction_path_cached(
         dp_kwargs = {**default_optimizer_kwargs.get("dp", {}), **dict(optimizer_kwargs)}
         optimizer = oe.DynamicProgramming(**dp_kwargs)
 
-    in_shapes = shapes[:-1]
+    # Optimizers of opt_einsum do not support dimension 0 (leg without charges): the naive cost would be 0.
+    in_shapes = tuple(tuple(max(D, 1) for D in shape) for shape in shapes[:-1])
     path = kwargs.pop("path", None)
     kwargs.pop("shapes", False)
     if not path:
@@ -1257,10 +1260,9 @@ def _get_contraction_path_info(path, *operands, **kwargs):
     shapes = kwargs.pop("shapes", False)
     use_blas = kwargs.pop("use_blas", True)
 
-    # Python side parsing
-    input_subscripts, output_subscript, operands = oe.parser.parse_einsum_input(
-        operands
-    )
+    # The expression is explicit; see _preprocess_interleaved_to_expr_and_shapes
+    input_subscripts, output_subscript = operands[0].split("->")
+    operands = operands[1:]
 
     # Build a few useful list and sets
     input_list = input_subscripts.split(",")
