@@ -198,17 +198,17 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
             * ``"lowrank"`` default policy for partial SVD.
                 On NumPy backend uses ``block_arnoldi``. On torch backend uses ``block_arnoldi``.
             * ``"randomized"`` randomized SVD up to desired size in each block. Requires providing ``k_block`` in ``kwargs``.
-                Requires torch backend and uses ``torch.svd_lowrank``.
+                Requires torch backend and uses ``torch.svd_lowrank``. Its arguments ``q`` (number of random vectors;
+                by default, twice the number of requested singular values) and ``niter`` can be provided in ``kwargs``.
             * ``"block_arnoldi"`` partial SVD using scipy's svds arnoldi method. Requires providing ``k_block`` in ``kwargs``.
             * ``"block_propack"`` partial SVD using scipy's svds propack method. Requires providing ``k_block`` in ``kwargs``.
-
-        kwargs will be passed to those functions for non-default settings.
 
     thresh: float
         For ``policy='block_arnoldi'`` or ``policy='block_propack'``, this sets the
         threshold on the minimal block size for applying a partial SVD solver instead of a full SVD.
         The default is ``thresh=0.1``. If for a matrix of size :math:`N \times N`
         ``N * thresh`` is smaller than the requested number of singular triples, a full SVD is applied.
+        Can also be provided as ``svds_thresh``, which takes precedence.
 
     fix_signs: bool
         Whether or not to fix phases in `U` and `V`,
@@ -304,7 +304,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     elif policy == 'randomized': # always computes partial U and V
         Udata, Sdata, Vdata = a.config.backend.svd_randomized(data, meta, sizes, **kwargs)
     elif compute_uv and policy in ['block_arnoldi', 'block_propack']:
-        thresh = kwargs.get('svds_thresh', 0.1)
+        thresh = kwargs.get('svds_thresh', thresh)
         if policy == 'block_arnoldi':
             solver = 'arpack'
         elif policy == 'block_propack':

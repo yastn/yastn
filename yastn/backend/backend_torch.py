@@ -422,8 +422,8 @@ def svd_randomized(data, meta, sizes, q=None, niter=3, **kwargs):
     Vdata = torch.zeros((sizes[2],), dtype=data.dtype, device=data.device)
     for slo, Do, slU, DU, slS, slV, DV in meta:
         k = slS.stop - slS.start
-        q = max(k, min(2 * k, *Do))
-        U, S, V = torch.svd_lowrank(data[slo].view(Do), q=q, niter=niter)
+        q_block = min(max(k, 2 * k if q is None else q), *Do)
+        U, S, V = torch.svd_lowrank(data[slo].view(Do), q=q_block, niter=niter)
         Udata[slU].reshape(DU)[:] = U[:,:k]
         Sdata[slS] = S[:k]
         Vdata[slV].reshape(DV)[:] = V[:,:k].t().conj()

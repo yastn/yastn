@@ -369,9 +369,9 @@ def svds_scipy(data, meta, sizes, thresh=None, solver='arpack', **kwargs):
     for (sl, D, slU, DU, slS, slV, DV) in meta:
         k = slS.stop - slS.start
         # Is block too small for iterative svd ?
-        # TODO user defined threshold
-        # the second condition is heuristic estimate when performing dense svd should be faster.
-        if (k < min(D) - 1 and D[0] * D[1] > 5000) or (thresh is not None and min(D) * thresh > k):
+        # Without thresh, use heuristic estimate when performing dense svd should be faster.
+        use_partial = D[0] * D[1] > 5000 if thresh is None else min(D) * thresh >= k
+        if use_partial and k < min(D) - 1:  # arpack requires k < ncv < min(D)
             if solver == 'arpack':
                 try:
                     U, S, V = scipy.sparse.linalg.svds(data[sl].reshape(D), k=k, ncv=min(5 * k, min(D) - 1),

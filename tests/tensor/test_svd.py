@@ -18,6 +18,7 @@ import os
 from itertools import product
 import numpy as np
 import pytest
+import scipy.sparse.linalg
 import yastn
 
 tol = 1e-10  #pylint: disable=invalid-name
@@ -282,6 +283,73 @@ def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
         assert l0 == l1
         assert yastn.norm(S0 - S1) < tol
         assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < tol
+
+
+@pytest.mark.parametrize('policy', ['block_arnoldi', 'block_propack'])
+@pytest.mark.parametrize('name', ['thresh', 'svds_thresh'])
+def test_svd_partial_thresh(config_kwargs, monkeypatch, policy, name):
+    """Partial solver is used in blocks where min(D) * thresh is not smaller than the number of requested singular values."""
+    solved = []  # sizes of blocks where the partial solver was used
+    svds = scipy.sparse.linalg.svds
+
+    def recording_svds(A, *args, **kwargs):
+        solved.append(min(A.shape))
+        return svds(A, *args, **kwargs)
+
+    monkeypatch.setattr(scipy.sparse.linalg, 'svds', recording_svds)
+
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2, 3), D=(3, 4, 16, 80))
+    a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
+    # fix the singular values; partial solvers can be unstable for random matrices.
+    U, S, V = yastn.svd(a)
+    S = yastn.exp(-S)
+    a = U @ (S / S.norm()) @ V
+
+    U0, S0, V0 = yastn.svd_with_truncation(a, D_block=3)
+    for kwargs, expected in [({}, [80]),  # default thresh=0.1
+                             ({name: 0}, []),
+                             ({name: 0.01}, []),
+                             ({name: 0.25}, [16, 80])]:
+        solved.clear()
+        U1, S1, V1 = yastn.svd_with_truncation(a, D_block=3, policy=policy, **kwargs)
+        assert sorted(solved) == expected
+        assert yastn.norm(S0 - S1) < tol
+        assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < 1e-6  # singular vectors from propack are less accurate
+
+    # full SVD is used if all singular values are requested; arpack solver cannot provide them.
+    solved.clear()
+    U1, S1, V1 = yastn.svd(a, D_block=3, policy=policy, **{name: 1})
+    assert 3 not in solved and {16, 80} <= set(solved)
+    assert yastn.norm(S0 - S1) < tol
+    assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < 1e-6
+
+
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.svd_lowrank().")
+def test_svd_randomized_q(config_kwargs, monkeypatch):
+    """Argument q sets the number of random vectors, within limits set by the block and the number of singular values."""
+    import torch
+    used = {}  # q used for each size of a block
+    svd_lowrank = torch.svd_lowrank
+
+    def recording_svd_lowrank(A, q=6, niter=2, M=None):
+        used[min(A.shape)] = q
+        return svd_lowrank(A, q=q, niter=niter, M=M)
+
+    monkeypatch.setattr(torch, 'svd_lowrank', recording_svd_lowrank)
+
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2), D=(2, 5, 30))
+    a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
+    for kwargs, expected in [({}, {2: 2, 5: 5, 30: 6}),  # default is twice the number of singular values
+                             ({'q': 10}, {2: 2, 5: 5, 30: 10}),
+                             ({'q': 4}, {2: 2, 5: 4, 30: 4}),
+                             ({'q': 1}, {2: 2, 5: 3, 30: 3}),
+                             ({'q': 100}, {2: 2, 5: 5, 30: 30})]:
+        used.clear()
+        S = yastn.svd(a, D_block=3, policy='randomized', **kwargs)[1]
+        assert used == expected
+        assert S.get_legs(axes=0).D == (2, 3, 3)
 
 
 @pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False)
