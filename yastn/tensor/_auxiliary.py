@@ -87,6 +87,10 @@ class HashedMask:
             return self._arr is other._arr
         return np.array_equal(self._arr, other._arr)
 
+    def __reduce__(self):
+        # hash depends on the process; pickle only the mask, and recalculate the hash when loading
+        return type(self), (self._arr,)
+
 
 class _struct(NamedTuple):
     legs: tuple = ()  # tuple[LegBasic]

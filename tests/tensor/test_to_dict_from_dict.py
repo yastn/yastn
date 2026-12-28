@@ -15,9 +15,13 @@
 # ==============================================================================
 """ Tensor.to_dict() Tensor.from_dict() """
 import os
+import pickle
+import subprocess
+import sys
 import numpy as np
 import pytest
 import yastn
+from yastn.tensor._auxiliary import HashedMask
 
 tol = 1e-12
 
@@ -430,6 +434,20 @@ def test_to_dict_exceptions(config_kwargs):
         b = yastn.Tensor(config=config_U1, s=(-1, 1, 1, 1))
         b.set_block(ts=(2, 0, 1, 1), Ds=(2, 3, 3, 4))
         _ = b.to_dict(meta=a_meta)
+
+
+def test_pickle_mask_between_processes():
+    """ hash of bytes differs between processes; a mask from another process has to equal the same mask made here """
+    masks = [HashedMask([True, False, True]), HashedMask(None)]
+    code = ("import pickle, sys; from yastn.tensor._auxiliary import HashedMask; "
+            "sys.stdout.buffer.write(pickle.dumps([HashedMask([True, False, True]), HashedMask(None)]))")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(yastn.__file__)))
+    env = {**os.environ, 'PYTHONHASHSEED': '1', 'PYTHONPATH': root + os.pathsep + os.environ.get('PYTHONPATH', '')}
+    out = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, check=True).stdout
+    for received, mask in zip(pickle.loads(out), masks):
+        assert received == mask
+        assert hash(received) == hash(mask)
+    assert not pickle.loads(out)[0].array.flags.writeable
 
 
 if __name__ == '__main__':

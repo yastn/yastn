@@ -89,7 +89,7 @@ def test_remove_random_blocks_no_blocks(config_kwargs, keep_legs):
     for x in (yastn.Tensor(config=config_U1, s=(1, -1)),  # new tensor
               yastn.Tensor(config=config_U1, s=(1, -1), isdiag=True),
               yastn.Tensor(config=config_U1, s=(), n=1),  # scalar; charge does not allow for any block
-              yastn.Tensor(config=config_U1, s=(1, -1)).trace(),  # scalar without blocks
+              yastn.Tensor(config=config_U1, s=(1, -1)).trace(lazy_threshold=1),  # scalar without blocks
               a.remove_random_blocks(number=100, keep_legs=False),  # all blocks got removed
               (0 * a).remove_zero_blocks()):
         assert x.size == 0
