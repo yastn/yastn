@@ -962,7 +962,8 @@ def _resolve_bad_swaps(swaps, edges, nlegs, aux_pairs, ten1, ten2, axes1, axes2)
     for key in sorted(z2):
         sides = []
         for e in key:
-            sides.append(marker[e] if e in marker else [list(tl) for tl in edge_endpoints[e]])
+            # a new list for each swap, as the planner shifts legs in place
+            sides.append([list(tl) for tl in (marker[e] if e in marker else edge_endpoints[e])])
         remaining.append(sides)
     return commands, remaining, psplit
 

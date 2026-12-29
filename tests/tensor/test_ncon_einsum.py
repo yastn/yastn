@@ -18,6 +18,7 @@ import re
 import signal
 import warnings
 import sys
+from itertools import combinations
 import numpy as np
 import pytest
 import yastn
@@ -393,7 +394,7 @@ def test_ncon_einsum_swaps(config_kwargs, remove_blocks):
         assert (y - r).norm() <= tol * r.norm()
 
 
-# The one network here whose swaps no drawing of the network produces, kept to exercise the parity
+# A small network whose swaps no drawing of the network produces, kept to exercise the parity
 # gadget and the warning it raises.  Edge 5 lies on the cycle C-5-D-6, so a closed curve crossing
 # it must cross edge 6 as well: swap (1, 5) alone is not the crossing set of any picture.  The
 # smallest drawable sets containing (1, 5) hold three crossings, e.g. ((1, 3), (1, 5), (1, 6)), and
@@ -538,6 +539,95 @@ def test_ncon_no_hang_regression(config_kwargs):
     va = yastn.ncon(ts, inds, swap=swap, order=order_hang)
     vb = yastn.ncon(ts, inds, swap=swap, order=order_plain)
     assert (va - vb).norm().item() < 1e-10 * max(float(va.norm().item()), 1e-30)
+
+
+def _assert_ncon_equals_dense(config, inds, swap, order, charges, legs):
+    """
+    Compare ncon of random tensors with np.einsum, for a symmetry with a single fermionic charge.
+
+    In np.einsum, each swap is an extra matrix with -1 for two odd charges.  legs = {label: Leg with s=1}.
+    """
+    ts, args, seen = [], [], set()
+    for ind, n in zip(inds, charges):
+        ll = [legs[i].conj() if i in seen or i in ind[:k] else legs[i] for k, i in enumerate(ind)]
+        seen.update(ind)
+        ts.append(yastn.rand(config=config, n=n, legs=ll))
+        args += [ts[-1].to_numpy(legs=dict(enumerate(ll))), [i % 52 for i in ind]]  # np.einsum takes labels 0, ..., 51
+    odd = {i: np.repeat([t[0] % 2 for t in leg.t], leg.D) for i, leg in legs.items()}
+    for i, j in swap:
+        args += [1 - 2 * np.outer(odd[i], odd[j]), [i % 52, j % 52]]
+    out = sorted((i for i in legs if i <= 0), reverse=True)
+    ref = np.einsum(*args, [i % 52 for i in out], optimize=True)
+    r = yastn.ncon(ts, inds, swap=swap, order=order)
+    assert r.is_consistent()
+    r = r.to_numpy(legs={n: legs[i] for n, i in enumerate(out)}) if out else r.item()
+    assert np.max(abs(r - ref)) < tol * max(1, np.max(abs(ref))), (inds, swap, order, charges)
+
+
+def _random_network(rng, ntensors=4, nbonds=9):
+    """
+    Random network with swaps and order of contraction, which often needs parity gadgets.
+
+    A bond crossing a random subset of legs is likely to need a gadget if the network has many loops,
+    so there are more bonds than tensors.  Half of the orders keep together bonds between the same tensors,
+    as a single step with a few gadgets has to contract a few bonds.
+    """
+    inds = [[] for _ in range(ntensors)]
+    for bond in range(1, nbonds + 1):
+        for n in rng.integers(ntensors, size=2):  # n can repeat, which gives a trace
+            inds[n].append(bond)
+    inds[rng.integers(ntensors)].append(0)
+    inds = [tuple(int(i) for i in rng.permutation(ind)) for ind in inds if ind]
+    density = rng.choice([0.1, 0.5])
+    swap = [pair for pair in combinations(range(nbonds + 1), 2) if rng.random() < density]
+    order = [int(i) for i in rng.permutation(nbonds) + 1]
+    if rng.random() < 0.5:
+        order = sorted(order, key=lambda i: [i in ind for ind in inds])
+    return inds, swap, order
+
+
+@pytest.mark.filterwarnings("ignore:ncon. .* cannot be removed by jump moves")
+def test_ncon_swaps_vs_dense(config_kwargs):
+    """
+    Networks with random swaps agree with dense np.einsum.
+
+    Planning is much cheaper than contracting: plan many networks, and contract a few for each kind of step.
+    """
+    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
+    rng = np.random.default_rng(seed=0)  # the same networks in each run
+    # jump moves; steps with one gadget; steps with two or more gadgets
+    counts = {'parity_sign': 0, ('tensordot_psplit', 1): 0, ('tensordot_psplit', 2): 0,
+              ('trace_psplit', 1): 0, ('trace_psplit', 2): 0}
+    for _ in range(5000):  # ~500 are enough
+        inds, swap, order = _random_network(rng)
+        kinds = {(c[0], min(len(c[-1]), 2)) if c[0].endswith('_psplit') else c[0] for c in _plan(inds, swap, order)}
+        kinds = kinds & set(counts)
+        if all(counts[kind] >= 10 for kind in kinds):
+            continue
+        for kind in kinds:
+            counts[kind] += 1
+        legs = {}
+        for i in range(10):  # some legs have only even or only odd charges
+            t = [(0, 1), (0,), (1,)][rng.choice(3, p=[0.8, 0.1, 0.1])]
+            legs[i] = yastn.Leg(config_Z2, s=1, t=t, D=[1 + x for x in t])
+        _assert_ncon_equals_dense(config_Z2, inds, swap, order, rng.integers(2, size=len(inds)).tolist(), legs)
+        if min(counts.values()) >= 10:
+            break
+    assert min(counts.values()) >= 10, counts
+
+
+@pytest.mark.filterwarnings("ignore:ncon. .* cannot be removed by jump moves")
+def test_ncon_gadget_with_two_swaps(config_kwargs):
+    """ Bond 3 needs a gadget which is crossed by legs 0 and 1, and is moved by the later trace of bond 4. """
+    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
+    inds, swap, order = [(2, 0), (3, 4, 4, 5, 3), (2,), (1, 5, 1)], [(0, 3), (1, 3)], (1, 3, 2, 4, 5)
+    legs = {i: yastn.Leg(config_Z2, s=1, t=(0, 1), D=(1, 2)) for i in range(6)}
+    for charges in ((0, 0, 0, 0), (1, 0, 1, 0), (0, 1, 0, 1)):
+        _assert_ncon_equals_dense(config_Z2, inds, swap, order, charges, legs)
+    #
+    # no charges on the bond with a gadget
+    legs[3] = yastn.Leg(config_Z2, s=1, t=(), D=())
+    _assert_ncon_equals_dense(config_Z2, inds, swap, order, (0, 0, 0, 0), legs)
 
 
 def test_ncon_gadget_autograd(config_kwargs):
