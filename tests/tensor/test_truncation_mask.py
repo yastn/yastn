@@ -154,14 +154,24 @@ def test_truncation_mask_eps_multiplet(config_kwargs):
                                      ('LR', 4, [1, 2, 4, 4]),
                                      ('LR', 3, [2, 4, 4]),
                                      ('LR', 2, [4, 4]),
+                                     ('LR', 1, [4]),  # cut inside the multiplet of the largest values
                                      ('LM', float('inf'), [-1, -1, 1, 2, 4, 4]),
                                      ('LM', 6, [-1, -1, 1, 2, 4, 4]),
                                      ('LM', 5, [2, 4, 4]),
                                      ('LM', 4, [2, 4, 4]),
-                                     ('LM', 3, [2, 4, 4])]:
+                                     ('LM', 3, [2, 4, 4]),
+                                     ('LM', 1, [4])]:
         for scale in (1, 1e-6, 1e6):  # eps_multiplet is a relative tolerance
             Smask = yastn.truncation_mask(scale * S, which=which, D_total=D_total, eps_multiplet=1e-3)
             assert sorted(Smask.apply_mask(S, axes=0).data.tolist()) == expected, (which, D_total, scale)
+    #
+    # a cut inside the multiplet of the largest values keeps exactly D_total values
+    T = yastn.Tensor(config=config_U1, isdiag=True)
+    T.set_block(ts=0, Ds=3, val=[4, 4, 1])
+    T.set_block(ts=1, Ds=2, val=[4, 2])
+    for D_total, expected in [(1, [4]), (2, [4, 4]), (3, [4, 4, 4]), (4, [2, 4, 4, 4])]:
+        Smask = yastn.truncation_mask(T, D_total=D_total, eps_multiplet=1e-3)
+        assert sorted(Smask.apply_mask(T, axes=0).data.tolist()) == expected, D_total
     #
     with pytest.warns(DeprecationWarning, match="use truncation_mask"):
         Smask = yastn.truncation_mask_multiplets(S, tol=float('-inf'), D_total=5)

@@ -126,6 +126,8 @@ def svd_with_truncation(a, axes=(0, 1),
         two consecutive elements of ``S`` is larger than ``eps_multiplet``, these
         elements are not considered as part of the same multiplet.
         Partially truncated multiplets are truncated down.
+        If the cut falls inside the multiplet of the largest values, there is no smaller multiplet boundary,
+        and exactly ``D_total`` values are kept, splitting that multiplet.
         The default is None, when this scheme is not used.
         If ``True``, ``tol_block`` and ``D_block`` are ignored, as ``eps_multiplet`` is a global condition.
         Cannot be used together with largest_gap scheme.
@@ -628,6 +630,8 @@ def truncation_mask(S, which='LR',
         two consecutive elements of ``S`` is larger than ``eps_multiplet``, these
         elements are not considered as part of the same multiplet.
         Partially truncated multiplets are truncated down.
+        If the cut falls inside the multiplet of the largest values, there is no smaller multiplet boundary,
+        and exactly ``D_total`` values are kept, splitting that multiplet.
         The default is None, when this scheme is not used.
         If ``True``, ``tol_block`` and ``D_block`` are ignored, as ``eps_multiplet`` is a global condition.
         Cannot be used together with largest_gap scheme.
