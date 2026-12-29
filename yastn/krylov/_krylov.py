@@ -110,7 +110,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     while t_now < t_out:
         if V is None:
             V = [v]
-        V, H, happy, m, nf = _expand(f, tol_happy, ncv, hermitian, V, H, reorthogonalize=True, **kwargs)
+        V, H, happy, m, nf = _expand(f, tol_happy, ncv, hermitian, V, H, **kwargs)
         info['krylov_steps'] += nf
         if happy:
             tau = t_out - t_now
@@ -251,7 +251,7 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
 
         hermitian: bool
             Assume that ``f`` is a Hermitian operator.
-            Without restarts, Lanczos iterations are used; otherwise, Arnoldi iterations (with reorthogonalization).
+            Without restarts, Lanczos iterations are used; otherwise, Arnoldi iterations with reorthogonalization.
 
         return_info: bool
             If ``True``, returns ``(vals, vecs, info)``, where ``info`` is a dict with fields
@@ -281,8 +281,8 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     V, H, happy = [v0 / normv], None, False
     steps, restarts = 0, 0
     while True:
-        # without restarts, Lanczos for hermitian f; with restarts, Arnoldi iterations with reorthogonalization
-        V, H, happy, m, nf = _expand(f, tol, ncv, hermitian and not restarted, V, H, reorthogonalize=restarted, **kwargs)
+        # Lanczos iterations for hermitian f without restarts; otherwise, Arnoldi iterations
+        V, H, happy, m, nf = _expand(f, tol, ncv, hermitian and not restarted, V, H, **kwargs)
         steps += nf
         T = backend.square_matrix_from_dict(H, m, device=v0.device)
         beta = 0. if happy else H[(m, m - 1)]
@@ -465,7 +465,7 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
             normf = f(Q[0]).norm().item()
             steps += 1
         tol_happy = tol * normf if normf > 0 else tol
-        Q, H, happy, m, nf = _expand(f, tol_happy, ncv, False, Q, reorthogonalize=True, **kwargs)
+        Q, H, happy, m, nf = _expand(f, tol_happy, ncv, False, Q, **kwargs)
         steps += nf
         normf = max(normf, max(abs(h).item() for h in H.values()))
         # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space

@@ -140,6 +140,32 @@ def test_eigs_default_and_small_space(config_kwargs):
         assert len(vecs) == 2 and np.allclose(sorted(vals.tolist()), [1, 2])  # only 2 eigenpairs reachable
 
 
+@pytest.mark.parametrize("maxiter", [None, 3])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_eigs_offset(config_kwargs, hermitian, maxiter, tol=1e-10):
+    """
+    Adding a constant to f shifts the eigenvalues, and does not change the Krylov space.
+    Regression test: without restarts, Arnoldi vectors were not orthogonal, giving wrong eigenvalues.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 100
+    U, _ = np.linalg.qr(rng.normal(size=(D, D)))
+    v0 = yastn.Tensor(config=config, s=(-1,))
+    v0.set_block(Ds=(D,), val=rng.normal(size=D))
+    for which in ('SR', 'LR'):
+        ref = {}
+        for offset in (0, 5, -50):
+            A = yastn.Tensor(config=config, s=(-1, 1))
+            A.set_block(Ds=(D, D), val=U @ np.diag(np.linspace(-1, 1, D) + offset) @ U.T)
+            vals, vecs, info = yastn.eigs(lambda x: A @ x, v0, k=2, which=which, ncv=20, maxiter=maxiter,
+                                          hermitian=hermitian, return_info=True)
+            ref[offset] = np.array(vals.tolist()) - offset
+            assert np.allclose(ref[offset], ref[0], rtol=0, atol=tol)
+            for th, y, res in zip(vals.tolist(), vecs, info['residuals']):
+                assert abs((A @ y - th * y).norm() - res) < tol
+
+
 def test_eigs_raise(config_kwargs):
     config = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config, s=1, t=(0,), D=(4,))

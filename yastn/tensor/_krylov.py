@@ -17,22 +17,21 @@
 from ._yastnerror import YastnError
 
 
-def expand_krylov_space(self, f, tol, ncv, hermitian, V, H=None, reorthogonalize=False, **kwargs):
+def expand_krylov_space(self, f, tol, ncv, hermitian, V, H=None, **kwargs):
     """
     Expand the Krylov base up to ``ncv`` states or until reaching desired tolerance ``tol``.
     Implementation for :class:`yastn.Tensor`.
 
-    With ``hermitian=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with Gram-Schmidt
-    orthogonalization against all vectors in ``V``. If ``reorthogonalize``, Arnoldi iterations do a second
-    Gram-Schmidt pass, keeping ``V`` orthonormal to machine precision; it is ignored with ``hermitian=True``.
+    With ``hermitian=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with two passes
+    of Gram-Schmidt orthogonalization against all vectors in ``V``, keeping ``V`` orthonormal to machine precision.
     """
     if H is None:
         H = {}
     happy = False
     for j in range(len(V) - 1, ncv):
         w = f(V[-1])
-        if not hermitian:  # Arnoldi; Gram-Schmidt, and optionally its second pass
-            for npass in range(2 if reorthogonalize else 1):
+        if not hermitian:  # Arnoldi; a single Gram-Schmidt pass loses orthogonality for a spectrum of f far from zero
+            for npass in range(2):
                 amplitudes = [1]
                 for i in range(j + 1):
                     hi = V[i].vdot(w)
