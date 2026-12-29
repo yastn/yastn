@@ -385,6 +385,15 @@ def test_hf_union_exceptions(config_kwargs):
         a = a.fuse_legs(axes=[(0, 1, 2, 3)], mode='hard')
         b = b.fuse_legs(axes=[(0, 1, 2, 3)], mode='hard')
         _ = a + b
+    with pytest.raises(yastn.YastnError, match="Bond dimensions of fused legs do not match"):
+        # the same charges and matching dimensions of the fused leg, 2 * 3 == 3 * 2
+        a = yastn.Tensor(config=config_U1, s=(1, 1, -1))
+        a.set_block(ts=(1, 1, 2), Ds=(2, 3, 1), val='normal')
+        b = yastn.Tensor(config=config_U1, s=(1, 1, -1))
+        b.set_block(ts=(1, 1, 2), Ds=(3, 2, 1), val='normal')
+        a = a.fuse_legs(axes=((0, 1), 2), mode='hard')
+        b = b.fuse_legs(axes=((0, 1), 2), mode='hard')
+        _ = a + b
     with pytest.raises(yastn.YastnError, match="Legs have inconsistent dimensions"):
         a = yastn.rand(config=config_U1, legs=[leg1, leg1.conj(), leg1])
         b = yastn.rand(config=config_U1, legs=[leg2, leg3.conj(), leg2])
