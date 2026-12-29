@@ -214,5 +214,33 @@ def test_truncation_mask_zeros(config_kwargs):
         assert (U @ S @ V).get_legs() == a.get_legs()
 
 
+def test_truncation_mask_custom_function(config_kwargs):
+    """ mask_f replaces the default truncation; all other truncation parameters are ignored. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(4, 3))
+    S = yastn.zeros(config=config_U1, legs=[leg, leg.conj()], isdiag=True)
+    S.set_block(ts=0, Ds=4, val=[8, 7, 6, 5])
+    S.set_block(ts=1, Ds=3, val=[4, 2, 1])
+    kwargs = {'mask_f': lambda x: x < 6.5,  # keeps the smallest values
+              'D_total': 1, 'D_block': 1, 'tol': 0.9, 'tol_block': 0.9}
+    #
+    Smask = yastn.truncation_mask(S, **kwargs)
+    St = Smask.apply_mask(S, axes=0)
+    assert sorted(St.data.tolist()) == [1, 2, 4, 5, 6]
+    #
+    # hermitian matrix with eigenvalues, and singular values, in S
+    Q, _ = yastn.qr(yastn.rand(config_U1, legs=[leg, leg.conj()], dtype='complex128'), axes=(0, 1), sQ=-1)
+    a = Q @ S @ Q.H
+    Qt = Smask.apply_mask(Q, axes=1)
+    at = Qt @ St @ Qt.H
+    #
+    U, Ssvd, V = yastn.svd_with_truncation(a, axes=(0, 1), **kwargs)
+    assert yastn.norm(U @ Ssvd @ V - at) < tol * yastn.norm(a)
+    Seig, U = yastn.eigh_with_truncation(a, axes=(0, 1), **kwargs)
+    assert yastn.norm(U @ Seig @ U.H - at) < tol * yastn.norm(a)
+    for x in (Ssvd, Seig):
+        assert x.get_shape() == (5, 5)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])

@@ -1097,7 +1097,6 @@ def _log_input_mem_size(shapes : tuple[tuple[int]],names=None,who=None,**kwargs)
     # log the total size (memory footprint) of tensors entering contraction
     if kwargs.get("verbosity",1):
         if names:
-            assert len(names) == len(shapes),"Number of names has to match number of operands"
             in_mem_list=", ".join(f"{n} {t} {np.asarray(t).prod()}" for n, t in zip(names, shapes))
         else:
             in_mem_list=", ".join(f"{n} {t} {np.asarray(t).prod()}" for n, t in enumerate(shapes))
@@ -1199,6 +1198,9 @@ def _get_contraction_path_cached(
     :param optimizer_kwargs: tuple of ``(key, value)`` items with kwargs for the optimizer
                              to be created; overlaid on the built-in defaults (caller values win)
     """
+    if names and len(names) != len(shapes) - 1:
+        raise YastnError(f"names should label all {len(shapes) - 1} tensors; got {len(names)} names.")
+
     default_optimizer_kwargs = {'dp': {'minimize': 'write', 'search_outer': False, 'cost_cap': True}}
     if optimizer in [None, "default", "dp", "dynamic-programming"]:
         # Merge caller-supplied kwargs over the defaults; optimizer_kwargs wins on conflicts.

@@ -1,3 +1,7 @@
+29-12-2026
+- `gaussian_leg`, and thus `random_mps` and `random_mpo`, uses cyclic distance between charges for `Z3`; charges 1 and 2 are now equally distant from 0.
+
+
 28-12-2026
 - `rand_like` keeps missing blocks of the tensor (lazy blocks); previously all allowed blocks were filled. Use the new argument `keep_lazy=False` to fill all of them. `rand_like` by default follows `dtype` and `device` of the tensor, instead of defaults from its configuration.
 - `contract_with_unroll` and `get_contraction_path` raise `YastnError` for inconsistent labels, as `ncon` and `einsum`;

@@ -54,6 +54,22 @@ def test_get_contraction_path(config_kwargs):
         assert isinstance(info, PathInfo)
         result = yastn.contract_with_unroll(A, 'ij', B, 'jk', C, 'kl', 'il', unroll={'j': 50}, optimize=path)
         assert yastn.norm(result - expected) < tol * yastn.norm(expected)
+        #
+        # names of tensors are used in the description of the path; _TMP_n is the result of the n-th contraction
+        for names in (['A', 'B', 'C'], ('A', 'B', 'C')):
+            path, info = yastn.get_contraction_path(A, 'ij', B, 'jk', C, 'kl', 'il', unroll=unroll, names=names)
+            assert path == ref
+            steps = [contraction[2] for contraction in info.contraction_list]
+            assert steps == {(0, 1): ['B,A->_TMP_0', '_TMP_0,C->_TMP_1'], (1, 2): ['C,B->_TMP_0', '_TMP_0,A->_TMP_1']}[ref[0]]
+    #
+    # contract_with_unroll passes arguments of the path search
+    names = ['A', 'B', 'C']
+    for kwargs in ({'names': names, 'optimizer_kwargs': {'minimize': 'flops'}},
+                   {'names': names, 'unroll': {'j': 50}},
+                   {'unroll': {'j': 50}, 'per_combo_path': True,
+                    'combo_path_kwargs': {'names': names, 'optimizer_kwargs': {'minimize': 'flops'}}}):
+        result = yastn.contract_with_unroll(A, 'ij', B, 'jk', C, 'kl', 'il', **kwargs)
+        assert yastn.norm(result - expected) < tol * yastn.norm(expected)
 
 
 @pytest.mark.parametrize('remove_blocks', [0, 5])
@@ -508,6 +524,16 @@ def test_contract_with_unroll_exceptions(config_kwargs):
         for fun in (yastn.contract_with_unroll, yastn.get_contraction_path):
             with pytest.raises(yastn.YastnError, match=message):
                 fun(*network, unroll=unroll)
+    #
+    # names of tensors
+    for names in (['A'], ['A', 'B', 'C']):
+        message = re.escape(f"names should label all 2 tensors; got {len(names)} names.")
+        for unroll in (None, {'j': 1}):
+            for fun in (yastn.contract_with_unroll, yastn.get_contraction_path):
+                with pytest.raises(yastn.YastnError, match=message):
+                    fun(*network, unroll=unroll, names=names)
+        with pytest.raises(yastn.YastnError, match=message):
+            yastn.contract_with_unroll(*network, unroll={'j': 1}, per_combo_path=True, combo_path_kwargs={'names': names})
     #
     # fused legs
     for mode in ('hard', 'meta'):
