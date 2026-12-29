@@ -230,5 +230,29 @@ def test_expmv_offset(config_kwargs, t, hermitian, tol=1e-10):
     assert max(krylov_steps.values()) <= 1.5 * krylov_steps[0]
 
 
+@pytest.mark.parametrize("t", [300., -300.])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_many_steps(config_kwargs, t, hermitian, tol=1e-10):
+    """
+    Evolution converging to the dominant eigenvector in many time steps, where Lanczos vectors lose orthogonality.
+    Regression test: the norm of the vector was drifting away from 1, amplified with each step.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 100
+    U, _ = np.linalg.qr(rng.normal(size=(D, D)))
+    S, vn = np.linspace(-1, 1, D), rng.normal(size=D)
+    S[0], S[-1] = -2, 2
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=U @ np.diag(S) @ U.T)
+    v = yastn.Tensor(config=config, s=(-1,))
+    v.set_block(Ds=(D,), val=vn)
+    wn = U @ (np.exp(t * S - abs(2 * t)) * (U.T @ vn))
+    out, info = yastn.expmv(lambda x: A @ x, v, t, tol=1e-12, hermitian=hermitian, normalize=True, return_info=True)
+    assert abs(out.norm() - 1) < tol
+    assert np.linalg.norm(out.to_numpy() - wn / np.linalg.norm(wn)) < tol
+    assert info['krylov_steps'] < 300
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

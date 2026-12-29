@@ -172,11 +172,11 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             F = F[:, 0]
             if happy:
                 F = F[:-1]
-            normF = backend.norm_matrix(F)
+            v = _combine(V, F, **kwargs)
+            normF = v.norm()  # not the norm of F, as Lanczos vectors can lose orthogonality
             normv = normv * normF
             log_scale = log_scale + tau * shift
-            F = F / normF
-            v = _combine(V, F, **kwargs)
+            v = v / normF
             t_now += tau
             info['steps'] += 1
             info['error'] += err
