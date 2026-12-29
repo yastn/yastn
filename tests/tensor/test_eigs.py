@@ -166,6 +166,35 @@ def test_eigs_offset(config_kwargs, hermitian, maxiter, tol=1e-10):
                 assert abs((A @ y - th * y).norm() - res) < tol
 
 
+@pytest.mark.parametrize("maxiter", [None, 3])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_eigs_converged(config_kwargs, hermitian, maxiter, tol=1e-10):
+    """
+    Krylov space larger than needed for convergence: each eigenvalue appears once, and eigenvectors are orthonormal.
+    Regression test: Lanczos vectors lost orthogonality, giving copies of eigenvalues, or a not normalized eigenvector.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 100
+    U, _ = np.linalg.qr(rng.normal(size=(D, D)))
+    ev = np.concatenate([[-5, -4, -3], np.linspace(-1, 1, D - 3)])
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=U @ np.diag(ev) @ U.T)
+    v0 = yastn.Tensor(config=config, s=(-1,))
+    v0.set_block(Ds=(D,), val=rng.normal(size=D))
+    for ncv in (30, 60, 90):
+        for k in (1, 3):
+            lanczos = hermitian and maxiter is None and k == 1
+            vals, vecs = yastn.eigs(lambda x: A @ x, v0, k=k, which='SR', ncv=ncv, maxiter=maxiter, hermitian=hermitian)
+            assert np.allclose(vals.tolist(), ev[:k], rtol=0, atol=tol)
+            for th, y in zip(vals.tolist(), vecs):
+                assert (A @ y - th * y).norm() < (1e-6 if lanczos else tol)  # Lanczos vectors are not orthogonal
+                assert abs(y.norm() - 1) < tol
+            if hermitian:  # orthogonality of eigenvectors is imposed only for hermitian=True
+                G = np.array([[yastn.vdot(x, y).item() for y in vecs] for x in vecs])
+                assert np.allclose(G, np.eye(k), rtol=0, atol=tol)
+
+
 def test_eigs_raise(config_kwargs):
     config = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config, s=1, t=(0,), D=(4,))

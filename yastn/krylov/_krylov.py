@@ -251,7 +251,8 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
 
         hermitian: bool
             Assume that ``f`` is a Hermitian operator.
-            Without restarts, Lanczos iterations are used; otherwise, Arnoldi iterations with reorthogonalization.
+            For ``k=1`` without restarts, Lanczos iterations are used; otherwise, Arnoldi iterations
+            with reorthogonalization, as Lanczos iterations can give copies of converged eigenvalues.
 
         return_info: bool
             If ``True``, returns ``(vals, vecs, info)``, where ``info`` is a dict with fields
@@ -279,14 +280,16 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
 
     backend = v0.config.backend
     V, H, happy = [v0 / normv], None, False
+    # Lanczos vectors lose orthogonality when an eigenvalue converges, which gives its copies among further eigenvalues.
+    # For k = 1 it affects mostly the norm of the eigenvector, corrected below, and Lanczos iterations are faster.
+    lanczos = hermitian and not restarted and k == 1
     steps, restarts = 0, 0
     while True:
-        # Lanczos iterations for hermitian f without restarts; otherwise, Arnoldi iterations
-        V, H, happy, m, nf = _expand(f, tol, ncv, hermitian and not restarted, V, H, **kwargs)
+        V, H, happy, m, nf = _expand(f, tol, ncv, lanczos, V, H, **kwargs)
         steps += nf
         T = backend.square_matrix_from_dict(H, m, device=v0.device)
         beta = 0. if happy else H[(m, m - 1)]
-        if hermitian and restarted:
+        if hermitian and not lanczos:
             T = (T + backend.conj(T).T) / 2
         val, vr = _ritz(T, which, hermitian, backend)
         kk = min(k, m)
@@ -299,6 +302,8 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
         restarts += 1
 
     Y = [_combine(V, vr[:, it], **kwargs) for it in range(kk)]
+    if lanczos:
+        Y = [y / y.norm() for y in Y]
     if not return_info:
         return val[:kk], Y
     info = {'restarts': restarts, 'krylov_steps': steps, 'residuals': residuals, 'converged': converged}
