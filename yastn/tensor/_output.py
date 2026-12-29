@@ -23,6 +23,7 @@ from typing import Sequence, TYPE_CHECKING
 
 import numpy as np
 
+from ._algebra import add
 from ._auxiliary import _clear_axes, _unpack_axes, _struct, _flatten, get_blocks, find_index
 from ._legbasic import legs_from_dict_v2
 from ._legs import Leg, LegMeta, legs_union, _legs_mask_needed
@@ -56,11 +57,13 @@ def to_dict(a, level=2, meta=None, resolve_ops=False) -> dict:
         For level >= 1, converts information about config and tensor block structure into python dictionaries.
         For level >= 2, turns tensor data into numpy array.
         Level == 2 (or == 1 for numpy backend) allows saving with numpy.save, which is the default.
+        For level < 2, data are not copied: the dictionary, and possibly a tensor created from it, share memory with the tensor.
 
     meta: dict
         There is an option to provide meta-data obtained from earlier application of :meth:`yastn.Tensor.to_dict`.
         Extra zero blocks (missing in tensor) are then included in the returned 1D array
         to make it consistent with structure given in ``meta``.
+        The order of data follows ``meta``, also if the tensor has a different pending transposition.
         Raises error if tensor has some blocks which are not included in ``meta`` or otherwise
         :code:`meta` does not match the tensor.
 
@@ -97,18 +100,29 @@ def to_dict(a, level=2, meta=None, resolve_ops=False) -> dict:
          'mfs': a.mfs,
          'size': a.size}
 
-    if meta is not None:
-        if not all(meta[k] == d[k] for k in ['type', 'dict_ver', 'config', 'struct', 'trans', 'hfs', 'mfs']):
-            tmp = a.config.backend.zeros(meta['size'], dtype=a.yastn_dtype, device=a.device)
-            ap = type(a).from_dict(combine_data_and_meta(tmp, meta))
-            try:
-                a = a + ap  # fill-in zero blocks
-            except YastnError as e:
-                raise YastnError("Tensor is inconsistent with meta: " + str(e))
-            d = a.to_dict(level=level)
-            if not all(meta[k] == d[k] for k in ['type', 'dict_ver', 'config', 'struct', 'trans', 'hfs', 'mfs']):
-                raise YastnError("Tensor is inconsistent with meta.")
+    if meta is not None and not _match_meta(a, d, meta):
+        tmp = a.config.backend.zeros(meta['size'], dtype=a.yastn_dtype, device=a.device)
+        ap = type(a).from_dict(combine_data_and_meta(tmp, meta))
+        try:
+            a = add(a, ap, lazy_threshold=1)  # fill-in zero blocks; keeps only blocks present in a or ap
+        except YastnError as e:
+            raise YastnError("Tensor is inconsistent with meta: " + str(e))
+        if a.trans != ap.trans:  # reorder data, so that ap.trans gives the same order of logical legs
+            order = tuple(a.trans[ap.trans.index(n)] for n in range(a.ndim_n))
+            a = a._replace(trans=order).consume_transpose()._replace(trans=ap.trans)
+        d = a.to_dict(level=level)
+        if not _match_meta(a, d, meta):
+            raise YastnError("Tensor is inconsistent with meta.")
     return d
+
+
+def _match_meta(a, d, meta) -> bool:
+    """ Check if dictionary d of tensor a has the same structure as meta. """
+    if not all(meta[k] == d[k] for k in ['type', 'dict_ver', 'config', 'trans', 'hfs', 'mfs']):
+        return False
+    # compare _struct, as mask in struct.to_dict() is an array
+    struct = meta['struct']
+    return a.struct == (_struct.from_dict(struct) if isinstance(struct, dict) else struct)
 
 
 ############################
@@ -293,10 +307,12 @@ def __contains__(a, key) -> bool:
     key = tuple(_flatten(key)) if (hasattr(key,'__iter__') or hasattr(key,'__next__')) else (key,)
     if a.isdiag and len(key) == a.config.sym.NSYM:
         key = key + key
-    key = np.array(key, dtype=np.int64)
     try:
+        key = np.array(key, dtype=np.int64).reshape(a.ndim_n, a.config.sym.NSYM)
+        reverse_trans = np.argsort(a.trans)
+        ukey = key[reverse_trans, :].ravel()
         bl = get_blocks(a.config.sym, a.struct)
-        _ = find_index(bl.t, key, sorted=True)
+        _ = find_index(bl.t, ukey, sorted=True)
         return True
     except ValueError:
         return False
@@ -428,6 +444,9 @@ def to_nonsymmetric(a, legs=None, native=False, key=None) -> 'Tensor':
         YASTN structure is redundant since resulting tensor is effectively just
         a single dense block. To obtain this single dense block directly, use :meth:`yastn.Tensor.to_dense`.
 
+    .. note::
+        For a diagonal tensor, the result is diagonal, unless ``legs`` make its two legs different.
+
     Parameters
     ----------
     legs : dict[int, yastn.Leg]
@@ -456,6 +475,8 @@ def to_nonsymmetric(a, legs=None, native=False, key=None) -> 'Tensor':
             a = _embed_tensor(a, legs_a, legs_new)  # mask needed
         for n, leg in legs_new.items():
             legs_a[n] = leg
+        if a.isdiag and legs_a[0] != legs_a[1].conj():  # a rectangular matrix
+            a = a.diag()
 
     legs_n = []  # native legs
     legs_m = []  # number of legs forming LegMeta
@@ -468,7 +489,7 @@ def to_nonsymmetric(a, legs=None, native=False, key=None) -> 'Tensor':
             legs_m.append(1)
 
     if ndim_a == 0:  # scalar
-        meta = [((0, 1), ())]
+        meta = [((0, 1), ())] if a.size > 0 else []  # there might be no blocks
     else:
         tD = []
         for leg in legs_n:

@@ -211,10 +211,11 @@ def norm(data, p):
 
 def entropy(data, alpha, tol):
     """ von Neuman or Renyi entropy from svd's"""
-    Snorm = torch.sum(data) if len(data) > 0 else 0.
-    if Snorm.abs() > 0:
+    data = real(data)  # probabilities are real; dtype might be complex, e.g., for spectrum from eig
+    Snorm = torch.sum(data)
+    if Snorm > 0:
         data = data / Snorm
-        data = data[data.abs() > tol]
+        data = data[data > tol]
         if alpha == 1:
             return -1 * torch.sum(data * torch.log2(data))
         return torch.log2(torch.sum(data ** alpha)) / (1 - alpha)
@@ -249,7 +250,10 @@ def randint(low, high):
 
 
 def to_tensor(val, Ds=None, dtype='float64', device='cpu'):
-    T = torch.as_tensor(val, dtype=DTYPE[dtype], device=device)
+    if isinstance(val, np.ndarray):  # as_tensor would share memory with numpy array
+        T = torch.tensor(val, dtype=DTYPE[dtype], device=device)
+    else:
+        T = torch.as_tensor(val, dtype=DTYPE[dtype], device=device)
     return T if Ds is None else T.reshape(Ds).contiguous()
 
 
@@ -426,8 +430,8 @@ def svd_randomized(data, meta, sizes, q=None, niter=3, **kwargs):
     Vdata = torch.zeros((sizes[2],), dtype=data.dtype, device=data.device)
     for slo, Do, slU, DU, slS, slV, DV in meta:
         k = slS.stop - slS.start
-        q = max(k, min(2 * k, *Do))
-        U, S, V = torch.svd_lowrank(data[slo].view(Do), q=q, niter=niter)
+        q_block = min(max(k, 2 * k if q is None else q), *Do)
+        U, S, V = torch.svd_lowrank(data[slo].view(Do), q=q_block, niter=niter)
         Udata[slU].reshape(DU)[:] = U[:,:k]
         Sdata[slS] = S[:k]
         Vdata[slV].reshape(DV)[:] = V[:,:k].t().conj()
@@ -446,7 +450,7 @@ def fix_svd_signs(Udata, Vhdata, meta):
         Utemp = Udata[slU].reshape(DU)
         Vtemp = Vhdata[slV].reshape(DV)
         Utemp_amp = Uamp[slU].reshape(DU)
-        ii = torch.argmax(Utemp_amp, dim=0, keepdims=True)
+        ii = torch.argmax(Utemp_amp, dim=0, keepdim=True)
         phase = torch.take_along_dim(Utemp, ii, dim=0)
         phase = phase / abs(phase)
         Ud[slU].reshape(DU)[:] = Utemp * phase.conj().reshape(1, -1)
@@ -501,24 +505,25 @@ def eig(data, meta=None, sizes=(1, 1), biorth_tol=None, **kwargs):
             V = torch.linalg.solve(U.conj().T, Id, left=True, out=None)
             V = V.conj().T
         except Exception as e:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed.") from e
+            raise ValueError("eig: could not find a full set of linearly independent eigenvectors.") from e
 
         eps = torch.finfo(U.dtype).eps
-        err = torch.abs(torch.sum(V.T * U, axis=0) - 1).max()
+        err = torch.abs(V @ U - Id).max()
         if err > 8 * eps:
             # V <- V + (I - V @ U) @ V; two matmuls, error is squared so a single step suffices (Newton-Schulz refinement)
             V = V + (Id - V @ U) @ V
-            err = torch.abs(torch.sum(V.T * U, axis=0) - 1).max()
+            err = torch.abs(V @ U - Id).max()
 
-        # The attainable residual is O(eps * cond(U)) -- no amount of refinement beats it.
-        # ||U||_1 ||V||_1 upper-bounds cond(U) in O(n^2), reusing the inverse computed above.
-        # NOTE keep this per-block; assigning to biorth_tol would judge later blocks by the first block's bound.
-        tol = biorth_tol if biorth_tol is not None else \
-              10 * eps * torch.linalg.matrix_norm(U, 1) * torch.linalg.matrix_norm(V, 1)
-        if err > tol:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed: residual "
-                            f"{err.item():.3e} exceeds tolerance {float(tol):.3e}. The matrix of right "
-                            "eigenvectors is numerically singular (defective or nearly-defective input).")
+        # U is close to singular for a matrix without a full set of eigenvectors (defective, or numerically close to it);
+        # sometimes also for a repeated eigenvalue of a diagonalizable matrix, e.g., 4x4 matrix of ones.
+        # Then V @ U or U @ S @ V, or both, are wrong. Condition is negated to catch also nan.
+        with torch.no_grad():
+            M = data[slo].reshape(Do)
+            tol = biorth_tol if biorth_tol is not None else eps ** 0.5
+            err_M = torch.abs((U * S) @ V - M).max()
+            if not (err <= tol and err_M <= tol * torch.abs(M).max()):
+                raise ValueError("eig: could not find a full set of linearly independent eigenvectors: "
+                                 f"max|V @ U - 1| = {err.item():.1e}, max|U @ S @ V - M| = {err_M.item():.1e}.")
 
         s_order= argsort_which(S, which=kwargs.get('which', 'LM'))
         Udata[slU].reshape(DU)[:] = U[:,s_order]
@@ -925,7 +930,7 @@ def diag_1dto2d(data, meta, Dsize):
 def diag_2dto1d(data, meta, Dsize):
     newdata = torch.zeros(Dsize, dtype=data.dtype, device=data.device)
     for sln, slo, Do in meta:
-        torch.diag(data[slo].reshape(tuple(Do)), out=newdata[sln])
+        newdata[sln] = torch.diag(data[slo].reshape(tuple(Do)))
     return newdata
 
 

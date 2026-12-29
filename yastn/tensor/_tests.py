@@ -14,7 +14,11 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Testing and controls. """
-from ._auxiliary import _flatten, _unpack_axes, _struct, get_blocks
+from itertools import chain
+
+import numpy as np
+
+from ._auxiliary import _flatten, _unpack_axes, _struct, _test_charges_range, get_blocks
 from ._yastnerror import YastnError
 
 __all__ = ['are_independent', 'is_consistent', 'YastnError']
@@ -98,9 +102,15 @@ def are_independent(a, b, independent=True):
 
 def is_consistent(a):
     """
-    Test if yastn tensor does not contain inconsistent structures
+    Test if yastn tensor does not contain inconsistent structures.
+
+    Checks that the size of data follows from the legs, charges on the legs are sorted, in the natural range
+    of the symmetry, and appear in some block (if there are any blocks), and that information
+    about transposition and fusions matches the legs.
+    Raises an exception if this is not the case. Otherwise, returns ``True``.
     """
-    bl = get_blocks(a.config.sym, a.struct)
+    sym = a.config.sym
+    bl = get_blocks(sym, a.struct)
     assert a.config.backend.get_shape(a._data) == (bl.size,)
     assert isinstance(a.struct, _struct)
     assert a.struct.is_consistent()
@@ -108,4 +118,20 @@ def is_consistent(a):
     assert all(hf.is_consistent() for hf in a.hfs)
     assert isinstance(a.mfs, tuple)
     assert all(isinstance(mf, tuple) and all(isinstance(x, int) for x in mf) for mf in a.mfs)
+    #
+    assert len(a.struct.n) == sym.NSYM
+    for leg in chain(a.struct.legs, *(hf.legs for hf in a.hfs)):
+        assert all(len(t) == sym.NSYM for t in leg.t)
+        _test_charges_range(sym, leg.t)
+    if bl.nblocks > 0:  # e.g., add_leg to a tensor without blocks gives a leg with a charge
+        assert all(np.all(np.bincount(bl.coords[:, n], minlength=len(leg.t))) for n, leg in enumerate(a.struct.legs))
+    #
+    assert sorted(a.trans) == list(range(a.ndim_n))
+    assert all(mf.count(1) == mf[0] for mf in a.mfs)
+    assert sum(mf[0] for mf in a.mfs) == a.ndim_n
+    assert len(a.hfs) == a.ndim_n
+    assert all(hf.is_consistent_with_leg(sym, leg) for hf, leg in zip(a.hfs, a.struct.legs))
+    if a.isdiag:
+        assert not any(hf.is_fused() for hf in a.hfs)
+        assert a.mfs == ((1,), (1,))
     return True

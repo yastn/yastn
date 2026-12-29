@@ -26,6 +26,7 @@ import numpy as np
 
 from .tensor import Tensor, YastnError, ncon
 from .tensor._auxiliary import _clear_axes, _unpack_legs, get_blocks, find_matching_indices, get_trimmed_struct, _struct
+from .tensor._contractions import _apply_mask_axes
 from .tensor._legbasic import LegBasic
 from .tensor._legs import Leg, LegMeta, legs_union, _legs_mask_needed
 from .tensor._merging import _embed_tensor, _combine_hfs_sum
@@ -106,15 +107,35 @@ def rand(config=None, distribution=(-1, 1), legs=(), n=None, isdiag=False, **kwa
     return _fill(config=config, legs=legs, n=n, isdiag=isdiag, val=val, **kwargs)
 
 
-def rand_like(T: Tensor, distribution=(-1, 1), **kwargs) -> Tensor:
+def rand_like(T: Tensor, distribution=(-1, 1), keep_lazy=True, dtype=None, device=None) -> Tensor:
     r"""
-    Initialize tensor with same structure as ``T`` filled with random numbers.
+    Initialize tensor with the same structure as ``T``, filled with random numbers.
 
-    Draws from a uniform distribution in the range specified by ``lim``,
-    or ``lim`` in real and imaginary part, depending on desired ``dtype``.
-    ``distribution='normal'`` invokes normal distribution. The default is ``distribution=(-1, 1)``.
+    Legs, total charge, and fusion of legs are the same as in ``T``.
+
+    Parameters
+    ----------
+    T: yastn.Tensor
+        Tensor whose structure is copied.
+    distribution: tuple[int, int] | str
+        The range from which the numbers are drawn from a uniform distribution.
+        For ``distribution='normal'`` normal distribution is used. See :meth:`yastn.rand`.
+    keep_lazy: bool
+        Some of the blocks allowed by the symmetry might be missing in ``T``.
+        If ``True``, they are missing also in the new tensor.
+        If ``False``, all blocks allowed by the legs of ``T`` are filled with random numbers.
+        The default is ``True``.
+    dtype: str
+        Desired datatype. The default is ``None``, which follows ``T``.
+    device: str
+        Device on which the tensor should be initialized. The default is ``None``, which follows ``T``.
     """
-    return rand(config=T.config, legs=T.get_legs(), n=T.n, isdiag=T.isdiag, distribution=distribution, **kwargs)
+    struct = T.struct if keep_lazy else T.struct.replace(mask=None)
+    size = get_blocks(T.config.sym, struct).size
+    dtype = T.yastn_dtype if dtype is None else dtype
+    device = T.device if device is None else device
+    data = T.config.backend.rand((size,), distribution=distribution, dtype=dtype, device=device)
+    return T._replace(struct=struct, data=data)
 
 
 def randR(config=None, distribution=(-1, 1), legs=(), n=None, isdiag=False, **kwargs) -> Tensor:
@@ -139,7 +160,8 @@ def randC(config=None, distribution=(-1, 1), legs=(), n=None, isdiag=False, **kw
         kwargs['dtype'] = 'complex128'
     if kwargs['dtype'] == 'float32':
         kwargs['dtype'] = 'complex64'
-    return _fill(config=config, legs=legs, n=n, isdiag=isdiag, val='rand', distribution=distribution, **kwargs)
+    val = distribution if distribution == 'normal' else ('rand', distribution)
+    return _fill(config=config, legs=legs, n=n, isdiag=isdiag, val=val, **kwargs)
 
 
 def zeros(config=None, legs=(), n=None, isdiag=False, **kwargs) -> Tensor:
@@ -229,6 +251,9 @@ def eye(config=None, legs=(), isdiag=True, **kwargs) -> Tensor:
         Specify by bool whether to return explicitly diagonal tensor.
         If :code:`True`, the signatures of the legs have to be opposite, and fused legs are not supported.
         If :code:`False`, it supports having fused legs and any combination of signatures.
+    n: int | Sequence[int]
+        Total charge of the tensor; used only for :code:`isdiag=False`. The default is zero charge.
+        For nonzero charge, each allowed block is filled with an identity matrix, irrespectively of the fusion of legs.
     device: str
         Device on which the tensor should be initialized. Overrides attribute :code:`default_device`
         specified in configuration.
@@ -254,25 +279,27 @@ def eye(config=None, legs=(), isdiag=True, **kwargs) -> Tensor:
     if any(isinstance(leg, LegMeta) for leg in legs):
         raise YastnError("eye() does not support 'meta'-fused legs")
 
-    if legs[0].is_fused():
+    tmp = _fill(config=config, legs=legs, val='zeros', **kwargs)
+    if legs[0].is_fused() and tmp.n == tmp.config.sym.zero():
         ulegs0 = legs[0].unfuse_leg()
         ulegs1 = legs[1].unfuse_leg()
         tens = [eye(config=config, legs=(l0, l1), isdiag=False, **kwargs)
                     for l0, l1 in zip(ulegs0, ulegs1)]
         lt = len(tens)
-        inds = [[-2 * i for i in range(lt)],
-                [-2 * i - 1 for i in range(lt)]]
-        tmp = ncon(tens, inds)
+        inds = [[-i, -i - lt] for i in range(lt)]
+        prod = ncon(tens, inds)
         axes = (tuple(range(lt)), tuple(range(lt, 2 * lt)))
-        return tmp.fuse_legs(axes=axes)
-    else:
-        tmp = _fill(config=config, legs=legs, val='zeros', **kwargs)
-        bl = get_blocks(tmp.config.sym, tmp.struct)
-        for t, D in zip(bl.t, bl.D):
-            blk = tmp[t]
-            for i in range(min(D)):
-                blk[i, i] = 1
-        return tmp
+        prod = prod.fuse_legs(axes=axes, mode='hard')
+        # product can have charges that are not present in legs
+        masks = [{t: np.arange(D) for t, D in pleg.tD.items() if t in leg.t} for pleg, leg in zip(prod.get_legs(), legs)]
+        return tmp + _apply_mask_axes(prod, (0, 1), masks)
+
+    bl = get_blocks(tmp.config.sym, tmp.struct)
+    for t, D in zip(bl.t, bl.D):
+        blk = tmp[t]
+        for i in range(min(D)):
+            blk[i, i] = 1
+    return tmp
 
 
 def block(tensors, common_legs=None) -> Tensor:

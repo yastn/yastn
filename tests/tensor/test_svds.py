@@ -109,13 +109,15 @@ def test_svds_U1_kernel(config_kwargs, dtype, reltol):
     a = U @ (S / S.norm()) @ V
     #
     # actual test
-    U1, S1, V1 = yastn.linalg.svd_with_truncation(a, D_total=15, fix_signs=True)
+    U1, S1, V1 = yastn.linalg.svd_with_truncation(a, D_total=15, fix_signs=True, tol=1e-14)
     U2, S2, V2 = yastn.svds(a, D_total=15, fix_signs=True, reltol=reltol)
     assert (S1 - S2).norm() < tol # this tests the compatibility of block structure between svd and svds
     assert (U1 @ S1 @ V1 - U2 @ S2 @ V2).norm() < tol
-    l1, l2= S1.get_legs(0), S2.get_legs(0)
-    assert set(l1.t) >= set(l2.t)
-    assert ( 0  for t in set(l1.t) & set(l2.t) )
+    assert S1.get_shape() == (10, 10)  # singular values from the kernel are removed
+    if reltol > 0:
+        assert S1.get_legs(axes=0) == S2.get_legs(axes=0)
+    else:  # D_total singular values are kept, including those from the kernel
+        assert S2.get_shape() == (15, 15)
     assert U1.yastn_dtype == dtype
     assert S1.yastn_dtype == 'float64'
     assert V1.yastn_dtype == dtype
@@ -178,7 +180,7 @@ def test_svds_U1_multiplets(config_kwargs, dtype):
 
 
 @pytest.mark.parametrize('part_of_multiplet', [1, 2])
-def test_svds_U1_truncate_multiplets(config_kwargs,part_of_multiplet):
+def test_svds_U1_truncate_multiplets(config_kwargs, part_of_multiplet):
     """
     Test truncation, when explicit preservation of multiplets is requested
     """
@@ -212,7 +214,6 @@ def test_svds_U1_truncate_multiplets(config_kwargs,part_of_multiplet):
 
     U1, S1, V1 = yastn.svds(a, axes=((0, 1), (2, 3)), sU=-1, nU=True, **opts)
     assert S1.get_blocks_charge() == ((-2, -2), (-1, -1), (0, 0))
-    print(S1.data)
     assert S1.s[0] == 1 and U1.n == a.n and V1.n == (0,) and S1.get_shape() == (12,) * 2
     #
     # svd_with_truncation is a shorthand for
@@ -420,6 +421,23 @@ def test_svds_exact_low_rank(config_kwargs):
     S0 = yastn.linalg.svd_with_truncation(a, D_block=3)[1]
     for t in ((-1, -1), (1, 1)):
         assert np.allclose(S1[t].tolist(), S0[t].tolist(), atol=tol)
+
+
+@pytest.mark.parametrize('sU, nU', [(1, True), (1, False), (-1, True), (-1, False)])
+def test_svds_k_block_dict(config_kwargs, sU, nU):
+    """ k_block given as a dict, and info['k_per_sector'], are indexed by charges of S. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=1, t=(-1, 0, 2), D=(5, 6, 7)),
+            yastn.Leg(config_U1, s=-1, t=(-2, -1, 0, 1), D=(6, 5, 7, 4))]
+    a = yastn.rand(config_U1, legs=legs, n=1)
+    S = yastn.linalg.svd(a, sU=sU, nU=nU, compute_uv=False)
+    k_block = {t: k for k, t in enumerate(S.get_legs(axes=1).t, start=1)}  # different in each sector
+    U1, S1, V1, info = yastn.svds(a, sU=sU, nU=nU, D_total=100, k_block=k_block, return_info=True)
+    leg = S1.get_legs(axes=1)
+    assert dict(zip(leg.t, leg.D)) == info['k_per_sector'] == k_block
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, sU=sU, nU=nU, D_block=k_block)
+    assert (S1 - S0).norm() < tol
+    assert (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
 
 
 def test_svd_policy_krylov(config_kwargs):

@@ -14,14 +14,14 @@ einsum and ncon
 :meth:`yastn.einsum` follows the notation of :meth:`numpy.einsum`: each tensor gets a string of
 one-letter labels; a letter appearing twice, on two tensors or twice on one tensor, marks a
 contracted line; and the labels after ``->`` fix the outgoing legs.  Without ``->`` the labels
-appearing once are kept, in the order they appear.  A ``*`` in front of a tensor's labels
-conjugates that tensor.
+appearing once are kept, in the order they appear.
 
 :meth:`yastn.ncon` takes the same network as a list of tensors and a list of integer labels:
 positive labels mark contracted lines, and the non-positive labels ``-0, -1, -2, ...`` mark the
-outgoing legs in that order, while ``conjs`` conjugates individual tensors.  ``einsum`` translates
-its letters into such labels and calls ``ncon``, so the rest of this page speaks of lines labelled
-by their ``ncon`` index.
+outgoing legs in that order.  ``einsum`` translates its letters into such labels and shares the rest
+of the code with ``ncon``, so the rest of this page speaks of lines labelled by their ``ncon`` index.
+
+Both take tensors as they are; to conjugate one, pass the result of :meth:`yastn.Tensor.conj`.
 
 Three further arguments shape the contraction.
 
@@ -34,6 +34,8 @@ Three further arguments shape the contraction.
    The pairs of lines that cross in the fermionic order of the network, each pair contributing a
    fermionic swap gate: a comma-separated string of letter pairs for ``einsum``, such as
    ``swap='ab,cd'``, or a sequence of label pairs for ``ncon``, such as ``swap=[(1, 2)]``.
+   For tensors with ``fermionic=False`` it has no effect, and the gates are left out of the plan
+   described below.
 
 ``charge_swap``
    Swap gates between a line and a fixed charge, e.g. a fermionic string of charge :math:`q`
@@ -47,8 +49,8 @@ Three further arguments shape the contraction.
 ::
 
     # matrix multiplication with the first tensor conjugated
-    yastn.einsum('*ij,jk->ik', a, b)
-    yastn.ncon([a, b], [(-0, 1), (1, -1)], conjs=(1, 0))
+    yastn.einsum('ij,jk->ik', a.conj(), b)
+    yastn.ncon([a.conj(), b], [(-0, 1), (1, -1)])
 
     # closing two lines, with a swap gate between them
     yastn.einsum('ij,ji', a, b, swap='ij')

@@ -17,6 +17,7 @@
 import numpy as np
 import pytest
 import yastn
+import yastn.tn.mps as mps
 
 tol = 1e-10
 
@@ -99,6 +100,19 @@ def test_krylov_vector_exceptions(config_kwargs):
             yastn.lin_solver(f, bad, v)
         with pytest.raises(yastn.YastnError, match="lin_solver: .*yastn.KrylovVector"):
             yastn.lin_solver(f, v, bad)
+
+
+def test_mps_is_not_krylov_vector(config_kwargs):
+    """
+    Krylov methods assume exact linear combinations of vectors, and MPS have to be truncated.
+    Time evolution in a Krylov space of MPS is done by mps.tdvp_(..., method='krylov').
+    """
+    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N=4)
+    psi = mps.random_mps(I, D_total=4)
+    assert not isinstance(psi, yastn.KrylovVector)
+    with pytest.raises(yastn.YastnError, match="expmv: .*yastn.KrylovVector"):
+        yastn.expmv(lambda x: I @ x, psi, 0.1)
 
 
 if __name__ == '__main__':

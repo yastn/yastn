@@ -18,6 +18,7 @@ import os
 from itertools import product
 import numpy as np
 import pytest
+import scipy.sparse.linalg
 import yastn
 
 tol = 1e-10  #pylint: disable=invalid-name
@@ -26,6 +27,8 @@ torch_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
                                 reason="Uses torch.autograd.gradcheck().")
 numpy_test = pytest.mark.skipif("'np' not in config.getoption('--backend')",
                                 reason="Limit test to numpy.")
+randomized_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
+                                     reason="Uses torch.svd_lowrank().")
 
 def svd_combine(a):
     """Decompose and contract a tensor using an SVD decomposition."""
@@ -67,6 +70,13 @@ def test_svd_basic(config_kwargs, remove_blocks):
             yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))]
     a = yastn.rand(config=config_U1, n=1, legs=legs)
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
+    svd_combine(a)
+
+    # U1 with a few blocks
+    a = yastn.Tensor(config=config_U1, s=(-1, -1, 1, 1))
+    a.set_block(ts=(1, 0, 1, 0), Ds=(2, 3, 4, 5), val='rand')
+    a.set_block(ts=(0, 1, 0, 1), Ds=(3, 2, 5, 4), val='rand')
+    a.set_block(ts=(0, 0, 0, 0), Ds=(3, 3, 5, 5), val='rand')
     svd_combine(a)
 
     # Z2xU1
@@ -144,21 +154,6 @@ def test_svd_transpose_meta(config_kwargs):
     assert yastn.norm(Uff - Um) < tol  # == 0.0
     assert yastn.norm(Sff - S) < tol  # == 0.0
     assert yastn.norm(Vff - Vm) < tol  # == 0.0
-
-
-def test_svd_sparse(config_kwargs):
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    a = yastn.Tensor(config=config_U1, s=(-1, -1, -1, 1, 1, 1), n=0)
-    a.set_block(ts=(1, 0, 0, 1, 0, 0), Ds=(2, 2, 2, 2, 2, 2), val='rand')
-    a.set_block(ts=(0, 1, 0, 0, 1, 0), Ds=(2, 2, 2, 2, 2, 2), val='rand')
-    a.set_block(ts=(0, 0, 1, 0, 0, 1), Ds=(2, 2, 2, 2, 2, 2), val='rand')
-    axes = ((1, 2, 0), (5, 3, 4))
-    U, S, V = yastn.linalg.svd(a, axes=axes)
-    assert all(x.is_consistent() for x in (U, S, V))
-
-    USV = U @ S @ V
-    b = a.transpose(axes=axes[0] + axes[1])
-    assert yastn.norm(b - USV) < tol  # == 0.0
 
 
 def test_svd_fix_signs(config_kwargs):
@@ -260,19 +255,116 @@ def test_svd_truncate_lowrank(config_kwargs):
     # new factors, especially for different values of nU and sU.
     opts = {'D_block': {(1,): 2}, 'policy': 'lowrank'}
     U2, S2, V2 = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), nU=False, sU=-1, **opts)
-    assert S1.get_shape() == (2, 2)
+    assert S2.get_shape() == (2, 2)
     a2 = U2 @ S2 @ V2
     assert yastn.norm(a1 - a2) < tol
 
 
-@pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False)
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', pytest.param('randomized', marks=randomized_test)])
+@pytest.mark.parametrize('sym, ts', [('U1', (-2, -1, 0, 1, 2)), ('Z3', (0, 1, 2))])
+def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
+    """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""
+    config = yastn.make_config(sym=sym, **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=ts, D=(16,) * len(ts))
+    D_block = {(t,): t + 3 for t in range(-2, 3)}  # a different limit for each charge; from 1 to 5
+    opts = {'block_arnoldi': {'thresh': 1},  # employ the partial solver also in small blocks
+            'randomized': {'q': 16}}.get(policy, {})  # exact, if the number of random vectors is equal to the block size
+    for s, n, sU, nU, dtype in product((1, -1), (0, 1), (1, -1), (True, False), ('float64', 'complex128')):
+        a = yastn.rand(config=config, legs=[leg if s == 1 else leg.conj(), leg.conj() if s == 1 else leg], n=n, dtype=dtype)
+        kwargs = {'sU': sU, 'nU': nU, 'D_block': D_block, 'fix_signs': True}
+        U0, S0, V0 = yastn.svd_with_truncation(a, **kwargs)
+        U1, S1, V1 = yastn.svd_with_truncation(a, policy=policy, **kwargs, **opts)
+        l0, l1 = S0.get_legs(axes=1), S1.get_legs(axes=1)
+        assert l0.s == sU
+        assert l0.tD == {t: D_block[t] for t in l0.t}
+        assert l0 == l1
+        assert yastn.norm(S0 - S1) < tol
+        assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < tol
+        assert yastn.norm(U0 - U1) < 1e-6  # less accurate for close singular values
+        assert yastn.norm(V0 - V1) < 1e-6
+
+
+@pytest.mark.parametrize('policy', ['block_arnoldi', 'block_propack'])
+@pytest.mark.parametrize('name', ['thresh', 'svds_thresh'])
+def test_svd_partial_thresh(config_kwargs, monkeypatch, policy, name):
+    """Partial solver is used in blocks where min(D) * thresh is not smaller than the number of requested singular values."""
+    scipy_version = tuple(int(x) for x in scipy.__version__.split('.')[:2])
+    if policy == 'block_propack' and scipy_version < (1, 13) and not os.environ.get('SCIPY_USE_PROPACK'):
+        pytest.skip("scipy < 1.13 requires environment variable SCIPY_USE_PROPACK to use propack.")
+
+    solved = []  # sizes of blocks where the partial solver was used
+    svds = scipy.sparse.linalg.svds
+
+    def recording_svds(A, *args, **kwargs):
+        solved.append(min(A.shape))
+        return svds(A, *args, **kwargs)
+
+    monkeypatch.setattr(scipy.sparse.linalg, 'svds', recording_svds)
+
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2, 3), D=(3, 4, 16, 80))
+    a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
+    # fix the singular values; partial solvers can be unstable for random matrices.
+    U, S, V = yastn.svd(a)
+    S = yastn.exp(-S)
+    a = U @ (S / S.norm()) @ V
+
+    U0, S0, V0 = yastn.svd_with_truncation(a, D_block=3)
+    for kwargs, expected in [({}, [80]),  # default thresh=0.1
+                             ({name: 0}, []),
+                             ({name: 0.01}, []),
+                             ({name: 0.25}, [16, 80])]:
+        solved.clear()
+        U1, S1, V1 = yastn.svd_with_truncation(a, D_block=3, policy=policy, **kwargs)
+        assert sorted(solved) == expected
+        assert yastn.norm(S0 - S1) < tol
+        assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < 1e-6  # singular vectors from propack are less accurate
+
+    # full SVD is used if all singular values are requested; arpack solver cannot provide them.
+    solved.clear()
+    U1, S1, V1 = yastn.svd(a, D_block=3, policy=policy, **{name: 1})
+    assert 3 not in solved and {16, 80} <= set(solved)
+    assert yastn.norm(S0 - S1) < tol
+    assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < 1e-6
+
+
+@randomized_test
+def test_svd_randomized_q(config_kwargs, monkeypatch):
+    """Argument q sets the number of random vectors, within limits set by the block and the number of singular values."""
+    import torch
+    used = {}  # q used for each size of a block
+    svd_lowrank = torch.svd_lowrank
+
+    def recording_svd_lowrank(A, q=6, niter=2, M=None):
+        used[min(A.shape)] = q
+        return svd_lowrank(A, q=q, niter=niter, M=M)
+
+    monkeypatch.setattr(torch, 'svd_lowrank', recording_svd_lowrank)
+
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2), D=(2, 5, 30))
+    a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
+    for kwargs, expected in [({}, {2: 2, 5: 5, 30: 6}),  # default is twice the number of singular values
+                             ({'q': 10}, {2: 2, 5: 5, 30: 10}),
+                             ({'q': 4}, {2: 2, 5: 4, 30: 4}),
+                             ({'q': 1}, {2: 2, 5: 3, 30: 3}),
+                             ({'q': 100}, {2: 2, 5: 5, 30: 30})]:
+        used.clear()
+        S = yastn.svd(a, D_block=3, policy='randomized', **kwargs)[1]
+        assert used == expected
+        assert S.get_legs(axes=0).D == (2, 3, 3)
+
+
+@pytest.mark.xfail(reason='Converging SVD might depend on linear algebra backend', strict=False,
+                   raises=(RuntimeError, np.linalg.LinAlgError))  # only no convergence; wrong result is a failure
 def test_svd_ill_conditioned(config_kwargs):
     """ test svd on ill-conditioned matrix """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     fname = os.path.join(os.path.dirname(__file__), 'inputs/ill_conditioned_svd.npy')
     tensor_dict = np.load(fname, allow_pickle=True).item()
     tensor = yastn.from_dict(tensor_dict, config_U1)
-    yastn.svd(tensor, axes=((0, 1), (2, 3)))
+    U, S, V = yastn.svd(tensor, axes=((0, 1), (2, 3)))
+    assert (U @ S @ V - tensor).norm() < tol * tensor.norm()
 
 
 def test_svd_tensor_charge_division(config_kwargs):
@@ -300,6 +392,30 @@ def test_svd_tensor_charge_division(config_kwargs):
     assert S2.get_blocks_charge() == ((-3, -3), (-2, -2), (-1, -1), (0, 0))
 
     assert all(abs(S2[(-3, -3)] - S1[(0, 0)]) < tol)
+
+
+@pytest.mark.parametrize('nU', [True, False])
+@pytest.mark.parametrize('mode', ['hard', 'meta'])
+def test_svd_empty_group(config_kwargs, mode, nU):
+    """ all legs in one of the groups; the other tensor has only the connecting leg """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg, leg.conj()], n=1)
+    a = a.fuse_legs(axes=((0, 1), 2), mode=mode).transpose(axes=(1, 0))
+
+    U, S, V = yastn.svd(a, axes=((), (0, 1)), nU=nU, sU=-1)
+    assert (U.ndim_n, S.get_shape(), V.ndim) == (1, (1, 1), 3)
+    assert all(x.is_consistent() for x in (U, S, V))
+    assert U.n == (a.n if nU else (0,))
+    assert yastn.norm(U @ S @ V - a) < tol
+    assert abs(S.trace().item() - a.norm().item()) < tol
+
+    U, S, V = yastn.svd(a, axes=((0, 1), ()), nU=nU, sU=-1)
+    assert (U.ndim, S.get_shape(), V.ndim_n) == (3, (1, 1), 1)
+    assert all(x.is_consistent() for x in (U, S, V))
+    assert V.n == ((0,) if nU else a.n)
+    assert yastn.norm(U @ S @ V - a) < tol
+    assert (V @ V.conj()).item() == pytest.approx(1)
 
 
 @torch_test
@@ -360,22 +476,23 @@ def test_svd_backward_truncate(config_kwargs, remove_blocks):
 
 
 @torch_test
-@pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_svd_arnoldi(config_kwargs, remove_blocks):
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_svd_backward_no_blocks(config_kwargs, dtype):
+    """ a tensor without blocks adds nothing to the gradient, and backward does not raise. """
+    import torch
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    for dtype in ["float64", "complex128"]:
-        a = yastn.rand(config=config_U1, s=(-1, -1, 1, 1),
-                       t=[(0, 1), (0, 1), (0, 1), (0, 1)],
-                       D=[(2, 3), (4, 5), (4, 3), (2, 1)], dtype=dtype)
-        a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-        U0, S0, V0 = yastn.svd(a, policy='block_arnoldi', D_block=1, axes=((0, 1), (2, 3)), fix_signs=True)
-        U1, S1, V1 = yastn.svd_with_truncation(a, D_block=1, axes=((0, 1), (2, 3)), fix_signs=True)
-        assert (S0 - S1).norm() < tol
-        assert (U0 - U1).norm() < tol
-        assert (V0 - V1).norm() < tol
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()], dtype=dtype)
+    empty = yastn.Tensor(config=config_U1, s=(1, -1), dtype=dtype)
+    a.requires_grad_(True)
+    empty.requires_grad_(True)
 
-    # add backwards when available in svd(policy='arnoldi')
-    # import torch
+    for svd in (yastn.svd, yastn.svd_with_truncation):
+        U, S, V = svd(empty, axes=(0, 1))
+        cost = a.norm() ** 2 + S.norm() ** 2 + (U @ S @ V).norm() ** 2
+        grad_a, grad_empty = torch.autograd.grad(cost, (a.data, empty.data))
+        assert torch.allclose(grad_a, 2 * a.data, rtol=tol, atol=tol)
+        assert grad_empty.shape == (0,) and grad_empty.dtype == empty.data.dtype
 
 
 def test_svd_exceptions(config_kwargs):
@@ -386,14 +503,17 @@ def test_svd_exceptions(config_kwargs):
             yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(2, 3, 4))]
     a = yastn.rand(config=config_U1, legs=legs)
 
-    with pytest.raises(yastn.YastnError):
-        _ = yastn.svd(a, axes=((0, 1), 2), policy='wrong_policy')
-        # svd policy should be one of (`lowrank`, `fullrank`)
-    with pytest.raises(yastn.YastnError):
-        _ = yastn.svd(a, axes=((0, 1), 2), policy='lowrank')
-        # lowrank policy in svd requires passing argument D_block
+    with pytest.raises(yastn.YastnError, match="Invalid SVD solver/policy wrong_policy."):
+        yastn.svd(a, axes=((0, 1), 2), policy='wrong_policy')
+    with pytest.raises(yastn.YastnError, match="lowrank policy in svd requires passing argument"):
+        yastn.svd(a, axes=((0, 1), 2), policy='lowrank')
+    for policy in ('lowrank', 'block_arnoldi'):
+        with pytest.raises(yastn.YastnError, match="compute_uv == False is supported only for policy='fullrank'"):
+            yastn.svd(a, axes=((0, 1), 2), policy=policy, D_block=2, compute_uv=False)
+    if 'torch' not in config_U1.backend.BACKEND_ID:
+        with pytest.raises(yastn.YastnError, match="randomized policy in svd requires torch backend"):
+            yastn.svd(a, axes=((0, 1), 2), policy='randomized', D_block=2)
 
 
 if __name__ == '__main__':
-    # pytest.main([__file__, "-vs", "--durations=0", "--backend", "np", '--device', "cpu", "--tensordot_policy", "no_fusion"])
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])

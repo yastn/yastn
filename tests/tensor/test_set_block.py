@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Test adding a single block to the tensor with yastn.set_block """
+from itertools import product
 import numpy as np
 import pytest
 import yastn
@@ -165,42 +166,89 @@ def test_set_block_transpose(config_kwargs):
     assert np.allclose(new, new_rt.transpose((3, 2, 0, 1)), atol=1e-12, rtol=1e-12)
 
 
+def test_contains_transpose(config_kwargs):
+    """ test ``key in tensor`` for a tensor with a pending transpose """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.rand(config=config_U1, s=(1, 1, -1, -1), n=1,
+                   t=((0, 1, 2), (0, 1), (0, 1, 3), (0, 1)), D=((1, 2, 3), (2, 3), (1, 2, 1), (3, 1)))
+    b = a.transpose(axes=(2, 0, 3, 1))
+    assert b.trans != (0, 1, 2, 3)
+    c = b.consume_transpose()
+    keys = set(product(range(4), repeat=4))
+    assert {key for key in keys if key in b} == {key for key in keys if key in c} == set(c.get_blocks_charge())
+    assert all(b[key].shape == c[key].shape for key in keys if key in b)
+
+    config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
+    a = yastn.Tensor(config=config_Z2xU1, s=(1, 1, -1))
+    a.set_block(ts=((0, 1), (1, 2), (1, 3)), Ds=(1, 2, 3), val='rand')
+    b = a.transpose(axes=(2, 0, 1))
+    assert ((1, 3), (0, 1), (1, 2)) in b
+    assert (1, 3, 0, 1, 1, 2) in b
+    assert ((0, 1), (1, 2), (1, 3)) not in b
+    assert ((1, 3), (0, 1)) not in b  # wrong number of charges
+
+
 def test_dense(config_kwargs):
     """ initialization of dense tensor with no symmetry """
     config_dense = yastn.make_config(sym='none', **config_kwargs)
-    # 3-dim tensor
-    a = yastn.Tensor(config=config_dense, s=(-1, 1, 1))  # initialize empty tensor
-    a.set_block(Ds=(4, 5, 6), val='rand')  # add the only possible block for dense tensor
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == (4, 5, 6)
-    assert a.is_consistent()
+    for init, block, expected in [({'s': (-1, 1, 1)}, {'Ds': (4, 5, 6), 'val': 'ones'}, np.ones((4, 5, 6))),
+                                  ({}, {'val': 3}, np.array(3)),  # 0-dim tensor is a number; s=()
+                                  ({'s': 1}, {'Ds': 5, 'val': 'ones'}, np.ones(5)),  # 1-dim tensor; s=(1,)
+                                  ({'isdiag': True}, {'Ds': 5, 'val': 'ones'}, np.eye(5))]:
+        a = yastn.Tensor(config=config_dense, **init)  # initialize empty tensor
+        a.set_block(**block)  # add the only possible block for dense tensor
+        npa = a.to_numpy()
+        assert npa.dtype == config_dense.default_dtype
+        assert npa.shape == a.get_shape() == expected.shape
+        assert np.array_equal(npa, expected)
+        assert a.is_consistent()
 
-    # 0-dim tensor
-    a = yastn.Tensor(config=config_dense)  # s=()
-    a.set_block(val=3)  # 0-dim tensor is a number
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == ()
-    assert pytest.approx(a.item(), rel=tol) == 3
-    assert a.is_consistent()
 
-    # 1-dim tensor
-    a = yastn.Tensor(config=config_dense, s=1)  # s=(1,)
-    a.set_block(Ds=5, val='ones')
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == (5,)
-    assert a.is_consistent()
-
-    # diagonal tensor
-    a = yastn.Tensor(config=config_dense, isdiag=True)
-    a.set_block(Ds=5, val='ones')
-    npa = a.to_numpy()
-    assert np.isrealobj(npa) == (config_dense.default_dtype == 'float64')
-    assert npa.shape == a.get_shape() == (5, 5)
-    assert a.is_consistent()
-    assert np.linalg.norm(np.diag(np.diag(npa)) - npa) < tol  # == 0.0
+def test_set_block_hard_fused(config_kwargs):
+    """ Dimensions of a new block have to agree with fusion data of hard-fused legs. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2))
+    legc = yastn.Leg(config_U1, s=-1, t=(0, 1, 2), D=(1, 1, 1))
+    #
+    # product of spaces: sectors 0, 1, 2 of the fused leg have dimensions 1, 4, 4
+    a = yastn.rand(config=config_U1, legs=[leg, leg, legc]).fuse_legs(axes=((0, 1), 2), mode='hard')
+    # direct sum of spaces: sectors 0, 1, 2 of the blocked leg have dimensions 1, 5, 4
+    legs = [yastn.Leg(config_U1, s=1, t=(0, 1), D=(1, 2)), yastn.Leg(config_U1, s=1, t=(1, 2), D=(3, 4))]
+    b = yastn.block({n: yastn.rand(config=config_U1, legs=[lg, legc]) for n, lg in enumerate(legs)}, common_legs=1)
+    #
+    for x, D1 in [(a, 4), (b, 5)]:
+        assert x.get_legs(axes=0).tD[(1,)] == D1
+        y = x.copy()
+        y[(1, 1)] = y[(1, 1)] * 0
+        y = y.remove_zero_blocks()
+        assert y.get_legs(axes=0).t == ((0,), (2,))  # fused leg has lost charge 1, but fusion data have it
+        #
+        for ts, Ds in [((1, 1), (D1 - 1, 1)), ((1, 1), (D1 + 1, 1)), ((3, 3), (1, 1))]:
+            with pytest.raises(yastn.YastnError, match="Provided Ds is not consistent with fusion data of hard-fused legs."):
+                y.set_block(ts=ts, Ds=Ds, val='ones')
+        #
+        y.set_block(ts=(1, 1), Ds=(D1, 1), val=x[(1, 1)])
+        assert y.is_consistent()
+        assert (x - y).norm() < tol
+        if x is a:
+            assert (a.unfuse_legs(axes=0) - y.unfuse_legs(axes=0)).norm() < tol
+    #
+    # nested fusion, also with an additional layer of meta-fusion; Ds refer to native legs
+    c = yastn.rand(config=config_U1, legs=[leg, leg, leg, legc, legc])
+    c = c.fuse_legs(axes=((0, 1), 2, 3, 4), mode='hard').fuse_legs(axes=((0, 1), 2, 3), mode='hard')
+    d = c.fuse_legs(axes=((0, 1), 2), mode='meta')
+    for x in (c, d):
+        D3 = c.get_legs(axes=0).tD[(3,)]
+        assert D3 == 8
+        y = x.copy()
+        for ts in ((3, 1, 2), (3, 2, 1)):
+            y[ts] = y[ts] * 0
+        y = y.remove_zero_blocks()
+        with pytest.raises(yastn.YastnError, match="Provided Ds is not consistent with fusion data of hard-fused legs."):
+            y.set_block(ts=(3, 1, 2), Ds=(D3 + 1, 1, 1), val='ones')
+        for ts in ((3, 1, 2), (3, 2, 1)):
+            y.set_block(ts=ts, Ds=(D3, 1, 1), val=x[ts])
+        assert (x - y).norm() < tol
 
 
 def test_set_block_exceptions(config_kwargs):
@@ -209,45 +257,31 @@ def test_set_block_exceptions(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
     a = yastn.ones(config=config_U1, legs=[leg, leg, leg.conj()])
-    b = a.copy()
-    with pytest.raises(yastn.YastnError):
-        b = a.copy()
-        b.set_block(ts=(0, 0, 0), Ds=(3, 2, 2), val='ones')  # here (3, ...) is inconsistent bond dimension
-        # Inconsistend bond dimension of charge.
-    with pytest.raises(yastn.YastnError):
-        b = a.copy()
-        b.set_block(ts=(0, 0), Ds=(2, 2), val='ones')
-        # Size of ts is not consistent with tensor rank and the number of symmetry sectors.
-    with pytest.raises(yastn.YastnError):
-        b = a.copy()
-        b.set_block(ts=(0, 0, 0), Ds=(2, 2), val='ones')
-        # 'Size of Ds is not consistent with tensor rank.'
-    with pytest.raises(yastn.YastnError):
-        b = a.copy()
-        b.set_block(ts=(3, 0, 0), Ds=(2, 2, 2), val='ones')
-        # Charges ts are not consistent with the symmetry rules: f(t @ s) == n
-    with pytest.raises(yastn.YastnError):
-        b = a.copy()
-        b.set_block(ts=(1, 1, 2), val='ones')
-        # Provided Ds. Cannot infer all bond dimensions from existing blocks.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Provided Ds is not consistent with dimensions of existing legs"):
+        a.copy().set_block(ts=(0, 0, 0), Ds=(3, 2, 2), val='ones')  # here (3, ...) is inconsistent bond dimension
+    with pytest.raises(yastn.YastnError, match="Size of ts is not consistent with tensor rank"):
+        a.copy().set_block(ts=(0, 0), Ds=(2, 2), val='ones')
+    with pytest.raises(yastn.YastnError, match="Size of Ds is not consistent with tensor rank"):
+        a.copy().set_block(ts=(0, 0, 0), Ds=(2, 2), val='ones')
+    with pytest.raises(yastn.YastnError, match="Charges ts are not consistent with the symmetry rules"):
+        a.copy().set_block(ts=(3, 0, 0), Ds=(2, 2, 2), val='ones')
+    with pytest.raises(yastn.YastnError, match="Cannot infer all bond dimensions from existing blocks"):
+        a.copy().set_block(ts=(1, 1, 2), val='ones')
+    with pytest.raises(yastn.YastnError, match="Diagonal tensor requires the same bond dimensions on both legs"):
         b = yastn.Tensor(config=config_U1, isdiag=True)
         b.set_block(ts=(0, 0), Ds=(1, 2), val='ones')
-        # Diagonal tensor requires the same bond dimensions on both legs.
-    with pytest.raises(yastn.YastnError):
-        b= a.copy()
-        b.set_block(ts=(0, 0, 0), val='four')
-        # val should be in ("zeros", "ones", "rand")
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="val should be in"):
+        a.copy().set_block(ts=(0, 0, 0), val='four')
+    with pytest.raises(yastn.YastnError, match="Tensor does not have the block specified by key"):
         a[(1, 1, 1)] = np.ones((3, 3, 3))
-        # tensor does not have block specified by key
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Tensor does not have the block specified by key"):
         a[(1, 1, 1)]
-        # tensor does not have block specified by key
-    with pytest.raises(yastn.YastnError):
-        b= a.fuse_legs(axes=((0,1),2))
-        b.set_block(ts=(0,0), Ds=a[(0,0)].shape, val='zeros') # cannot set blocks on fused tensors
+    with pytest.raises(yastn.YastnError, match="Size of ts is not consistent with tensor rank"):
+        b = a.fuse_legs(axes=((0, 1), 2), mode='meta')
+        b.set_block(ts=(0, 0), Ds=(4, 2), val='zeros')  # for meta-fused legs, ts and Ds refer to native legs
+    with pytest.raises(yastn.YastnError, match="Setting block of tensor with deferred transpose is not supported"):
+        a.transpose(axes=(1, 0, 2)).set_block(ts=(0, 0, 0), Ds=(2, 2, 2), val='ones')
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])

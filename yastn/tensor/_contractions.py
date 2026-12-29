@@ -31,6 +31,7 @@ from ._tests import _test_can_be_combined, _unpack_trans_test_axes_pair
 from ._yastnerror import YastnError
 from ..backend import import_backend
 from .._profile import nsys_profile, nvtx_range, active_flop_tracer
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 if TYPE_CHECKING:
     from . import Tensor
@@ -165,8 +166,6 @@ def _tensordot_f2m(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
                                               connector_first=True, lazy_threshold=lazy_threshold)
     #
     meta_dot, size_cm, struct_cm = _meta_tensordot_f2m(a.config.sym, struct_am, struct_bm)
-    if not nout_a and not nout_b:
-        size_cm = 1
     data_cm = a.config.backend.dot(data_am, data_bm, meta_dot, size_cm)
     #
     hfs_cm, axes_cm, legs_cm = [], [], []
@@ -179,6 +178,8 @@ def _tensordot_f2m(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
         axes_cm.append(len(axes_cm))
         legs_cm.append(struct_cm.legs[1])
     struct_cm = struct_cm.replace(legs=legs_cm)
+    if not legs_cm and size_cm == 0:  # charges do not match; the resulting scalar has no blocks
+        struct_cm = struct_cm.mask_from_ind(a.config.sym, get_blocks(a.config.sym, struct_cm).nblocks, [])
     #
     data_c, struct_c = _unfuse_blocks(a.config, data_cm, struct_cm, tuple(axes_cm), tuple(hfs_cm),
                                       lazy_threshold=lazy_threshold)
@@ -216,10 +217,10 @@ def _tensordot_nf(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
                                                                           lazy_threshold=lazy_threshold)
     tracer = active_flop_tracer()
     if tracer is not None:  # metadata-only tracing: accumulate FLOPs, skip the data GEMM
-        gemm, acc = _flops_tensordot_nf(meta_dot, reshape_a, 'complex' in a.yastn_dtype)
+        gemm, acc = _flops_tensordot_nf(meta_dot, reshape_a, a.is_complex() or b.is_complex())
         tracer.gemm += gemm
         tracer.sum += acc
-        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+        data = a._data[:0] * b._data[:0]  # empty data of a proper dtype
         return data, struct_c
     order_a = nout_a + nin_a
     order_b = nin_b + nout_b
@@ -267,7 +268,7 @@ def _tensordot_cutensor(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
             lazy_threshold=lazy_threshold, policy=a.config.meta_tensordot_policy,
             device=a.device, backend_id=a.config.backend.BACKEND_ID)
     if size_c == 0:
-        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device)
+        data = a._data[:0] * b._data[:0]  # empty data of a proper dtype; keeps gradient history
         return data, struct_c
 
     dot_product= len(nout_a)+len(nout_b) == 0
@@ -307,7 +308,7 @@ def _indices_from_counts(count_a, count_b):
     return ind_a, ind_b
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_tensordot_f2m(sym, struct_a, struct_b):
     #
     nout_a, nin_a = (0,), (1,)
@@ -332,7 +333,7 @@ def _meta_tensordot_f2m(sym, struct_a, struct_b):
     return meta, bl_c.size, struct_c
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_tensordot_fc(sym, struct_a, struct_b, lazy_threshold):
     #
     ndima, ndimb = len(struct_a.legs), len(struct_b.legs)
@@ -365,8 +366,7 @@ def _meta_tensordot_fc(sym, struct_a, struct_b, lazy_threshold):
         arg_tn = np.argsort(ind_tn)  # tn are not ordered
         ind_a = ind_a[arg_tn]
         ind_b = ind_b[arg_tn]
-        struct_c = struct_c.mask_from_ind(bl_c.nblocks, ind_tn)
-        struct_c = get_trimmed_struct(sym, struct_c)
+        struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, ind_tn)
         bl_c = get_blocks(sym, struct_c)
         slc_c = bl_c.slc
     else:
@@ -392,7 +392,7 @@ def _meta_tensordot_fc(sym, struct_a, struct_b, lazy_threshold):
     return meta, bl_c.size, struct_c
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
     #
@@ -438,8 +438,7 @@ def _meta_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, la
     assert len(unique_keys) == 0 or np.array_equal(c_keys[ind_c], unique_keys), "Sanity check. Contact developers."
     #
     if lazy_threshold and bl_c.nblocks and len(ind_c) / bl_c.nblocks < lazy_threshold:
-        struct_c = struct_c.mask_from_ind(bl_c.nblocks, ind_c)
-        struct_c = get_trimmed_struct(sym, struct_c)
+        struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, ind_c)
         bl_c = get_blocks(sym, struct_c)
         slc_c = bl_c.slc
     else:
@@ -532,7 +531,7 @@ def _matched_pair_indices(unique_a, count_a, arg_a, unique_b, count_b, arg_b):
     return arg_a[ind_a], arg_b[ind_b]
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b):
     assert not struct_a.isdiag, "Sanity check. Contact developers."
@@ -583,8 +582,9 @@ def _meta_tensordot_cutensor(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout
     """ Dispatch to the optimized CPU or GPU _meta_tensordot_cutensor builder.
     ``device`` (the first operand's data device) is used only by GPU. """
 
-    if policy in ["gpu",] or ((policy in ["auto"] and not import_backend(backend_id).is_cpu_device(device)) \
-                              or _META_CUTENSOR_VERSION in ["gpu",]):
+    if policy == "auto" and _META_CUTENSOR_VERSION in ("cpu", "gpu"):
+        policy = _META_CUTENSOR_VERSION
+    if policy == "gpu" or (policy == "auto" and not import_backend(backend_id).is_cpu_device(device)):
         from ._contractions_cutensor import _meta_tensordot_cutensor_gpu  # lazy: avoids import cycle
         meta= _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b,
                     lazy_threshold=lazy_threshold, device=device, backend_id=backend_id)
@@ -645,7 +645,7 @@ def unique_rows(t, return_inverse=False, return_counts=False):
     return res[0] if len(res) == 1 else tuple(res)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, lazy_threshold=None):
     struct_a_sub, struct_b_sub, struct_c = _match_legs_tensordot(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b)
@@ -689,6 +689,8 @@ def _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
     # dot product, which cannot be simply dispatched to vdot
     #              and either one of operands is (effectively) zero
     if not (len(slc_a) > 0 and len(slc_b) > 0):
+        if bl_c.nblocks:  # a scalar for lazy_threshold=0; there is no data for its block
+            struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, [])
         return struct_c, 0, *([None] * 18)
     else:
         dot_product = len(nout_a) + len(nout_b) == 0
@@ -703,7 +705,8 @@ def _meta_tensordot_cutensor_cpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
                     hash_blocks(_cutensor_meta(b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides), out=bytes),\
                     hash_blocks(_cutensor_meta(c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides), out=bytes)
 
-    return (struct_c, bl_c.size, h_a, h_b, h_c,
+    # descriptors of a, b, and c share charge sections, hence only the returned struct is trimmed
+    return (get_trimmed_struct(sym, struct_c), bl_c.size, h_a, h_b, h_c,
             a_numSectionsPerMode, a_sectionExtents, a_coords, a_strides, a_offsets,
             b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides, b_offsets,
             c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides, c_offsets)
@@ -756,12 +759,15 @@ def broadcast(a, *args, axes=0, lazy_threshold=None) -> 'Tensor' | tuple['Tensor
             raise YastnError('Second tensor`s leg specified in axes cannot be fused.')
 
         meta, size_c, struct_c, ax, ndim = _meta_broadcast(a.config.sym, a.struct, b.struct, ax)
-        data = b.config.backend.dot_diag(a._data, b._data, meta, size_c, ax, ndim)
+        if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+            data = a._data[:0] * b._data[:0]
+        else:
+            data = b.config.backend.dot_diag(a._data, b._data, meta, size_c, ax, ndim)
         results.append(b._replace(struct=struct_c, data=data))
     return results if multiple_axes else results.pop()
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_broadcast(sym, struct_a, struct_b, axis):
     r"""Prepare backend metadata and the resulting tensor structure for broadcast."""
     bl_a_full = get_blocks(sym, struct_a)
@@ -776,6 +782,7 @@ def _meta_broadcast(sym, struct_a, struct_b, axis):
     legs_c = struct_b.legs[:axis] + (leg_c,) + struct_b.legs[axis + 1:]
 
     struct_c = get_trimmed_struct(sym, struct_b, legs_c)
+    leg_c = struct_c.legs[axis]  # in a tensor without blocks, leg_b might have a charge from add_leg
     struct_aa = get_trimmed_struct(sym, struct_a, (leg_c, leg_c.conj()))
     bl_c = get_blocks(sym, struct_c)
     bl_a = get_blocks(sym, struct_aa)
@@ -815,6 +822,8 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
     Legs of resulting tensor are ordered in the same way as those of tensors in ``args``.
     Bond dimensions of specified ``axes`` of ``args`` are truncated according to the mask ``a``.
     Produce diagonal tensor if both are diagonal.
+    Charges that do not appear in ``a`` are removed from the leg. For charges that appear in both ``a`` and the leg,
+    their dimensions have to match.
 
     Parameters
     ----------
@@ -837,6 +846,7 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
     mask = {tuple(t[0].tolist()): a.config.backend.to_mask(a._data[slice(*sl)]) for t, sl in zip(bl_a.t, bl_a.slc)}
     mask_t = tuple(mask.keys())
     mask_D = tuple(len(v) for v in mask.values())
+    mask_size = dict(zip(mask_t, bl_a.D[:, 0].tolist()))  # including elements that are masked out
 
     for b, ax in zip(args, axes):
         _test_can_be_combined(a, b)
@@ -847,9 +857,16 @@ def apply_mask(a, *args, axes=0) -> 'Tensor' | tuple['Tensor']:
         ax = b.trans[ax]  # transpose
         if b.hfs[ax].tree != (1,):
             raise YastnError('Second tensor`s leg specified by axes cannot be fused.')
+        leg_b = b.struct.legs[ax]
+        for t, D in zip(leg_b.t, leg_b.D):
+            if mask_size.get(t, D) != D:
+                raise YastnError(f"apply_mask: dimensions of the mask and the leg do not match for charge {t}.")
 
         meta, size_c, struct_c, ax, ndim = _meta_mask(b.config.sym, b.struct, mask_t, mask_D, ax)
-        data = a.config.backend.apply_mask(b._data, mask, meta, size_c, ax, ndim)
+        if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+            data = b._data[:0]
+        else:
+            data = a.config.backend.apply_mask(b._data, mask, meta, size_c, ax, ndim)
         results.append(b._replace(struct=struct_c, data=data))
     return results.pop() if len(results) == 1 else results
 
@@ -917,7 +934,7 @@ def vdot(a, b, conj=(1, 0)) -> Number:
     return a.config.backend.vdot(a.data, b.data, meta)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_vdot(sym, struct_a, struct_b):
     if not all(leg_a.are_consistent(leg_b, sgn=-1) for leg_a, leg_b in zip(struct_a.legs, struct_b.legs)):
         raise YastnError('Bond dimensions of some charges do not match.')
@@ -963,7 +980,7 @@ def trace(a, axes=(0, 1), lazy_threshold=None) -> 'Tensor':
 
     if a.isdiag:
         struct = _struct(legs=(), n=a.n, isdiag=False)
-        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.data.device) \
+        data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device) \
             if tracing else a.config.backend.sum_elements(a._data)
         return a._replace(struct=struct, mfs=mfs, hfs=hfs, isdiag=False, data=data, trans=None)
 
@@ -976,14 +993,14 @@ def trace(a, axes=(0, 1), lazy_threshold=None) -> 'Tensor':
         lazy_threshold = a.config.lazy_threshold
 
     meta, size, struct = _meta_trace(a.config.sym, a.struct, nin_0, nin_1, out, lazy_threshold)
-    data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.data.device) \
+    data = a.config.backend.zeros((0,), dtype=a.yastn_dtype, device=a.device) \
         if tracing else a.config.backend.trace(a._data, order, meta, size)
 
     out = a._replace(mfs=mfs, hfs=hfs, struct=struct, data=data, trans=None)
     return out
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_trace(sym, struct, nin_0, nin_1, out, lazy_threshold):
     r""" meta-information for backend and struct of traced tensor. """
     #
@@ -1029,7 +1046,7 @@ def _meta_trace(sym, struct, nin_0, nin_1, out, lazy_threshold):
     ind = find_matching_indices(bl_c.t, unique_tn, both=False)
 
     if lazy_threshold and bl_c.nblocks and len(ind) / bl_c.nblocks < lazy_threshold:
-        struct_c_1 = struct_c_1.mask_from_ind(bl_c.nblocks, ind)
+        struct_c_1 = struct_c_1.mask_from_ind(sym, bl_c.nblocks, ind)
         bl_c = get_blocks(sym, struct_c_1)
         sln = bl_c.slc
     else:
@@ -1097,7 +1114,7 @@ def swap_gate(a, axes, charge=None) -> 'Tensor':
     return a._replace(data=newdata)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_swap_gate(sym, struct, axes, fss):
     r""" Calculate which blocks to negate. """
     bl = get_blocks(sym, struct)
@@ -1114,7 +1131,7 @@ def _meta_swap_gate(sym, struct, axes, fss):
     return _compress_slices(bl.slc[inds])
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 def _meta_swap_gate_charge(sym, struct, charges, axes, fss):
     #tset, slices, charges, ndim, nsym, axes, fss):
     r""" Calculate which blocks to negate. """

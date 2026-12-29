@@ -22,7 +22,8 @@ from operator import mul
 import numpy as np
 
 from ._auxiliary import _config, get_blocks, get_trimmed_struct, find_index, find_matching_indices
-from ._auxiliary import convert_to_tuples_and_slices, _compress_slices
+from ._auxiliary import convert_to_tuples_and_slices, _compress_slices, _test_charges_range
+from ._merging import _leg_structure_combine_charges_prod, _leg_structure_combine_charges_sum, _unfuse_Fusion
 from ._yastnerror import YastnError
 from ..backend import backend_np, import_backend
 from ..sym import sym_none, SYMMETRIES
@@ -100,7 +101,7 @@ def make_config(**kwargs) -> _config:
     meta_tensordot_policy: str = "cpu"|"gpu"|"auto"
         Block-sparsity algorithm used by :meth:`yastn.tensordot`. The default is ``'auto'``,
         which uses the optimized GPU algorithm if available, otherwise the CPU algorithm.
-        When "auto" can be also overriden by setting the environment variable ``YASTN_META_CUTENSOR`` to ``"GPU"`` or ``"CPU"``.
+        "auto" can be overridden by setting the environment variable ``YASTN_META_CUTENSOR`` to ``"GPU"`` or ``"CPU"``.
 
     Example
     -------
@@ -223,6 +224,8 @@ def _fill_tensor(a, t=(), D=(), val='rand'):  # dtype = None
         D = tuple(x if isinstance(x, tuple) else (x,) for x in D)
         if len(D) != a.ndim_n:
             raise YastnError("Number of elements in D does not match tensor rank.")
+        if any(len(x) != 1 for x in D):
+            raise YastnError("Leg of a dense tensor should have a single dimension.")
         t = (((),),) * a.ndim_n
     else:  # a.config.sym.NSYM >= 1
         D = (D,) if (a.ndim_n == 1 or a.isdiag) and isinstance(D[0], numbers.Number) else D
@@ -243,9 +246,12 @@ def _fill_tensor(a, t=(), D=(), val='rand'):  # dtype = None
 
     legs = []
     for leg, tt, DD in zip(a.struct.legs, t, D):
+        _test_charges_range(a.config.sym, tt)
         tt = map(tuple, np.array(tt, dtype=np.int64).reshape(len(tt), a.config.sym.NSYM).tolist())
         DD = np.array(DD, dtype=np.int64).reshape(len(DD)).tolist()
         tD = dict(sorted(zip(tt, DD)))
+        if len(tD) != len(DD):
+            raise YastnError("Repeated charge index.")
         legs.append(leg._replace(t=tuple(tD.keys()), D=tuple(tD.values())))
 
     struct = a.struct.replace(legs=legs, mask=None)
@@ -293,6 +299,8 @@ def set_block(a, ts=(), Ds=None, val='zeros'):
     if len(ts) != a.ndim_n * nsym:
         raise YastnError('Size of ts is not consistent with tensor rank and the number of symmetry sectors.')
 
+    _test_charges_range(a.config.sym, ts)
+
     ats = ts.reshape((1, a.ndim_n, nsym))
     if not np.all(a.config.sym.fuse(ats, a.s_n, 1) == a.n):
         raise YastnError('Charges ts are not consistent with the symmetry rules: f(t @ s) == n')
@@ -318,6 +326,13 @@ def set_block(a, ts=(), Ds=None, val='zeros'):
 
     if any(tt in leg and leg[tt] != DD for leg, tt, DD in zip(a.struct.legs, tss, Ds)):
         raise YastnError("Provided Ds is not consistent with dimensions of existing legs.")
+    for leg, hf, tt, DD in zip(a.struct.legs, a.hfs, tss, Ds):
+        if hf.is_fused():  # fusion data determine dimensions, also of charges that the leg does not have now
+            legs_in, _ = _unfuse_Fusion(hf)
+            ls = _leg_structure_combine_charges_prod(a.config.sym, legs_in, (tt,), leg.s) if hf.op[0] == 'p' else \
+                 _leg_structure_combine_charges_sum(legs_in, (tt,))
+            if ls.D != (DD,):
+                raise YastnError("Provided Ds is not consistent with fusion data of hard-fused legs.")
     #
     # embed old data in new data; makes a data copy in the process
     #

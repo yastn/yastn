@@ -122,8 +122,8 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
                 on all computed singular values.
 
             k_block: int | dict
-                Largest number of singular triples to compute in a sector; a dict is indexed by the charge
-                of the sector on the leg carrying the charge of the new leg, as in :meth:`yastn.linalg.svd`.
+                Largest number of singular triples to compute in a sector; a dict is indexed by charges
+                of ``S``, as in :meth:`yastn.linalg.svd`.
 
             The following parameters govern the truncation of the computed singular triples,
             see :meth:`yastn.linalg.truncation_mask`.
@@ -170,14 +170,16 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     out_hr = tuple(A.trans[ax] for ax in out_hr)
     data, struct_am, hfsm = _fuse_blocks(config, A._data, A.struct, (out_hl, out_hr))
 
-    # a block is identified by its charge on the leg carrying the new leg
+    # a block is identified by its charge in S, which is conjugated to the charge on leg ax0 of the matrix if sU != ss
     ax0 = 1 if nU else 0
+    ss = struct_am.legs[1].s if nU else -struct_am.legs[0].s
+    to_key = tuple if sU == ss else sym.conj_charge
     inf = float('inf')
     D_block_max = inf if isinstance(D_block, dict) else D_block  # a dict of D_block is indexed by charges of S
     bl = get_blocks(sym, struct_am)
     sectors, kmax, key_of_block = {}, {}, {}
     for t, D, slc in zip(bl.t.tolist(), bl.D.tolist(), bl.slc.tolist()):
-        key = tuple(t[ax0])
+        key = to_key(t[ax0])
         key_of_block[slc[0]] = key
         k_block_t = inf if k_block is None else (k_block.get(key, inf) if isinstance(k_block, dict) else k_block)
         kmax_t = min(k_compute, min(D), D_block_max, k_block_t)
@@ -220,8 +222,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
             'k_per_sector': {key: res[1].shape[0] for key, res in results.items()},
             'converged': all(sec.converged for sec in sectors.values())}
 
-    k_found = {tuple(t[ax0]): (results[tuple(t[ax0])][1].shape[0] if tuple(t[ax0]) in results else 0)
-               for t in bl.t.tolist()}
+    k_found = {key: results[key][1].shape[0] if key in results else 0 for key in key_of_block.values()}
     meta, sizes, struct_Um, struct_S, struct_Vm = _meta_svd(sym, struct_am, sU, nU, k_found if k_found else 0)
 
     dtype, device = A.yastn_dtype, A.device

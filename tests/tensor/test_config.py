@@ -56,6 +56,12 @@ def test_make_config(config_kwargs):
     """ Parameters in yastn.make_config(). """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     assert config_U1.sym.SYM_ID == 'U1'
+    assert config_U1.lazy_threshold == config_kwargs['lazy_threshold']
+
+    # default lazy_threshold depends on the backend
+    for lazy_threshold in ({}, {'lazy_threshold': None}):
+        config = yastn.make_config(sym='U1', backend=config_kwargs['backend'], **lazy_threshold)
+        assert config.lazy_threshold == (0 if config_kwargs['backend'] == 'torch_cutensor' else 0.5)
 
     with pytest.raises(yastn.YastnError, match="sym encoded as string only supports:"):
         yastn.make_config(sym="random_name")

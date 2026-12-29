@@ -64,6 +64,8 @@ def remove_random_blocks(a, number, keep_legs=True) -> 'Tensor':
     if number <= 0 or a.config.sym.NSYM == 0:
         return a
     bl = get_blocks(a.config.sym, a.struct)
+    if bl.nblocks == 0:
+        return a
     mask = np.ones(bl.nblocks, dtype=bool)
     for _ in range(number):
         ind = np.random.randint(bl.nblocks)
@@ -348,7 +350,7 @@ def flip_charges(a, axes=None) -> 'Tensor':
 def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
     r"""
     Flip signature (and hence also charges) on specified legs.
-    This function supports flipping signature of hard-fused legs.
+    This function supports flipping signature of hard-fused and meta-fused legs.
 
     Parameters
     ----------
@@ -368,12 +370,15 @@ def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
     if len(axes)==0: return a
     if not (all([type(x)==int for x in axes]) and len(set(axes))==len(axes)):
         raise YastnError("Invalid axes: all elements must be integers and no repeating axes are allowed.")
+    mfs = a.mfs
+    axes, = _unpack_axes(mfs, axes)
+    a = a._replace(mfs=None)  # operate on native legs; meta-fusions are restored at the end
     def _conj_completion(leg):
         # new leg with sectors from both leg and leg.conj()
         # case leg is not fused:
         if not leg.is_fused():
             tDconj= np.array(leg.t, dtype=np.int64)
-            tDconj= a.config.sym.fuse(tDconj.reshape((-1,1,leg.sym.NSYM)), (leg.s,), -leg.s)
+            tDconj= a.config.sym.fuse(tDconj.reshape((len(leg.t), 1, leg.sym.NSYM)), (leg.s,), -leg.s)
             tDconj= tuple(map(tuple, tDconj))
             tDs= dict(zip(tDconj, leg.D))
             return Leg(a.config.sym, -leg.s, t= tuple(tDs.keys()), D= tuple(tDs.values()))
@@ -382,7 +387,8 @@ def switch_signature(a, axes: Union[Sequence[int],int,str] = ()) -> 'Tensor':
     symbols_1j= tuple(eye(a.config, legs=(a.get_legs(x).conj(), _conj_completion(a.get_legs(x))), isdiag=False) for x in axes)
     outi_a= [i+1 if i in axes else -(i+1) for i in range(len(a.get_legs()))] # shift by 1 to avoid 0,0 ambiguity
     contractedi= [[x+1,-(x+1)] for x in axes ]
-    return ncon( (a,)+symbols_1j, [outi_a,]+contractedi )
+    out = ncon((a,) + symbols_1j, [outi_a,] + contractedi)
+    return out._replace(mfs=mfs)
 
 
 def drop_leg_history(a, axes=None) -> 'Tensor':
@@ -518,6 +524,11 @@ def add_leg(a, axis=-1, s=-1, t=None, leg=None) -> 'Tensor':
 
     Makes a shallow copy of tensor data.
 
+    Note
+    ----
+    If the tensor has no blocks, the charge of the new leg can be lost in subsequent operations;
+    see :meth:`yastn.remove_leg`.
+
     Parameters
     ----------
     axis: int
@@ -539,6 +550,8 @@ def add_leg(a, axis=-1, s=-1, t=None, leg=None) -> 'Tensor':
     if a.isdiag:
         raise YastnError('Cannot add axis to a diagonal tensor.')
 
+    axis = axis % (a.ndim + 1)
+
     if leg is not None:
         if len(leg.t) != 1 or leg.D[0] != 1:
             raise YastnError("Only the leg of dimension one can be added to the tensor.")
@@ -557,7 +570,6 @@ def add_leg(a, axis=-1, s=-1, t=None, leg=None) -> 'Tensor':
         raise YastnError('Signature of the new axis should be 1 or -1.')
     s = int(s)
 
-    axis = axis % (a.ndim + 1)
     mfs = a.mfs[:axis] + ((1,),) + a.mfs[axis:]
 
     uaxis = sum(a.mfs[ii][0] for ii in range(axis))  # unpack mfs
@@ -591,6 +603,13 @@ def remove_leg(a, axis=-1) -> 'Tensor':
     tensor's total charge :attr:`yastn.Tensor.n`.
 
     Makes a shallow copy of tensor data.
+
+    Note
+    ----
+    Legs carry only charges that appear in the blocks of the tensor. For a tensor without blocks,
+    a charge introduced by :meth:`yastn.add_leg` can be lost in subsequent operations, e.g., in a contraction.
+    A leg without charges is removed as if it carried zero charge, leaving the total charge unchanged.
+    The total charge can then differ from the one expected for a tensor with blocks.
 
     Parameters
     ----------
@@ -649,7 +668,7 @@ def diag(a) -> 'Tensor':
     if a.trans == (1, 0):  # sufficient for the transpose, to have consistent signature flow
         new_legs = new_legs[::-1]
     #
-    struct_new = a.struct._replace(isdiag=not a.isdiag)
+    struct_new = a.struct._replace(legs=new_legs, isdiag=not a.isdiag)
     bl_new = get_blocks(a.config.sym, struct_new)
 
     if a.isdiag:  # isdiag=True -> isdiag=False

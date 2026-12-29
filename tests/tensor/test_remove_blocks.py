@@ -86,5 +86,25 @@ def test_remove_zero_blocks(config_kwargs):
         assert d.remove_zero_blocks().get_blocks_charge() == a.get_blocks_charge()
 
 
+@pytest.mark.parametrize('keep_legs', [True, False])
+def test_remove_random_blocks_no_blocks(config_kwargs, keep_legs):
+    """ removing blocks from a tensor without blocks returns the same tensor """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    #
+    for x in (yastn.Tensor(config=config_U1, s=(1, -1)),  # new tensor
+              yastn.Tensor(config=config_U1, s=(1, -1), isdiag=True),
+              yastn.Tensor(config=config_U1, s=(), n=1),  # scalar; charge does not allow for any block
+              yastn.Tensor(config=config_U1, s=(1, -1)).trace(lazy_threshold=1),  # scalar without blocks
+              a.remove_random_blocks(number=100, keep_legs=False),  # all blocks got removed
+              (0 * a).remove_zero_blocks()):
+        assert x.size == 0
+        b = x.remove_random_blocks(number=2, keep_legs=keep_legs)
+        assert b.is_consistent()
+        assert b.struct == x.struct
+        assert b.size == 0
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
