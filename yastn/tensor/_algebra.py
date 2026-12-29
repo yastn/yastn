@@ -26,6 +26,7 @@ from ._legs import legs_union
 from ._merging import _embed_tensor
 from ._tests import YastnError, _test_can_be_combined, _unpack_trans_test_axes_pair
 from .._cache_registry import DEFAULT_CACHE_SIZE
+from .._profile import active_flop_tracer
 
 if TYPE_CHECKING:
     from . import Tensor
@@ -94,7 +95,10 @@ def add(*tensors, amplitudes=None, lazy_threshold=None, **kwargs) -> 'Tensor':
     if lazy_threshold is None:
         lazy_threshold = tensors[0].config.lazy_threshold
     metas, size, struct_new = _meta_addition(tensors[0].config.sym, *structs, lazy_threshold=lazy_threshold)
-    data = tensors[0].config.backend.add([v._data for v in tensors], metas, size)
+    if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
+        data = sum(v._data[:0] for v in tensors)
+    else:
+        data = tensors[0].config.backend.add([v._data for v in tensors], metas, size)
     out = tensors[0]._replace(hfs=hfs, struct=struct_new, data=data)
     return out
 
@@ -118,6 +122,8 @@ def _pre_addition(*tensors):
         mask_needed = mask_needed or mask_needed_ab
 
     if mask_needed:
+        # _embed_tensor requires that the order of legs matches the native order in struct and hfs
+        tensors = [ten.consume_transpose() for ten in tensors]
         legss = [tensor.get_legs(native=True) for tensor in tensors]
         ulegs = {n: legs_union(*(legs[n] for legs in legss)) for n in range(a.ndim_n)}
         hfs = tuple(ulegs[n].hf for n in range(a.ndim_n))
@@ -161,7 +167,7 @@ def _meta_addition(sym, *structs, lazy_threshold=None):
     if lazy_threshold and not struct_new.isdiag and bl_new.nblocks:
         filled = np.unique(np.concatenate([ind_n for ind_n, _ in matches]))
         if 0 < len(filled) < lazy_threshold * bl_new.nblocks:
-            struct_new = get_trimmed_struct(sym, struct_new.mask_from_ind(bl_new.nblocks, filled))
+            struct_new = struct_new.mask_from_ind(sym, bl_new.nblocks, filled)
             bl_new = get_blocks(sym, struct_new)
             matches = [find_matching_indices(bl_new.t, bl.t) for bl in bls_old]  # the result's slices moved
 

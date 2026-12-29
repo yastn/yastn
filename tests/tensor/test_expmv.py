@@ -86,7 +86,7 @@ def test_expmv_tm(config_kwargs, t, tol):
     a = yastn.rand(config=config_U1, legs=legs)
 
     # dense transfer matrix build from a
-    tm = yastn.ncon([a, a], [(-1, 1, -3), (-2, 1, -4)], conjs=(0, 1))
+    tm = yastn.ncon([a, a.conj()], [(-1, 1, -3), (-2, 1, -4)])
     tm = tm.fuse_legs(axes=((0, 1), (2, 3)))
     tmn = tm.to_numpy()
 
@@ -97,7 +97,7 @@ def test_expmv_tm(config_kwargs, t, tol):
     vn = np.sum(v.fuse_legs(axes=[(0, 1), 2]).to_numpy(), axis=1)
     wn1 = scipy.linalg.expm(t * tmn) @ vn
 
-    f = lambda x : yastn.ncon([a, a, x], [(-1, 1, 2), (-2, 1, 3), (2, 3, -3)], conjs=(0, 1, 0))
+    f = lambda x : yastn.ncon([a, a.conj(), x], [(-1, 1, 2), (-2, 1, 3), (2, 3, -3)])
     out, info = yastn.expmv(f, v, t, tol, return_info=True)
     assert out.are_independent(v)
 

@@ -1,3 +1,36 @@
+29-12-2026
+- `gaussian_leg`, and thus `random_mps` and `random_mpo`, uses cyclic distance between charges for `Z3`; charges 1 and 2 are now equally distant from 0.
+
+
+28-12-2026
+- `rand_like` keeps missing blocks of the tensor (lazy blocks); previously all allowed blocks were filled. Use the new argument `keep_lazy=False` to fill all of them. `rand_like` by default follows `dtype` and `device` of the tensor, instead of defaults from its configuration.
+- `contract_with_unroll` and `get_contraction_path` raise `YastnError` for inconsistent labels, as `ncon` and `einsum`;
+  previously, a contracted index listed in the output was silently dropped.
+- `contract_with_unroll` raises `TypeError` for unknown keyword arguments; previously they were silently ignored.
+- `contract_with_unroll` and `get_contraction_path` raise `YastnError` if slices in `unroll` do not cover the leg exactly once;
+  previously, the result was a sum over the provided slices.
+- `eig`: argument `nU` is removed, as the charge of the tensor has to be zero. `ValueError` is raised if a full set of linearly independent
+  eigenvectors is not found, e.g., for a defective matrix; previously, incorrect `U` and `V` were returned.
+
+
+27-12-2026
+- `einsum` raises `YastnError` when an outgoing index is missing after `->`, also for an empty output, e.g., `'ij->'`;
+  omit `->` to have outgoing indices filled in automatically. `order` can name only contracted indices, without repetitions.
+- `einsum` and `ncon` raise `YastnError` when a contracted index labels more than two legs;
+  previously, for an even number of them, legs were contracted in pairs.
+- `ncon`: argument `conjs` is removed; `einsum`: `*` in subscripts is removed. Use `Tensor.conj` instead.
+- `ncon`: arguments after `inds` are keyword-only.
+
+
+26-12-2026
+- `eigh_with_truncation` supports `eps_multiplet` and `hermitian`, as `svd_with_truncation`; previously they were silently ignored.
+
+
+25-12-2026
+- `Tensor.switch_signature` supports meta-fused legs.
+- `eye(isdiag=False)` for hard-fused legs: `n` is the total charge of the tensor, and the result has only charges of the provided legs.
+
+
 15-11-2026
 - new `to_nonsymmetric(native=False, key=None)` for `mps.MpsMpoOBC`/`MpoPBC`, `fpeps.Peps`, `fpeps.EnvCTM`
   and `fpeps.EnvBoundaryMPS`, converting all tensors with `Tensor.to_nonsymmetric`. Hard-fused physical legs

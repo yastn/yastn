@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Test yastn.mask() """
+import numpy as np
 import pytest
 import yastn
 
@@ -147,22 +148,46 @@ def test_mask_exceptions(config_kwargs):
     leg2 = yastn.Leg(config_U1, s=1, t=(-1, 1, 2), D=(5, 6, 7))
     b = yastn.rand(config=config_U1, legs=[leg1.conj(), leg2, leg1, leg2.conj()])
 
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="First tensor should be diagonal"):
         _ = a_nondiag.apply_mask(b, axes=2)
-        # First tensor should be diagonal.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Second tensor`s leg specified .* cannot be fused"):
         bmf = b.fuse_legs(axes=(0, (1, 2), 3), mode='meta')
         _ = a.apply_mask(bmf, axes=1)
-        # Second tensor`s leg specified by axes cannot be fused.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Second tensor`s leg specified .* cannot be fused"):
         bhf = b.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
         _ = a.apply_mask(bhf, axes=1)
-        # Second tensor`s leg specified by axes cannot be fused.
-    # with pytest.raises(yastn.YastnError):
-        # _ = a.apply_mask(b, axes=1)  # Bond dimensions of some charges do not match.
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="There should be exactly one axis for each tensor to be projected"):
         _, _ = a.apply_mask(b, b, axes=[2, 2, 1])
-        # There should be exactly one axis for each tensor to be projected.
+
+
+@pytest.mark.parametrize("Dmask", [2, 5])
+def test_mask_wrong_size(config_kwargs, Dmask):
+    """ mask has to match dimensions of the leg for all shared charges """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg0 = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 2))
+    leg1 = yastn.Leg(config_U1, s=1, t=(0, 1), D=(4, 6))
+    a = yastn.rand(config=config_U1, legs=[leg0, leg1.conj()])
+    d = yastn.eye(config=config_U1, legs=leg0)
+
+    # dimension of charge 0 is Dmask, while it is 3 in leg0; the last element is kept
+    wrong = yastn.Tensor(config=config_U1, s=(1, -1), isdiag=True)
+    wrong.set_block(ts=0, Ds=Dmask, val=[0] * (Dmask - 1) + [1])
+    wrong.set_block(ts=1, Ds=2, val=[1, 1])
+
+    for x, ax in [(a, 0), (a.T, 1), (a.conj(), 0), (a.consume_transpose(), 0), (d, 0), (d, 1)]:
+        with pytest.raises(yastn.YastnError, match="apply_mask: .*do not match"):
+            wrong.apply_mask(x, axes=ax)
+    with pytest.raises(yastn.YastnError, match="apply_mask: .*do not match"):
+        wrong.apply_mask(d, a, axes=(0, 0))
+
+    # charges that are present only in the mask, or only in the tensor, are fine
+    mask = yastn.Tensor(config=config_U1, s=(1, -1), isdiag=True)
+    mask.set_block(ts=0, Ds=3, val=[1, 0, 1])
+    mask.set_block(ts=2, Ds=Dmask, val=[1] * Dmask)
+    r = mask.apply_mask(a, axes=0)
+    assert r.is_consistent()
+    assert r.get_legs(axes=0).tD == {(0,): 2}
+    assert np.allclose(r.to_numpy(), a.to_numpy()[[0, 2], :4])
 
 
 @pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.gradcheck().")
@@ -173,7 +198,7 @@ def test_mask_backward(config_kwargs):
     config_U1.backend.random_seed(seed=0)
 
     leg0 =  yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4))
-    leg1 =  yastn.Leg(config_U1, s=1, t=(-2, -1, 0), D=(4, 2, 1))
+    leg1 =  yastn.Leg(config_U1, s=1, t=(-2, -1, 0), D=(4, 2, 3))
 
     a = yastn.rand(config=config_U1, legs=[leg0, leg0, leg0.conj(), leg0.conj()])
     m0 = yastn.rand(config=config_U1, isdiag=True, legs=leg0) > 0

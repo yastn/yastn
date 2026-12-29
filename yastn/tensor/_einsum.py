@@ -16,13 +16,16 @@
 """ Support for einsum and ncon. """
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import replace
 from functools import lru_cache, partial
-from itertools import product
+from itertools import chain, product
+from operator import index
 from warnings import warn
 from typing import TYPE_CHECKING
 
 from ._algebra import add
-from ._auxiliary import _clear_axes, _flatten, _unpack_axes
+from ._auxiliary import _clear_axes, _unpack_axes
 from ._contractions import apply_mask, tensordot, trace, swap_gate
 from ._tests import YastnError
 from .._cache_registry import DEFAULT_CACHE_SIZE
@@ -42,6 +45,8 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
     Parameters
     ----------
     subscripts: str
+        If ``->`` is omitted, indices that appear once are outgoing, in the order of their appearance.
+        After ``->``, all outgoing indices have to be listed.
 
     operands: Sequence[yastn.Tensor]
 
@@ -62,7 +67,7 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
 
     ::
 
-        yastn.einsum('*ij,jh->ih', t1, t2)
+        yastn.einsum('ij,jh->ih', t1.conj(), t2)
 
         # matrix-matrix multiplication, where the first matrix is conjugated.
         # Equivalent to
@@ -80,54 +85,38 @@ def einsum(subscripts, *operands, order=None, swap=None, charge_swap=None) -> 'T
 
     tmp = subscripts.split('->')
     if len(tmp) == 1:
-        sin, sout = tmp[0], ''
+        sin = tmp[0]
+        sout = ''.join(v for v in sin if v != ',' and sin.count(v) == 1)
     elif len(tmp) == 2:
         sin, sout = tmp
     else:
         raise YastnError('Subscript should have at most one separator ->')
 
-    alphabet1 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
-    alphabet2 = alphabet1 + ',*'
-    if any(v not in alphabet1 for v in sout) or \
-       any(v not in alphabet2 for v in sin):
+    alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+    if any(v not in alphabet for v in sout) or \
+       any(v not in alphabet + ',' for v in sin):
         raise YastnError('Only alphabetic characters can be used to index legs.')
 
-    conjs = [1 if '*' in ss else 0 for ss in sin.split(',')]
-    sin = sin.replace('*', '')
+    inds = sin.split(',')
+    if order is not None:
+        order = order.replace(' ', '')
+    swap = swap.replace(' ', '').split(',') if swap is not None else ()
 
-    if sout == '':
-        for v in sin.replace(',', ''):
-            if sin.count(v) == 1:
-                sout += v
-    elif len(sout) != len(set(sout)):
-        raise YastnError('Repeated index after ->')
-
-    if order is None:
-        order = []
-        for v in sin.replace(',', ''):
-            if sin.count(v) > 1:
-                order.append(v)
-        order = ''.join(sorted(order))
-    din = {v: i + 1 for i, v in enumerate(order)}
-    dout = {v: -i for i, v in enumerate(sout)}
-    d = {**din, **dout}
-    d[','] = 0
-
-    if any(v not in d for v in sin):
-        raise YastnError('Order does not cover all contracted indices.')
-    inds = [tuple(d[v] for v in ss) for ss in sin.split(',')]
-    if swap is not None:
-        swap = [tuple(d[v] for v in ss) for ss in swap.split(',')]
-    if charge_swap is not None:
-        if any(v not in d for v, _ in charge_swap):
-            raise YastnError('charge_swap should name legs by their subscript characters.')
-        charge_swap = [(d[v], charge) for v, charge in charge_swap]
-
+    _check_network(operands, inds, sout, order, swap)
     ts = list(operands)
-    return ncon(ts, inds, conjs=conjs, swap=swap, charge_swap=charge_swap)
+    if charge_swap:
+        _apply_charge_swaps_(ts, inds, charge_swap)
+
+    # Contracted indices are numbered alphabetically, and outgoing ones follow sout.
+    d = {v: i for i, v in enumerate(alphabet, start=1)}
+    d.update((v, -i) for i, v in enumerate(sout))
+    inds = tuple(tuple(d[v] for v in ind) for ind in inds)
+    order = tuple(d[v] for v in order) if order is not None else None
+    swap = tuple(tuple(d[v] for v in pair) for pair in swap)
+    return _contract_network(ts, inds, order, swap)
 
 
-def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
+def ncon(ts, inds, *, order=None, swap=None, release_cuda_cache=False,
          oom_retry=False, charge_swap=None) -> 'Tensor':
     r"""
     Execute a series of tensor contractions.
@@ -154,6 +143,7 @@ def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
 
     swap: Sequence[Sequence[int]]
         Sequence of two-element tuples identifying pairs of legs where swap gate is applied.
+        It has no effect for tensors with ``fermionic=False`` in their configuration.
 
     charge_swap: Sequence[tuple[int, Sequence[int]]]
         Sequence of pairs ``(ind, charge)``: a swap gate between the leg labelled ``ind``
@@ -163,10 +153,6 @@ def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
         components that enter the sign.  A contracted leg is named by
         its label; the gate acts on one of its two ends, which is equivalent.  Pairs naming
         the same leg multiply.
-
-    conjs: Sequence[int]
-        For each tensor in ``ts`` contains either ``0`` or ``1``.
-        If the value is ``1``, the tensor is conjugated.
 
     order: Sequence[int]
         Order in which legs, marked by positive indices in inds, are contracted.
@@ -184,35 +170,80 @@ def ncon(ts, inds, conjs=None, order=None, swap=None, release_cuda_cache=False,
 
         # matrix-matrix multiplication where the first matrix is conjugated
 
-        yastn.ncon([a, b], ((-0, 1), (1, -1)), conjs=(1, 0))
+        yastn.ncon([a.conj(), b], ((-0, 1), (1, -1)))
 
         # outer product
 
         yastn.ncon([a, b], ((-0, -2), (-1, -3)))
     """
-    if len(ts) != len(inds):
-        raise YastnError('Number of tensors and indices do not match.')
-    for tensor, ind in zip(ts, inds):
-        if tensor.ndim != len(ind):
-            raise YastnError('Number of legs of one of the tensors do not match provided indices.')
-    #
-    ts = dict(enumerate(ts))
-    #
-    if conjs is not None:
-        for t, to_conj in enumerate(conjs):
-            if to_conj:
-                ts[t] = ts[t].conj()
-    #
+    inds = tuple(_clear_axes(*inds))
+    order = tuple(order) if order is not None else None
+    swap = tuple(_clear_axes(*swap)) if swap is not None else ()
+
+    if not all(-256 < x < 256 for x in chain.from_iterable(inds)):
+        raise YastnError('Ncon requires indices to be between -256 and 256.')
+    out = {x for x in chain.from_iterable(inds) if x <= 0}
+
+    _check_network(ts, inds, out, order, swap)
+    ts = list(ts)
     if charge_swap:
         _apply_charge_swaps_(ts, inds, charge_swap)
-    #
-    inds = tuple(_clear_axes(*inds))
+    return _contract_network(ts, inds, order, swap, release_cuda_cache, oom_retry)
+
+
+def _check_network(ts, inds, out, order, swap):
+    """
+    Check if the specification of the contraction is consistent.
+
+    It is shared by einsum, ncon and contract_with_unroll. Indices are letters for einsum, integers for ncon,
+    and any labels for contract_with_unroll; error messages show them as provided by the user.
+    ``out`` contains outgoing indices.
+    """
+    if len(ts) != len(inds):
+        raise YastnError(f"Got {len(ts)} tensors, but indices for {len(inds)}.")
+    for n, (t, ind) in enumerate(zip(ts, inds)):
+        if t.ndim != len(ind):
+            raise YastnError(f"Tensor {n} has {t.ndim} legs, but {len(ind)} indices were provided.")
+
+    counts = Counter(chain.from_iterable(inds))
+    for ind, count in Counter(out).items():
+        if ind not in counts:
+            raise YastnError(f"Outgoing index {ind!r} does not label any leg.")
+        if count > 1:
+            raise YastnError(f"Outgoing index {ind!r} is repeated.")
+    for ind, count in counts.items():
+        if ind in out:
+            if count > 1:
+                raise YastnError(f"Outgoing index {ind!r} labels more than one leg.")
+        elif count == 1:
+            raise YastnError(f"Index {ind!r} appears only once, so it cannot be contracted; mark it as outgoing.")
+        elif count > 2:
+            raise YastnError(f"Index {ind!r} labels {count} legs; a contracted index should label exactly two.")
+
     if order is not None:
-        order = tuple(order)
-    swap = tuple(_clear_axes(*swap)) if swap is not None else ()
-    #
-    commands = _meta_ncon(inds, order, swap)
-    #
+        for ind, count in Counter(order).items():
+            if count > 1:
+                raise YastnError(f"order: index {ind!r} is repeated.")
+        contracted = [ind for ind in counts if ind not in out]
+        missing = ', '.join(repr(ind) for ind in contracted if ind not in order)
+        extra = ', '.join(repr(ind) for ind in order if ind not in contracted)
+        if missing or extra:
+            details = (f"; missing: {missing}" if missing else "") + (f"; not contracted: {extra}" if extra else "")
+            raise YastnError(f"order should list all contracted indices, and only them{details}.")
+
+    for pair in swap:
+        if len(pair) != 2:
+            raise YastnError(f"swap should consist of pairs of indices; got {pair!r}.")
+        for ind in pair:
+            if ind not in counts:
+                raise YastnError(f"swap: index {ind!r} does not label any leg.")
+
+
+def _contract_network(ts, inds, order, swap, release_cuda_cache=False, oom_retry=False):
+    """ Plan and execute contraction of the network, with the specification checked by _check_network. """
+    ts = dict(enumerate(ts))
+    fermionic = any(_fermionic_components(tensor.config) for tensor in ts.values())
+    commands = _meta_ncon(inds, order, swap, fermionic)
     ts = _execute_commands(ts, commands, release_cuda_cache=release_cuda_cache,
                            oom_retry=oom_retry)
     assert len(ts) == 1, "Sanity check. Contact developers."
@@ -229,23 +260,26 @@ def _apply_charge_swaps_(ts, inds, charge_swap):
             where.setdefault(label, (ten, leg))
     by_ten = {}
     for item in charge_swap:
-        if len(item) != 2:
-            raise YastnError("charge_swap should be a sequence of pairs (ind, charge).")
-        ind, charge = item
+        try:
+            ind, charge = item
+            charge = tuple(index(q) for q in charge)
+        except (TypeError, ValueError) as exc:
+            raise YastnError("charge_swap should consist of pairs (index, charge), where charge is a tuple of ints; "
+                             f"got {item!r}.") from exc
         if ind not in where:
-            raise YastnError(f"charge_swap: index {ind} does not label any leg.")
+            raise YastnError(f"charge_swap: index {ind!r} does not label any leg.")
         ten, leg = where[ind]
         axes, charges = by_ten.setdefault(ten, ([], []))
         axes.append(leg)
-        charges.append(tuple(charge))
+        charges.append(charge)
     for ten, (axes, charges) in by_ten.items():
         ts[ten] = swap_gate(ts[ten], axes=tuple(axes), charge=tuple(charges))
 
 
 def _fermionic_components(config):
     """Indices of the charge components whose parities enter swap gates."""
-    if config.fermionic is True:
-        return tuple(range(config.sym.NSYM))
+    if isinstance(config.fermionic, bool):
+        return tuple(range(config.sym.NSYM)) if config.fermionic else ()
     return tuple(i for i, f in enumerate(config.fermionic) if f)
 
 
@@ -254,13 +288,10 @@ def _restrict_parity(a, axis, pv):
     from ..initialize import eye  # deferred: yastn.initialize imports the tensor package
     leg = a.get_legs(axis)
     fc = _fermionic_components(a.config)
-    if not any(all(t[i] % 2 == p for i, p in zip(fc, pv)) for t in leg.t):
+    tD = {t: D for t, D in zip(leg.t, leg.D) if all(t[i] % 2 == p for i, p in zip(fc, pv))}
+    if not tD:
         return None
-    m = eye(config=a.config, legs=leg, device=a.device)
-    for i, p in zip(fc, pv):
-        unit = tuple(int(j == i) for j in range(a.config.sym.NSYM))  # charge 1 on component i
-        string = m.swap_gate(axes=(0,), charge=unit)
-        m = (m + string) / 2 if p == 0 else (m - string) / 2
+    m = eye(config=a.config, legs=replace(leg, t=tuple(tD.keys()), D=tuple(tD.values())), device=a.device)
     return apply_mask(m, a, axes=axis)
 
 
@@ -373,7 +404,7 @@ def _execute_commands(ts, commands, release_cuda_cache=False, oom_retry=False):
 
 
 @lru_cache(maxsize=DEFAULT_CACHE_SIZE)
-def _meta_ncon(inds, order, swap):
+def _meta_ncon(inds, order, swap, fermionic=True):
     r"""
     Plan a sequence of contraction commands from index notation.
 
@@ -386,6 +417,10 @@ def _meta_ncon(inds, order, swap):
     * Positive indices label legs to be contracted (matching pairs).
     * Non-positive indices label outgoing legs of the result.
     * ``order`` remaps positive indices so that index 1 is contracted first.
+
+    Consistency of ``inds``, ``order`` and ``swap`` is checked beforehand in ``_check_network``.
+
+    For ``fermionic=False`` swap gates act trivially, and are not planned.
 
     Edge list
     ---------
@@ -406,14 +441,9 @@ def _meta_ncon(inds, order, swap):
     products of disconnected tensors, applies the remaining swaps and
     transposes the output legs.  See ``docs/source/tensor/_einsum.rst``.
     """
-    if not all(-256 < x < 256 for x in _flatten(inds)):
-        raise YastnError('Ncon requires indices to be between -256 and 256.')
-
+    if not fermionic:
+        swap = ()
     if order is not None:
-        if len(order) != len(set(order)) or not all(o > 0 for o in order):
-            raise YastnError("Order should be a list of positive ints with no repetitions.")
-        if not set(o for o in _flatten(inds) if o > 0) == set(order):
-            raise YastnError("Positive ints in ins and order should match.")
         reorder = {o: k for k, o in enumerate(order, start=1)}
         inds = [[reorder[o] if o > 0 else o for o in xx] for xx in inds]
         swap = [[reorder[o] if o > 0 else o for o in xx] for xx in swap]
@@ -421,13 +451,9 @@ def _meta_ncon(inds, order, swap):
     edges = [[ind, ten, leg] for ten, el in enumerate(inds) for leg, ind in enumerate(el)]
     #
     swaps = []
-    if any(len(sw) != 2 for sw in swap):
-        raise YastnError("swap should be a sequence of pairs.")
     for ind1, ind2 in swap:
         sw1 = [[ten, leg] for ind, ten, leg in edges if ind == ind1]
         sw2 = [[ten, leg] for ind, ten, leg in edges if ind == ind2]
-        if len(sw1) not in [1, 2] or len(sw2) not in [1, 2]:
-            raise YastnError("Indices of the legs to swap do not match inds.")
         swaps.append([sw1, sw2])
     #
     edges.append([512, 512, 512])  # this will mark the end of contractions.
@@ -497,8 +523,7 @@ def _meta_ncon(inds, order, swap):
     while edges[-1][0] != 512:  # tensordot two tensors, or trace one tensor; 512 is cutoff marking end of contractions
         ind1, ten1, leg1 = edges.pop()
         ind2, ten2, leg2 = edges.pop()
-        if ind1 != ind2:
-            raise YastnError('Indices of legs to contract do not match.')
+        assert ind1 == ind2, "Sanity check. Contact developers."
         if ten1 > ten2:
             ten1, ten2 = ten2, ten1
             leg1, leg2 = leg2, leg1
@@ -546,9 +571,6 @@ def _meta_ncon(inds, order, swap):
         shift(ten2, ten_out, lambda x: nlegs[ten1])
         nlegs[ten_out] = nlegs.pop(ten1) + nlegs.pop(ten2)
         ten1 = ten_out
-    #
-    if len(edges) != len(set(ind for ind, _, _ in edges)):
-        raise YastnError("Repeated non-positive (outgoing) index is ambiguous.")
     #
     collect_same_tensor()
     assert not swaps, "all swaps must be same-tensor on the final tensor"
@@ -940,7 +962,8 @@ def _resolve_bad_swaps(swaps, edges, nlegs, aux_pairs, ten1, ten2, axes1, axes2)
     for key in sorted(z2):
         sides = []
         for e in key:
-            sides.append(marker[e] if e in marker else [list(tl) for tl in edge_endpoints[e]])
+            # a new list for each swap, as the planner shifts legs in place
+            sides.append([list(tl) for tl in (marker[e] if e in marker else edge_endpoints[e])])
         remaining.append(sides)
     return commands, remaining, psplit
 
