@@ -119,6 +119,10 @@ def test_svd_multiplets(config_kwargs):
         with pytest.raises(yastn.YastnError,
                         match="Truncation multiplets cannot perform both schemes largest_gap and eps_multiplets simultaneously."):
             yastn.truncation_mask(S, eps_multiplet=1e-2, largest_gap=True)
+        #
+        with pytest.raises(yastn.YastnError,
+                        match="requires S to be diagonal."):
+            yastn.truncation_mask(S.diag())
 
 
 def test_truncation_mask_strongest_criterion(config_kwargs):

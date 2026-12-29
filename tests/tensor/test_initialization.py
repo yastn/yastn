@@ -183,6 +183,12 @@ def test_initialize_dtype(config_kwargs):
         d = yastn.rand(config=config_U1, legs=legs, dtype=dtype, distribution='normal')
         assert d.yastn_dtype == dtype
 
+    # randR and randC keep the precision
+    for dtype, dtype_R, dtype_C in [('float64', 'float64', 'complex128'), ('complex128', 'float64', 'complex128'),
+                                    ('float32', 'float32', 'complex64'), ('complex64', 'float32', 'complex64')]:
+        assert yastn.randR(config=config_U1, legs=legs, dtype=dtype).yastn_dtype == dtype_R
+        assert yastn.randC(config=config_U1, legs=legs, dtype=dtype).yastn_dtype == dtype_C
+
 
 def test_rand_distribution(config_kwargs):
     """ rand, randR, and randC use distribution in the same way """

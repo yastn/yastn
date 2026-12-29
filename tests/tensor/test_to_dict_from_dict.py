@@ -417,6 +417,26 @@ def test_to_dict_exceptions(config_kwargs):
         config_U1_fermionic = yastn.make_config(sym='U1', fermionic=True, **config_kwargs)
         d = a.to_dict()
         yastn.from_dict(d, config=config_U1_fermionic)
+    #
+    # dictionaries in the older format are checked as well
+    fname = os.path.join(os.path.dirname(__file__), 'inputs/tensor_to_dict_v2.npy')
+    d_old = np.load(fname, allow_pickle=True).item()['a']
+    assert d_old['dict_ver'] == 2
+    with pytest.raises(yastn.YastnError, match="Symmetry rule in config does not match"):
+        yastn.from_dict(d_old, config=config_Z2)
+    with pytest.raises(yastn.YastnError, match="Fermionic statistics in config does not match"):
+        yastn.from_dict(d_old, config=config_U1_fermionic)
+    with pytest.raises(yastn.YastnError, match="Tensor does not match d\\['type'\\] == wrong"):
+        yastn.Tensor.from_dict({**d_old, 'type': 'wrong'})
+    #
+    # tensor and its elements
+    leg = a.struct.legs[0]
+    for x, name in ((a, 'Tensor'), (a.struct, '_struct'), (leg, 'LegBasic'), (a.hfs[0], '_Fusion')):
+        with pytest.raises(yastn.YastnError, match=f"{name} does not match d\\['type'\\] == wrong"):
+            type(x).from_dict({**x.to_dict(), 'type': 'wrong'})
+        with pytest.raises(yastn.YastnError, match=f"{name}.to_dict with dict_ver = 99 not supported"):
+            type(x).from_dict({**x.to_dict(), 'dict_ver': 99})
+    #
     with pytest.raises(yastn.YastnError,
                       match="Tensor is inconsistent with meta: Signatures do not match."):
         b = yastn.Tensor(config=config_U1, s=(1, 1, 1, 1))

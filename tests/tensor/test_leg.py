@@ -288,6 +288,15 @@ def test_leg_exceptions(config_kwargs):
                        match='Provided charges are outside of the natural range for specified symmetry.'):
         _ = yastn.Leg(config_Z3, s=1, t=(4,), D=(2,))
 
+    # in undo_leg_product
+    with pytest.raises(yastn.YastnError,
+                       match='Leg is not a result of outer_product.'):
+        yastn.undo_leg_product(legU1)
+    with pytest.raises(yastn.YastnError,
+                       match='Leg is not a result of outer_product.'):
+        b = yastn.block({0: a, 1: a}, common_legs=(1,))
+        yastn.undo_leg_product(b.get_legs(0))
+
     # in legs_union
     leg_Z3 = yastn.Leg(config_Z3, s=1, t=(0, 1, 2), D=(2, 2, 2))
     leg = yastn.Leg(config_U1, s=1, t=(-1, 1), D=(2, 2))
@@ -312,6 +321,10 @@ def test_leg_exceptions(config_kwargs):
         af1 = a.fuse_legs(axes=(0, (1, 2, 3)), mode='hard')
         af2 = a.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
         yastn.legs_union(af1.get_legs(1), af2.get_legs(1))
+    with pytest.raises(yastn.YastnError,
+                       match='Inconsistent numbers of hard-fused legs or sub-fusions order.'):
+        b = yastn.block({0: a, 1: a}, common_legs=(1, 2, 3))  # direct sum of two legs
+        yastn.legs_union(af2.get_legs(0), b.get_legs(0))  # af2 has a product of two legs
     with pytest.raises(yastn.YastnError,
                        match='Legs have inconsistent dimensions.'):
         leg2 = yastn.Leg(config_U1, s=1, t=(-1, 1), D=(2, 3))

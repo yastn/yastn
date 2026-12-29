@@ -155,6 +155,18 @@ def test_switch_signature_meta_fusion(config_kwargs):
         assert (y - ref).norm() < tol
 
 
+def test_switch_signature_exceptions(config_kwargs):
+    """ switch_signature raises for wrong axes """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    with pytest.raises(yastn.YastnError, match="Invalid axes"):
+        a.switch_signature(axes='wrong')
+    for axes in ((0, 0), (0, 1.0)):
+        with pytest.raises(yastn.YastnError, match="all elements must be integers and no repeating axes are allowed"):
+            a.switch_signature(axes=axes)
+
+
 def test_switch_signature_dense(config_kwargs):
     """ switch_signature for a tensor with no symmetry changes only signatures. """
     config_dense = yastn.make_config(sym='none', **config_kwargs)

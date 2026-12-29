@@ -262,6 +262,10 @@ def test_remove_leg_exceptions(config_kwargs):
     with pytest.raises(yastn.YastnError, match="Axis to be removed must have single charge of dimension one"):
         a = yastn.ones(config=config, legs=[leg, leg.conj(), leg, leg])
         _ = a.remove_leg(axis=1)
+    with pytest.raises(yastn.YastnError, match="Axis to be removed must have single charge of dimension one"):
+        leg2 = yastn.Leg(config, s=1, t=(0,), D=(2,))  # single charge, but dimension two
+        a = yastn.ones(config=config, legs=[leg, leg.conj(), leg2])
+        _ = a.remove_leg(axis=2)
 
 
 if __name__ == '__main__':

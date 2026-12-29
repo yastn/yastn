@@ -267,6 +267,8 @@ def test_eigh_exceptions(config_kwargs):
     a = yastn.rand(config_U1, n=0, legs=legs)
     with pytest.raises(yastn.YastnError, match="Tensor likely is not hermitian."):
         yastn.eigh(a, axes=(0, 1))
+    with pytest.raises(yastn.YastnError, match="Invalid EIGH solver/policy wrong_policy."):
+        yastn.eigh(a, axes=(0, 1), policy='wrong_policy')
 
 
 if __name__ == '__main__':

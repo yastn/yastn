@@ -412,6 +412,13 @@ def test_hf_union_exceptions(config_kwargs):
         a = a.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
         b = b.fuse_legs(axes=((0, 1, 2), 3), mode='hard')
         _ = a + b
+    with pytest.raises(yastn.YastnError, match="different number of hard-fused legs or sub-fusions order"):
+        # product and direct sum of the same two legs
+        a = yastn.rand(config=config_U1, legs=[leg1, leg1, leg1.conj()]).fuse_legs(axes=((0, 1), 2), mode='hard')
+        x = yastn.rand(config=config_U1, legs=[leg1, leg1.conj()])
+        b = yastn.block({0: x, 1: x}, common_legs=(1,))
+        assert a.get_legs(0).hf.tree == b.get_legs(0).hf.tree
+        _ = a + b
 
     test_array = a.config.backend.to_tensor([[1], [2]], device=a.device)
     with pytest.raises(yastn.YastnError, match="Multiplication cannot change data size; broadcasting not supported"):

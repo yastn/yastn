@@ -279,6 +279,8 @@ def test_set_block_exceptions(config_kwargs):
     with pytest.raises(yastn.YastnError, match="Size of ts is not consistent with tensor rank"):
         b = a.fuse_legs(axes=((0, 1), 2), mode='meta')
         b.set_block(ts=(0, 0), Ds=(4, 2), val='zeros')  # for meta-fused legs, ts and Ds refer to native legs
+    with pytest.raises(yastn.YastnError, match="Setting block of tensor with deferred transpose is not supported"):
+        a.transpose(axes=(1, 0, 2)).set_block(ts=(0, 0, 0), Ds=(2, 2, 2), val='ones')
 
 
 if __name__ == '__main__':

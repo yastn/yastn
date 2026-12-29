@@ -325,6 +325,11 @@ def test_ncon_prefilter(config_kwargs):
     b = yastn.rand(config=cfg, legs=[leg1], n=1)
     trim = prefilter([a.fuse_legs(axes=((0, 1), 2), mode='meta'), b], ((-1, 1), (1,)))
     assert trim[0] == {1, 2} and trim[1] in (None, {0})
+    #
+    with pytest.raises(yastn.YastnError, match="must describe the same number of tensors"):
+        prefilter([b, b], ((-1,), (-2,), (-3,)))
+    with pytest.raises(yastn.YastnError, match="keys must be positional tensor indices"):
+        ncon_prefilter({1: None}, ((-1,),), cfg.sym.NSYM)
 
 
 @pytest.mark.parametrize('lazy_threshold', [0, 0.5, 1])
@@ -513,6 +518,13 @@ def test_contract_with_unroll_exceptions(config_kwargs):
         for unroll in [None, {'j': 1}]:
             with pytest.raises(yastn.YastnError, match=re.escape(message)):
                 yastn.contract_with_unroll(*network3, unroll=unroll, optimize=path)
+    with pytest.raises(NotImplementedError, match="only supports pairwise contraction paths"):
+        yastn.contract_with_unroll(*network3, optimize=[(0, 1, 2)])
+    #
+    with pytest.raises(ValueError, match="must equal len"):
+        yastn.SlicedLeg(t=(0, 1), D=(2,))
+    with pytest.raises(ValueError, match="requires mp_workers_per_device >= 1"):
+        yastn.contract_with_unroll(*network, unroll={'j': 1}, devices=['cpu:0', 'cpu:1'], mp_workers_per_device=0)
     #
     # unknown keywords are not ignored
     for fun in (yastn.contract_with_unroll, yastn.get_contraction_path):
