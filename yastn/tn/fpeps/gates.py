@@ -74,7 +74,7 @@ def gate_local_exp(step, I, H, site=None) -> Gate:
     H = H + 0 * I
     D, S = eigh(H, axes = (0, 1))
     D = exp(D, step=-step)
-    G = ncon((S, D, S), ([-1, 1], [1, 2], [-3, 2]), conjs=(0, 0, 1))
+    G = ncon((S, D, S.conj()), ([-1, 1], [1, 2], [-3, 2]))
     return Gate_local(G, site)
 
 

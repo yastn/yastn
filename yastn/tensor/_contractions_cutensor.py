@@ -32,7 +32,8 @@ from functools import lru_cache
 import numpy as np
 
 from .._profile import nsys_profile, nvtx_range
-from ._auxiliary import (get_blocks, hash_blocks,
+from .._cache_registry import DEFAULT_CACHE_SIZE
+from ._auxiliary import (get_blocks, get_trimmed_struct, hash_blocks,
                          _struct, HashedMask, get_blocks_charges_all, find_matching_indices)
 from ._contractions import (_convert_bl_for_cutensor, _cutensor_meta,)
 from ._tests import YastnError
@@ -195,7 +196,7 @@ def _find_matching_indices_gpu(tset1, tset2, both=True, device=None, backend=Non
 # --- v3-local copies of the trimming path (shared versions in _contractions / _auxiliary are
 # --- left untouched); the only change is find_matching_indices -> _find_matching_indices_gpu.
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _get_trimmed_struct_engine_gpu(sym, taxes_full, saxes, n, mask, taxes_sub, device, backend_id):
     backend = import_backend(backend_id)
@@ -280,7 +281,7 @@ def _get_blocks_and_subslices_gpu(sym, struct_sub, struct_full, device, backend)
     return bl, slc
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b, 
                                  lazy_threshold:float=None, device:str=None, backend_id:str=None):
@@ -304,6 +305,8 @@ def _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
     # dot product, which cannot be simply dispatched to vdot
     #              and either one of operands is (effectively) zero
     if not (len(slc_a) > 0 and len(slc_b) > 0):
+        if bl_c.nblocks:  # a scalar for lazy_threshold=0; there is no data for its block
+            struct_c = struct_c.mask_from_ind(sym, bl_c.nblocks, [])
         return struct_c, 0, *([None] * 18)
     else:
         dot_product = len(nout_a) + len(nout_b) == 0
@@ -318,7 +321,8 @@ def _meta_tensordot_cutensor_gpu(sym, struct_a, struct_b, nout_a, nin_a, nin_b, 
                     hash_blocks(_cutensor_meta(b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides), out=bytes),\
                     hash_blocks(_cutensor_meta(c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides), out=bytes)
 
-    return (struct_c, bl_c.size, h_a, h_b, h_c,
+    # descriptors of a, b, and c share charge sections, hence only the returned struct is trimmed
+    return (get_trimmed_struct(sym, struct_c), bl_c.size, h_a, h_b, h_c,
             a_numSectionsPerMode, a_sectionExtents, a_coords, a_strides, a_offsets,
             b_numSectionsPerMode, b_sectionExtents, b_coords, b_strides, b_offsets,
             c_numSectionsPerMode, c_sectionExtents, c_coords, c_strides, c_offsets)

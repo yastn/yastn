@@ -28,6 +28,7 @@ from ..sym import sym_none
 from ._legbasic import LegBasic
 from ._yastnerror import YastnError
 from .._profile import nsys_profile
+from .._cache_registry import DEFAULT_CACHE_SIZE
 
 __all__ = ['_config', '_struct', 'get_blocks', 'hash_blocks', 'sign_canonical_order', 'swap_charges',
            'find_matching_indices', 'HashedMask', '_compress_slices', 'convert_to_tuples_and_slices']
@@ -86,6 +87,10 @@ class HashedMask:
             return self._arr is other._arr
         return np.array_equal(self._arr, other._arr)
 
+    def __reduce__(self):
+        # hash depends on the process; pickle only the mask, and recalculate the hash when loading
+        return type(self), (self._arr,)
+
 
 class _struct(NamedTuple):
     legs: tuple = ()  # tuple[LegBasic]
@@ -100,10 +105,11 @@ class _struct(NamedTuple):
             kwargs['legs'] = tuple(kwargs['legs'])
         return self._replace(**kwargs)
 
-    def mask_from_ind(self, nblocks, ind):
+    def mask_from_ind(self, sym, nblocks, ind):
+        r""" Keep only blocks ``ind``, and only those charges on legs that appear in them. """
         mask = np.zeros(nblocks, dtype=bool)
         mask[ind] = True
-        return self.replace(mask=mask)
+        return get_trimmed_struct(sym, self.replace(mask=mask))
 
     def to_dict(self):
         r""" Serializes _struct to dictionary. """
@@ -135,6 +141,10 @@ class _struct(NamedTuple):
         assert isinstance(self.n, tuple)
         assert all(isinstance(x, int) for x in self.n)
         assert isinstance(self.isdiag, bool)
+        if self.isdiag:
+            assert len(self.legs) == 2
+            assert self.legs[0] == self.legs[1].conj()
+            assert all(x == 0 for x in self.n)
         return True
 
 
@@ -166,6 +176,14 @@ def hash_blocks(bl, out=str) -> str | bytes:
         else:
             h.update(repr(v).encode())
     return h.hexdigest() if out is str else h.digest()
+
+
+def _test_charges_range(sym, charges):
+    """ Raise if charges, e.g., 2 for Z2, are outside of the range produced by sym.fuse. """
+    if sym.NSYM > 0:
+        t = np.array(charges, dtype=np.int64).reshape((-1, 1, sym.NSYM))
+        if not np.array_equal(sym.fuse(t, (1,), 1), t[:, 0, :]):
+            raise YastnError('Provided charges are outside of the natural range for specified symmetry.')
 
 
 def _flatten(nested_iterator):
@@ -278,7 +296,7 @@ def sign_canonical_order(*operators, sites=None, f_ordered=None) -> int:
     return swap_charges(charges_0, charges_1, operators[0].config.fermionic)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def get_blocks(sym, struct) -> _blocks:
     """
@@ -325,7 +343,7 @@ def get_trimmed_struct(sym, struct, sub_legs=None):
     return _struct(legs=tuple(legs_new), n=struct.n, isdiag=struct.isdiag, mask=mask_sub)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def get_trimmed_struct_engine(sym, taxes_full, saxes, n, mask, taxes_sub):
     #
@@ -374,7 +392,7 @@ def _group_charges(sym, tarr, s, axes):
     return indices, t, sym.fuse(t, np.array([s[ax] for ax in axes], dtype=np.int64), 1)
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def get_blocks_charges_all(sym, taxes: Sequence[Sequence[int]], s: Sequence[int], n: Sequence[int]):
     """
