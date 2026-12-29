@@ -497,6 +497,18 @@ def test_contract_with_unroll_exceptions(config_kwargs):
             with pytest.raises(yastn.YastnError, match=f"unrolled leg '{label}' .*{re.escape(message)}"):
                 yastn.get_contraction_path(*network, unroll={label: slices})
     #
+    # wrong type or value of unroll
+    for unroll, message in (
+            ([1], "unroll should be None or a dict"),
+            ('j', "unroll should be None or a dict"),
+            ({'j': 0}, "unroll for index 'j' should be a list of SlicedLeg or a positive integer"),
+            ({'j': -1}, "unroll for index 'j' should be a list of SlicedLeg or a positive integer"),
+            ({'j': 'k'}, "unroll for index 'j' should be a list of SlicedLeg or a positive integer"),
+            ({'j': [2]}, "unroll for index 'j' should be a list of SlicedLeg or a positive integer")):
+        for fun in (yastn.contract_with_unroll, yastn.get_contraction_path):
+            with pytest.raises(yastn.YastnError, match=message):
+                fun(*network, unroll=unroll)
+    #
     # fused legs
     for mode in ('hard', 'meta'):
         F = (yastn.ncon([A, A], [(-0, -2), (-1, -3)])).fuse_legs(axes=((0, 1), (2, 3)), mode=mode)

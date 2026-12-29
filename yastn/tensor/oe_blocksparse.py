@@ -888,10 +888,13 @@ def _validate_and_resolve_unroll(*args,
     """
     if unroll is None:
         return None
-    assert isinstance(unroll, dict), "unroll must be a dict or None"
+    if not isinstance(unroll, dict):
+        raise YastnError("unroll should be None or a dict {index: list of SlicedLeg or positive integer}; "
+                         f"got {type(unroll).__name__}.")
     unroll = dict(unroll)  # do not modify the input, which can be reused for other tensors
     for k, v in unroll.items():
-        assert isinstance(v, (list, int)), "unroll values must be either list of SlicedLeg or integer"
+        if not (isinstance(v, int) and v > 0) and not (isinstance(v, list) and all(isinstance(sl, SlicedLeg) for sl in v)):
+            raise YastnError(f"unroll for index {k!r} should be a list of SlicedLeg or a positive integer; got {v!r}.")
         # Find legs with label k in the network; there are two of them for a contracted index
         legs = [t.get_legs(tuple(ig).index(k)) for t, ig in zip(args[:-1:2], args[1::2]) if k in tuple(ig)]
         if not legs:
@@ -899,12 +902,10 @@ def _validate_and_resolve_unroll(*args,
         if any(leg.is_fused() for leg in legs):
             raise YastnError(f"Unrolled leg {k!r} is fused, which is not supported. Use unfuse_legs() first.")
         if isinstance(v, list):
-            assert all(isinstance(sl, SlicedLeg) for sl in v), "unroll list values must be of type SlicedLeg"
             _check_slices(k, v, legs)
             if k in tuple(args[-1]):
                 unroll[k] = _order_output_slices(v, legs[0])
         else:
-            assert v > 0, "unroll integer value must be positive"
             unroll[k] = slice_leg_uniform(legs[0], v)
         if not unroll[k]:
             unroll[k] = [SlicedLeg(t=(), D=())]  # no charges to cover; a single slice gives an empty tensor
@@ -970,15 +971,11 @@ def _convert_path_to_ncon_args(*args, optimize, swap=None):
     if len(args) == 3 and [tuple(p) for p in path] == [(0,)]:  # opt_einsum has a single step also for a single tensor
         path= []
 
-    # args is either, case I, an interleaved sequence of tensors and index groups (Sequence[Hashable])
-    # or, case II, there is a single extra index group at the end specifying output indices
-    # case II
+    # args is an interleaved sequence of tensors and index groups (Sequence[Hashable]),
+    # with a single extra index group at the end specifying output indices
     tensors= args[0 : 2 * (len(args) // 2) : 2]
     in_igs= list(list(ig) for ig in args[1 : 2 * (len(args) // 2) : 2] )
-    if len(args) % 2 == 1:
-        out_ig= args[-1]
-    else:
-        raise NotImplementedError("ncon conversion for interleaved format without explicit output indices is not implemented")
+    out_ig= args[-1]
 
     # path is a sequence of tuple[int] specifying which tensors to contract at each step, starting from first pair
     # path uses positions in current list of tensors, which is shrinking at each step
@@ -1156,13 +1153,7 @@ def get_contraction_path(*tn_to_contract, unroll=None,
     #      Here, we pass shape of the underlying 1D data array
     _log_input_mem_size(tuple(tuple(t._data.shape) for t in tn_to_contract[:-1][0::2]),names=names,who=who,**kwargs)
 
-    if isinstance(unroll, list):
-        raise ValueError(
-            "unroll must be a dict or None, got a list. "
-            "Pass unroll=None (or omit) for no unrolling, or a dict mapping labels to SlicedLegs."
-        )
-
-    if isinstance(unroll, dict) and unroll:
+    if unroll:
         # Per-combo dim along each unrolled axis = total D of the
         # representative (largest) slice. The cost model sees this dim
         # in place of the full leg, so the path it picks reflects the
@@ -1521,27 +1512,21 @@ def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_sw
         do = lambda x: ncon(x, inds, order=order, swap=ncon_swap)
         return _checkpointed_call(ts, do) if checkpoint_loop else do(ts)
 
-    if isinstance(unroll, dict):
-        # block-sparse sliced unrolling: unroll is {label: [SlicedLeg, ...]}
-        # A slice cuts a single leg of a tensor. For a diagonal tensor, apply_mask cuts both of them, so it has
-        # to be turned into a matrix, unless slices contain whole charge sectors only.
-        # If all tensors are diagonal, it is always done, as diagonal partial results are not supported.
-        all_diag = all(t.isdiag for t in args[:-1:2])
-        args = list(args)
-        for i in range(0, len(args) - 1, 2):
-            if all_diag or (args[i].isdiag and any(_cuts_sectors(unroll[u], args[i].get_legs(ax))
-                                                   for ax, u in enumerate(args[i + 1]) if u in unroll)):
-                args[i] = args[i].diag()
-        result = _contract_with_sliced_unroll(*args, unroll=unroll, optimize=optimize,
-                                              checkpoint_loop=checkpoint_loop, swap=swap,
-                                              devices=devices, mp_workers_per_device=mp_workers_per_device,
-                                              distributed=distributed, distributed_group=distributed_group,
-                                              per_combo_path=per_combo_path, combo_path_kwargs=combo_path_kwargs,
-                                              oom_retry=oom_retry, alloc_conf=alloc_conf)
-        # product of diagonal tensors is diagonal, as without unrolling
-        return result.diag() if all_diag and result.ndim == 2 and not result.isdiag else result
-
-    raise NotImplementedError(
-        "contract_with_unroll: unsupported unroll type. "
-        "Pass unroll as a dict mapping labels to lists of SlicedLeg."
-    )
+    # block-sparse sliced unrolling: unroll is {label: [SlicedLeg, ...]}
+    # A slice cuts a single leg of a tensor. For a diagonal tensor, apply_mask cuts both of them, so it has
+    # to be turned into a matrix, unless slices contain whole charge sectors only.
+    # If all tensors are diagonal, it is always done, as diagonal partial results are not supported.
+    all_diag = all(t.isdiag for t in args[:-1:2])
+    args = list(args)
+    for i in range(0, len(args) - 1, 2):
+        if all_diag or (args[i].isdiag and any(_cuts_sectors(unroll[u], args[i].get_legs(ax))
+                                               for ax, u in enumerate(args[i + 1]) if u in unroll)):
+            args[i] = args[i].diag()
+    result = _contract_with_sliced_unroll(*args, unroll=unroll, optimize=optimize,
+                                          checkpoint_loop=checkpoint_loop, swap=swap,
+                                          devices=devices, mp_workers_per_device=mp_workers_per_device,
+                                          distributed=distributed, distributed_group=distributed_group,
+                                          per_combo_path=per_combo_path, combo_path_kwargs=combo_path_kwargs,
+                                          oom_retry=oom_retry, alloc_conf=alloc_conf)
+    # product of diagonal tensors is diagonal, as without unrolling
+    return result.diag() if all_diag and result.ndim == 2 and not result.isdiag else result
