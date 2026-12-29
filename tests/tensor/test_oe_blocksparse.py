@@ -369,7 +369,8 @@ def test_output_unroll_zero_result_legs(config_kwargs, lazy_threshold):
     b = b.remove_zero_blocks()
 
     expected = yastn.ncon([a, b, c], [(-0, 1), (1, 2, 3, -1), (2, 3, -2)])
-    assert expected.size > 0 or lazy_threshold == 1
+    # with cuTENSOR, any nonzero lazy_threshold removes blocks without contributions
+    assert expected.size > 0 or lazy_threshold == 1 or (lazy_threshold > 0 and config_kwargs['backend'] == 'torch_cutensor')
     for unroll in [{'i': 1}, {'m': 2}, {'i': 1, 'm': 1, 'p': 1}, {'i': 1, 'j': 1}, {'j': 1}]:
         for kwargs in [{}, {'per_combo_path': True}]:
             result = yastn.contract_with_unroll(a, 'ij', b, 'jklp', c, 'klm', 'ipm', unroll=unroll,
