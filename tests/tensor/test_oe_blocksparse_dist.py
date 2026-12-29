@@ -36,8 +36,9 @@ A pytest wrapper (``test_distributed_via_torchrun``) launches the 2- and 4-rank
 runs as subprocesses; it is skipped unless the torch backend is selected.
 """
 import os
-import sys
+import socket
 import subprocess
+import sys
 
 import pytest
 
@@ -249,10 +250,12 @@ def test_distributed_via_torchrun(request, nproc):
     # No GPU-count gate: the SPMD script uses nccl/CUDA when each rank can own a
     # GPU and otherwise falls back to gloo/CPU, so it runs on any box.
     env = dict(os.environ)
-    env.setdefault("MASTER_ADDR", "127.0.0.1")
-    env.setdefault("MASTER_PORT", "29555")
     env["PYTHONPATH"] = _REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
-    cmd = [sys.executable, "-m", "torch.distributed.run",
+    # The default port of torchrun is fixed, and runs at the same time would collide.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]  # a free port
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--master_addr=127.0.0.1", f"--master_port={port}",
            f"--nproc_per_node={nproc}", "--nnodes=1", os.path.abspath(__file__)]
     proc = subprocess.run(cmd, env=env, cwd=os.getcwd(),
                           capture_output=True, text=True, timeout=600)
