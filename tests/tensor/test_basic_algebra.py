@@ -466,7 +466,13 @@ def test_add_lazy_threshold(config_kwargs):
     lazy = yastn.add(a, b, lazy_threshold=1)
     assert lazy.size == a.size + b.size < dense.size
     assert (lazy - dense).norm() < tol * dense.norm()
-    assert (a + b - dense).norm() < tol * dense.norm()  # the operator takes lazy_threshold from the config
+    # operators take lazy_threshold from the config; terms fill 6 out of 10 blocks
+    for lazy_threshold, nblocks in ((0, 10), (0.6, 10), (0.7, 6), (1, 6)):
+        config_lazy = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_threshold})
+        ac, bc = a._replace(config=config_lazy), b._replace(config=config_lazy)
+        for r in (ac + bc, ac - (-bc), yastn.add(ac, bc)):
+            assert len(r.get_blocks_charge()) == nblocks
+            assert (r._replace(config=config_U1) - dense).norm() < tol * dense.norm()
 
 
 if __name__ == '__main__':

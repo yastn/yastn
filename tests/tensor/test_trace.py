@@ -141,6 +141,27 @@ def test_trace_lazy_trimmed(config_kwargs):
     assert yastn.norm(d @ c - c) < tol
 
 
+def test_trace_lazy_threshold(config_kwargs):
+    """ blocks without contributions are not stored, if the fraction of filled blocks is below lazy_threshold """
+    thresholds = (0, 0.4, 0.5, 0.6, 1)
+    for lazy_threshold in thresholds:
+        for lazy_config in thresholds:
+            config_U1 = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_config})
+            #
+            # legs of the result allow 4 blocks, and 2 of them are filled; each with contributions from two blocks
+            filled, allowed = ((0, 0, 0, 0), (1, 2, 1, 2)), ((0, 0, 0, 0), (0, 2, 0, 2), (1, 0, 1, 0), (1, 2, 1, 2))
+            a = yastn.Tensor(config=config_U1, s=(1, -1, 1, 1, -1, -1))
+            for t in (0, 1):
+                for ts in filled:
+                    a.set_block(ts=(t, t, *ts), Ds=(1, 1, 1, 1, 1, 1), val='ones')
+            a = a.remove_zero_blocks()
+            c0 = a.trace(axes=(0, 1))  # from config
+            c1 = a.trace(axes=(0, 1), lazy_threshold=lazy_threshold)
+            assert c0.get_blocks_charge() == (filled if lazy_config > 0.5 else allowed)
+            assert c1.get_blocks_charge() == (filled if lazy_threshold > 0.5 else allowed)
+            assert yastn.norm(c0 - c1) < tol
+
+
 def test_trace_transpose_meta(config_kwargs):
     """ test trace with meta-fuse and transpose. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)

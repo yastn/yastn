@@ -358,9 +358,35 @@ def test_tensordot_lazy_trimmed(config_kwargs):
         assert all(np.array_equal(np.array(leg.t).ravel(), np.unique(blocks[:, n])) for n, leg in enumerate(struct.legs))
 
 
-def test_dot_scalar_without_blocks(config_kwargs):
-    """ scalar result has no blocks if charges of contracted legs do not match, or its total charge is not zero. """
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+def test_tensordot_lazy_threshold(config_kwargs):
+    """ blocks without contributions are not stored, if the fraction of filled blocks is below lazy_threshold """
+    # for cuTensor, any nonzero lazy_threshold removes such blocks
+    thresholds = (0, 1) if config_kwargs['backend'] == 'torch_cutensor' else (0, 0.4, 0.5, 0.6, 1)
+    for lazy_threshold in thresholds:
+        for lazy_config in thresholds:
+            config_U1 = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_config})
+            a = yastn.Tensor(config=config_U1, s=(1, 1, -1))
+            a.set_block(ts=(0, 0, 0), Ds=(1, 1, 1), val='ones')
+            a.set_block(ts=(1, 2, 3), Ds=(1, 1, 1), val='ones')
+            a = a.remove_zero_blocks()
+            #
+            # legs of the result allow 4 blocks, and 2 of them are filled
+            filled, allowed = ((0, 0, 0, 0), (1, 2, 1, 2)), ((0, 0, 0, 0), (0, 2, 0, 2), (1, 0, 1, 0), (1, 2, 1, 2))
+            c0 = yastn.tensordot(a, a.conj(), axes=(2, 2))  # from config
+            c1 = yastn.tensordot(a, a.conj(), axes=(2, 2), lazy_threshold=lazy_threshold)
+            assert c0.get_blocks_charge() == (filled if lazy_config > 0.5 else allowed)
+            assert c1.get_blocks_charge() == (filled if lazy_threshold > 0.5 else allowed)
+            assert yastn.norm(c0 - c1) < tol['float64']
+
+
+@pytest.mark.parametrize('lazy_threshold', [0, 0.5])
+def test_dot_scalar_without_blocks(config_kwargs, lazy_threshold):
+    """
+    scalar result has no blocks if charges of contracted legs do not match, or its total charge is not zero.
+
+    For lazy_threshold=0, a zero block can be stored if it is allowed by the symmetry.
+    """
+    config_U1 = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_threshold})
     leg0 = yastn.Leg(config_U1, s=1, t=(0,), D=(2,))
     leg1 = yastn.Leg(config_U1, s=1, t=(1,), D=(2,))
     leg01 = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
@@ -377,13 +403,16 @@ def test_dot_scalar_without_blocks(config_kwargs):
         r = yastn.tensordot(a, b, axes=axes)
         assert r.is_consistent()
         assert r.ndim == 0 and r.n == (n,)
-        assert r.size == 0 and len(r.get_blocks_charge()) == 0
         assert r.item() == 0
+        if lazy_threshold > 0 or n != 0:
+            assert r.size == 0 and len(r.get_blocks_charge()) == 0
         #
         # outer product with that scalar also has no blocks
         for rx in (yastn.tensordot(r, x, axes=((), ())), yastn.tensordot(x, r, axes=((), ())), yastn.tensordot(r, r, axes=((), ()))):
             assert rx.is_consistent()
-            assert rx.size == 0 and len(rx.get_blocks_charge()) == 0
+            assert rx.norm() == 0
+            if lazy_threshold > 0:
+                assert rx.size == 0 and len(rx.get_blocks_charge()) == 0
 
     r = yastn.tensordot(a1, b1, axes=(0, 0))  # charges do match
     assert r.is_consistent()
