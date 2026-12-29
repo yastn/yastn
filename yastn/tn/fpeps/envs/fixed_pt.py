@@ -29,7 +29,7 @@ from ._env_dataclasses import Gauge
 from .rdm import *
 from .._geometry import Lattice
 from ....initialize import zeros, eye, rand
-from ....tensor import Tensor, tensordot, qr
+from ....tensor import Tensor, tensordot, qr, vdot
 from ...._split_combine_dict import split_data_and_meta, combine_data_and_meta
 
 
@@ -696,18 +696,19 @@ class EnvGaugeTangent:
         return v - gv, {'removed': float(gv.norm()) / vn, 'optimality': opt, 'iters': it}
 
 
-def extract_phase(v1, v2):
-    # Given v1 = v2 e^{1j * phi}, find phi.
-    v1, v2 = torch.as_tensor(v1, dtype=torch.complex128), torch.as_tensor(v2, dtype=torch.complex128)
-    c = torch.dot(v1, v2.conj())
-    return torch.angle(c)
+def extract_phase(t1, t2):
+    r"""
+    Given tensors t1 = t2 e^{1j * phi}, find phi.
+
+    Takes tensors rather than their raw data, which can be stored in different layouts.
+    """
+    return torch.angle(vdot(t2, t1))
 
 def U1_phase(env_old, fixed_env):
     phases_dict = {}
     for site in env_old.sites():
         for dirn in ["tl", "bl", "br", "tr", "t", "l", "b", "r"]:
-            v1, v2 = getattr(env_old[site], dirn)._data, getattr(fixed_env[site], dirn)._data
-            phase = extract_phase(v1, v2)
+            phase = extract_phase(getattr(env_old[site], dirn), getattr(fixed_env[site], dirn))
             phases_dict[(env_old.site2index(site), dirn)] = phase
     return phases_dict
 

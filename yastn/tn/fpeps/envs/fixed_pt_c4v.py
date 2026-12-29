@@ -92,8 +92,7 @@ def find_gauge_c4v(env_old, env, verbose=False):
     )
     T_old = env_old[site].t
 
-    v1, v2 = T_old._data, fixed_t._data
-    T_phase = extract_phase(v1, v2)
+    T_phase = extract_phase(T_old, fixed_t)
     if verbose:
         fixed_t._data = fixed_t._data * torch.exp(1j*T_phase).to(fixed_t._data.dtype)
         print("T diff:", (fixed_t - T_old).norm() / T_old.norm())
@@ -104,8 +103,7 @@ def find_gauge_c4v(env_old, env, verbose=False):
         axes=(1, 0),
     )
     C_old = env_old[site].tl
-    v1, v2 = C_old._data, fixed_C._data
-    C_phase = extract_phase(v1, v2)
+    C_phase = extract_phase(C_old, fixed_C)
     if verbose:
         fixed_C._data = fixed_C._data * torch.exp(1j*C_phase).to(fixed_C._data.dtype)
         print("C diff:", (fixed_C - C_old).norm() / C_old.norm())
