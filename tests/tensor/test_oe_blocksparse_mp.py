@@ -1,8 +1,9 @@
-"""CPU coverage of the slice worker pool (``_oe_blocksparse_mp``): values and
+"""Tests of the slice worker pool (``_oe_blocksparse_mp``): values and
 gradients against the serial contraction.
 
 The public ``contract_with_unroll`` demotes ``devices=['cpu']`` to the serial
-path, so these tests call the pool dispatcher directly with two CPU workers.
+path, so these tests call the pool dispatcher directly, with two workers on the
+device of the tensors.
 
 Cases: single-key with every slice covering the full output in a transposed
 layout (shipped without zero-fill), a mix of covering and non-covering slices
@@ -24,8 +25,8 @@ import yastn
 
 tol = 1e-10
 
-torch_only = pytest.mark.skipif("config.getoption('--backend') != 'torch'",
-                                reason="worker pool on cpu requires the torch backend")
+torch_only = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
+                                reason="worker pool requires the torch backend")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -80,7 +81,7 @@ def _run(cfg, unroll, out_ig, checkpoint):
     B.requires_grad_(True)
     res = _contract_with_sliced_unroll_mp(A, ('i', 'j'), B, ('j', 'k'), out_ig,
                                           unroll=unroll, optimize=path, checkpoint_loop=checkpoint,
-                                          keep_graphs=not checkpoint, devices=['cpu'], mp_workers_per_device=2)
+                                          keep_graphs=not checkpoint, mp_workers_per_device=2)
     assert float(yastn.norm(res - ref)) < tol
     yastn.vdot(R, res).backward()
     for t, r in ((A, rA), (B, rB)):
@@ -92,7 +93,7 @@ def _run(cfg, unroll, out_ig, checkpoint):
 @pytest.mark.parametrize("checkpoint", [True, False])
 @pytest.mark.parametrize("case", ["covering", "mixed", "output_unroll"])
 def test_pool_vs_serial(config_kwargs, case, checkpoint):
-    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_device': 'cpu'})
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
     leg_i, leg_j, _ = _legs(cfg)
     out_ig = ('k', 'i')  # differs from the contraction's natural order -> pending transpose
     if case == "covering":
@@ -124,7 +125,7 @@ def _setup(cfg, case, keep, checkpoint=False):
         t.requires_grad_(True)
     res = _contract_with_sliced_unroll_mp(a, ('i', 'j'), b, ('j', 'k'), out_ig, unroll=unroll, optimize=path,
                                           checkpoint_loop=checkpoint, keep_graphs=keep,
-                                          devices=['cpu'], mp_workers_per_device=2)
+                                          mp_workers_per_device=2)
     ref = yastn.contract_with_unroll(ra, ('i', 'j'), rb, ('j', 'k'), out_ig, unroll=unroll, optimize=path)
     return res, ref, (a._data, b._data), (ra._data, rb._data)
 
@@ -134,9 +135,9 @@ def _vjp(out, R, leaves):
     return torch.autograd.grad(yastn.vdot(R, out).real, leaves, retain_graph=True)
 
 
-def _pool():
+def _pool(device):
     from yastn.tensor._oe_blocksparse_mp import _pool_registry
-    (pool,) = [p for k, p in _pool_registry.items() if k[0] == ('cpu',) and k[1] == 2]
+    (pool,) = [p for k, p in _pool_registry.items() if k[0] == (device,) and k[1] == 2]
     return pool
 
 
@@ -153,9 +154,9 @@ def test_retained_graph_reuse(config_kwargs, case, keep, checkpoint):
     """Several backwards of one forward give the serial gradients. With
     keep_graphs each worker keeps one graph, used by every backward and released
     with the node; by default (also with checkpoint_loop) none is kept."""
-    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_device': 'cpu'})
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
     res, ref, leaves, rleaves = _setup(cfg, case, keep, checkpoint)
-    pool = _pool()
+    pool = _pool(res.device)
     for k in range(3):
         R = yastn.rand(config=cfg, legs=ref.get_legs(), n=ref.n)
         _assert_close(_vjp(res, R, leaves), _vjp(ref, R, rleaves))
@@ -171,9 +172,9 @@ def test_release_slice_pool_cache(config_kwargs):
     """release_slice_pool_cache drops every kept graph while the parent's node is
     alive; a later backward recomputes."""
     from yastn.tensor._oe_blocksparse_mp import release_slice_pool_cache
-    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_device': 'cpu'})
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
     res, ref, leaves, rleaves = _setup(cfg, "output_unroll", keep=True)
-    pool = _pool()
+    pool = _pool(res.device)
     for k in range(2):
         R = yastn.rand(config=cfg, legs=ref.get_legs(), n=ref.n)
         _assert_close(_vjp(res, R, leaves), _vjp(ref, R, rleaves))
@@ -186,9 +187,9 @@ def test_release_slice_pool_cache(config_kwargs):
 def test_finalizer_queues_drops(config_kwargs):
     """Releasing the parent's node does not write to the workers' command queues
     from the finalizer; the queued drops are sent before the next command."""
-    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_device': 'cpu'})
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
     res, ref, leaves, rleaves = _setup(cfg, "covering", keep=True)
-    pool = _pool()
+    pool = _pool(res.device)
     R = yastn.rand(config=cfg, legs=ref.get_legs(), n=ref.n)
     _vjp(res, R, leaves)
     assert any(pool.retained_graphs().values())
@@ -213,7 +214,7 @@ def test_pool_partial_requires_grad(config_kwargs, case, checkpoint):
     """Only A requires grad: the workers make a leaf of A alone (B is plain data there) and the gradient of
     A equals the serial one."""
     from yastn.tensor._oe_blocksparse_mp import _contract_with_sliced_unroll_mp
-    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_device': 'cpu'})
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
     leg_i, leg_j, leg_k = _legs(cfg)
     A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
     B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
@@ -225,7 +226,7 @@ def test_pool_partial_requires_grad(config_kwargs, case, checkpoint):
     ra.requires_grad_(True)
     res = _contract_with_sliced_unroll_mp(a, ('i', 'j'), b, ('j', 'k'), out_ig, unroll=unroll, optimize=path,
                                           checkpoint_loop=checkpoint, keep_graphs=not checkpoint,
-                                          devices=['cpu'], mp_workers_per_device=2)
+                                          mp_workers_per_device=2)
     ref = yastn.contract_with_unroll(ra, ('i', 'j'), rb, ('j', 'k'), out_ig, unroll=unroll, optimize=path)
     assert float(yastn.norm(res - ref)) < tol
     for _ in range(2):  # without checkpoint, the second backward runs on the kept graphs
