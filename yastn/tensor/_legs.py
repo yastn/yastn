@@ -224,8 +224,9 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
         :ref:`YASTN configuration <tensor/configuration:yastn configuration>`
     s : int
         Signature of the leg. Either 1 (ingoing) or -1 (outgoing).
-    n : int or tuple[int, ...]
-        mean charge of the distribution.
+    n : number or tuple[number, ...]
+        mean charge of the distribution; it does not have to be an integer.
+        Distance from the mean charge is cyclic for cyclic groups, e.g., for Z3, charges 1 and 2 are equally distant from 0.
     sigma : number
         standard deviation of the distribution.
     D_total : int
@@ -239,6 +240,11 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
         For 'rand', distribute sectorial bond dimensions randomly from gaussian distribution.
         The default is 'round', which gives repeatable outcomes.
     """
+    if method not in ('round', 'rand'):
+        raise YastnError(f"gaussian_leg: method should be 'round' or 'rand'; got {method!r}.")
+    if D_total < 1:
+        raise YastnError(f"gaussian_leg: D_total should be a positive integer; got {D_total}.")
+
     if config.sym.NSYM == 0:
         return Leg(config, s=s, D=(D_total,))
 
@@ -260,7 +266,7 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
         for i in range(nvec):
             dims = (1,) * i + (2 * maxr + 1,) + (1,) * (nvec - i - 1)
             shifts[(slice(None),) * nvec + (i,)] = np.reshape(np.arange(-maxr, maxr+1), dims)
-        ts = shifts.reshape(-1, nvec) @ spanning_vectors + an
+        ts = shifts.reshape(-1, nvec) @ spanning_vectors + np.round(an)  # rounds n first, to not skip charges for n = 0.5
         ts = np.round(ts).astype(np.int64)
         ts = config.sym.fuse(ts.reshape(-1, 1, config.sym.NSYM), (1,), 1)
     else:
@@ -273,11 +279,20 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
 
     if nonnegative:
         ts = ts[np.all(ts >= 0, axis=1)]
+    if len(ts) == 0:
+        raise YastnError("gaussian_leg: no charges are left to distribute D_total; check n, sigma, legs, and nonnegative.")
 
     uts = sorted(set(map(tuple, ts.tolist())))
     ts = np.array(uts, dtype=np.int64)
 
-    distance = np.linalg.norm((ts - an) @ spanning_vectors.T, axis=1)
+    # Fusion maps ts - rn, and its conjugate, to the natural range of charges. For cyclic groups, this gives representatives
+    # on both sides of rn, from which we take the closer one to an. For U1, they are the same.
+    rn = np.round(an).astype(np.int64)
+    dt = (ts - rn).reshape(-1, 1, config.sym.NSYM)
+    dp = config.sym.fuse(dt, (1,), 1) - (an - rn)
+    dm = -config.sym.fuse(dt, (1,), -1) - (an - rn)
+    dt = np.where(np.abs(dp) <= np.abs(dm), dp, dm)
+    distance = np.linalg.norm(dt @ spanning_vectors.T, axis=1)
     pd = np.exp(- (distance ** 2) / (2 * sigma ** 2))
     pd = pd / sum(pd)
 
