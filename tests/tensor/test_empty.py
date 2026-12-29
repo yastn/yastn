@@ -37,5 +37,35 @@ def test_empty_tensor(config_kwargs):
     assert a.item() == 0.
 
 
+def test_empty_new_tensor(config_kwargs):
+    """ new tensor has no data, unless it has no legs """
+    for sym in ('dense', 'U1', 'U1xU1xZ2'):
+        config = yastn.make_config(sym=sym, **config_kwargs)
+        for dtype in ('float64', 'complex128'):
+            for kwargs in ({'s': 1}, {'s': (1, -1)}, {'s': (1, 1, -1)}, {'isdiag': True}):
+                a = yastn.Tensor(config=config, dtype=dtype, **kwargs)
+                assert a.size == a.nblocks == 0
+                for x in (a, a.copy(), a.conj(), a.T, 2 * a, a + a):
+                    assert x.is_consistent()
+                    assert x.size == 0
+                    assert x.yastn_dtype == dtype
+                    assert x.norm() == 0
+
+            # adding a block
+            a = yastn.Tensor(config=config, s=(1, -1), dtype=dtype)
+            zero = config.sym.zero()
+            a.set_block(ts=zero + zero, Ds=(2, 3), val='ones')
+            assert a.is_consistent()
+            assert a.size == 6
+            assert a.yastn_dtype == dtype
+            assert abs(a.norm() ** 2 - 6) < tol
+
+            # there is a single block in a tensor without legs
+            a = yastn.Tensor(config=config, dtype=dtype)
+            assert a.is_consistent()
+            assert a.size == a.nblocks == 1
+            assert a.item() == 0
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

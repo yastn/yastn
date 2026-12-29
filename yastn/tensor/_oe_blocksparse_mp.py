@@ -95,16 +95,8 @@ def _apply_allocator_conf(conf):
 
 
 def _config_descriptor(config):
-    return {
-        'backend': config.backend.BACKEND_ID,
-        'sym': config.sym.SYM_ID,
-        'default_device': config.default_device,
-        'default_dtype': config.default_dtype,
-        'fermionic': config.fermionic,
-        'default_fusion': config.default_fusion,
-        'force_fusion': config.force_fusion,
-        'tensordot_policy': config.tensordot_policy
-    }
+    """ All fields of config, with IDs in place of modules; ``make_config(**descriptor)`` rebuilds the config in a worker. """
+    return {**config._asdict(), 'backend': config.backend.BACKEND_ID, 'sym': config.sym.SYM_ID}
 
 
 def _serialize_yastn(t):
@@ -143,11 +135,14 @@ def _build_cache_key(tensors, unroll, ig_list, out_ig, optimize, swap, per_combo
 
     Each input contributes its full leg-first structural fingerprint, so any
     difference in leg structure, pending transpose or fusion history misses the
-    cache. Config/sym are fixed per pool, so they need not enter the key."""
+    cache. Config/sym are fixed per pool, so they need not enter the key.
+
+    Order of labels in ``unroll`` is a part of the key: cached entries refer to
+    combos by their position in the product of slices taken in that order."""
     input_keys = tuple(_struct_identity(t) for t in tensors)
-    unroll_key = tuple(sorted(
+    unroll_key = tuple(
         (str(k), tuple((sl.t, sl.D) for sl in sls)) for k, sls in unroll.items()
-    ))
+    )
     return (input_keys, unroll_key,
             tuple(tuple(ig) for ig in ig_list), tuple(out_ig),
             str(optimize), str(swap), bool(per_combo_path))
@@ -199,7 +194,7 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
     legs, built metadata-only via :func:`_zeros_meta` (no data buffer).
 
     Multi-key (output-unrolled): build a zero skeleton per *surviving* output
-    key and assemble them with the *same* ``block`` + ``drop_leg_history`` the
+    key and assemble them with the *same* ``_block_partials`` the
     forward pass uses, so ``full_struct`` matches the assembled ``out_data``
     exactly — including when an output slice has no surviving combo (absent from
     both). Abelian charge conservation gives the output charge as the fused
@@ -249,7 +244,7 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
         return idx
 
     # Multi-key: a zero skeleton per surviving output key, assembled via the
-    # SAME block()+drop_leg_history the forward pass uses so full_struct matches
+    # SAME _block_partials the forward pass uses so full_struct matches
     # out_data exactly.
     per_key_tensors = {}
     for n in surviving:
@@ -264,8 +259,8 @@ def _derive_output_structs(tensors, ig_list, out_ig, unroll, surviving, config):
         per_key_tensors[opk] = yastn_zeros(config=config, legs=legs, n=n_out)
 
     per_key_struct = {opk: _meta_only(t.to_dict(level=1)) for opk, t in per_key_tensors.items()}
-    from ..initialize import block as yastn_block
-    assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes).drop_leg_history()
+    from .oe_blocksparse import _block_partials
+    assembled = _block_partials(per_key_tensors, common_legs_axes)
     full_struct = _meta_only(assembled.to_dict(level=1))
     return per_key_struct, full_struct, common_legs_axes
 
@@ -616,8 +611,8 @@ def _outputs_per_key(partials, keys, key_meta, per_key_struct, cfg):
     struct, which the partial is zero-filled to)."""
     outputs = {}
     for key, partial in partials.items():
-        if key not in keys:
-            continue
+        if key not in keys or partial.size == 0:
+            continue  # partial without blocks does not contribute to gradients
         fmeta = key_meta.get(key)
         if fmeta is not None and _same_layout(_meta_only(partial.to_dict(level=1)), fmeta):
             # The cotangent is laid out like this partial: no zero-fill.
@@ -960,14 +955,12 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
             meta['out_meta'] = key_meta[()] or meta['full_struct']
         else:
             from . import Tensor
-            from ..initialize import block as yastn_block
+            from .oe_blocksparse import _block_partials
             per_key_tensors = {}
             for k in merged_keys:
                 tdict = {**per_key_struct[k], 'data': merged_data[k]}
                 per_key_tensors[k] = Tensor.from_dict(tdict, config=parent_config)
-            assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes)
-            assembled = assembled.drop_leg_history()
-            out_data = assembled._data
+            out_data = _block_partials(per_key_tensors, common_legs_axes)._data
 
         # The merged per-key data is only needed to replay ``block`` in the
         # multi-key backward; the single-key backward uses grad_out_data as is.
@@ -1022,7 +1015,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
             grad_per_key = {(): resolve_lazy(grad_out_data.detach())}
         else:
             from . import Tensor
-            from ..initialize import block as yastn_block
+            from .oe_blocksparse import _block_partials
             with torch.enable_grad():
                 leaves = {k: merged_data_saved[i].detach().clone().requires_grad_(True)
                           for i, k in enumerate(merged_keys)}
@@ -1030,8 +1023,7 @@ class _MultiprocSlicedUnrollFunction(torch.autograd.Function):
                 for k in merged_keys:
                     tdict = {**per_key_struct[k], 'data': leaves[k]}
                     per_key_tensors[k] = Tensor.from_dict(tdict, config=parent_config)
-                assembled = yastn_block(per_key_tensors, common_legs=common_legs_axes)
-                assembled = assembled.drop_leg_history()
+                assembled = _block_partials(per_key_tensors, common_legs_axes)
                 assembled._data.backward(grad_out_data.detach())
             grad_per_key = {k: resolve_lazy(leaves[k].grad.detach()) for k in merged_keys
                             if leaves[k].grad is not None}
@@ -1161,7 +1153,7 @@ def _contract_with_sliced_unroll_mp(*args, unroll, optimize, checkpoint_loop=Fal
         # Derive the assembly structs from input legs (no data contraction);
         # the cache is a pure performance memo.
         per_key_struct, full_struct, common_legs_axes = _derive_output_structs(
-            tensors, ig_list, out_ig, unroll, surviving, parent_config)
+            tensors, ig_list, out_ig, unroll, surviving, parent_config) if surviving else (None, None, None)
         pool.cache_put(cache_key, (per_key_struct, full_struct, common_legs_axes,
                                    surviving, pf_trim_per_combo, dim_overrides_per_combo))
 

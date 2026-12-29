@@ -46,7 +46,8 @@ A :class:`~yastn.SlicedLeg` selects a subset of a leg's charge sectors, each
 optionally restricted to a contiguous slice inside that sector's block
 dimension. A list of non-overlapping :class:`~yastn.SlicedLeg` objects whose
 union covers the whole leg is a valid *partition*; iterating over it and summing
-the partial contractions reproduces the full result.
+the partial contractions reproduces the full result. Slices that leave a gap or
+overlap raise :class:`yastn.YastnError`. Fused legs have to be unfused first.
 
 The ``unroll`` argument maps index labels to such partitions:
 

@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from .._profile import nsys_profile
-from .._cache_registry import register_cache
+from .._cache_registry import DEFAULT_CACHE_SIZE, register_cache
 
 from .linalg.torch_svd_gesdd import SVDGESDD
 from .linalg.torch_svds_scipy import SVDS_SCIPY
@@ -130,8 +130,8 @@ class kernel_svd(torch.autograd.Function):
     @staticmethod
     def backward(ctx, Udata_b, Sdata_b, Vhdata_b):
         Udata, Sdata, Vhdata, reg = ctx.saved_tensors
-        Smax = Sdata.max()
-        data_b= torch.zeros((ctx.size_in,), dtype=Udata.dtype, device=Udata.device)
+        Smax = Sdata.max() if ctx.meta else None  # not used if there are no blocks
+        data_b = torch.zeros((ctx.size_in,), dtype=Udata.dtype, device=Udata.device)
         for slo, Do, slU, DU, slS, slV, DV in ctx.meta:
             loc_ctx = SimpleNamespace(diagnostics=ctx.diagnostics,
                 saved_tensors = (Udata[slU].view(DU), Sdata[slS], Vhdata[slV].view(DV), reg, Smax))
@@ -273,13 +273,13 @@ class kernel_transpose_dot_sum(torch.autograd.Function):
         data_A_b = torch.empty_like(data_A) if _blocks_tile(ctx.reshape_A, data_A.numel()) else torch.zeros_like(data_A)
         for v, (sl, Di, _, _) in zip(At_b.values(), ctx.reshape_A):
             inv_Di = tuple(Di[n] for n in ctx.order_A)
-            data_A_b[sl].reshape(Di)[:] = v.reshape(inv_Di).permute(inv_order_A)
+            data_A_b[sl].reshape(Di)[...] = v.reshape(inv_Di).permute(inv_order_A)
         del acc_A, At_b
 
         data_B_b = torch.empty_like(data_B) if _blocks_tile(ctx.reshape_B, data_B.numel()) else torch.zeros_like(data_B)
         for v, (sl, Di, _, _) in zip(Bt_b.values(), ctx.reshape_B):
             inv_Di = tuple(Di[n] for n in ctx.order_B)
-            data_B_b[sl].reshape(Di)[:] = v.reshape(inv_Di).permute(inv_order_B)
+            data_B_b[sl].reshape(Di)[...] = v.reshape(inv_Di).permute(inv_order_B)
         del acc_B, Bt_b
 
         # project gradients back to each input's dtype (real+complex mixes)
@@ -446,12 +446,12 @@ class kernel_transpose_and_merge(torch.autograd.Function):
         data_in_b = torch.zeros((ctx.size_in,), dtype=data_out_b.dtype, device=data_out_b.device)
         for sln, Dn, slo, Do, ssln, _ in ctx.meta:
             inv_Do = tuple(Do[n] for n in ctx.order)
-            data_in_b[slo].view(Do)[:] = data_out_b[sln].view(Dn)[ssln].view(inv_Do).permute(inv_order)
+            data_in_b[slo].view(Do)[...] = data_out_b[sln].view(Dn)[ssln].view(inv_Do).permute(inv_order)
         return data_in_b, None, None, None
 
 
 @register_cache
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=DEFAULT_CACHE_SIZE)
 @nsys_profile
 def pack_transpose_and_merge_params(order, meta, size_in):
     r"""
@@ -723,7 +723,7 @@ class kernel_transpose_and_merge_hybrid(torch.autograd.Function):
         data_in_b = torch.zeros((ctx.size_in,), dtype=data_out_b.dtype, device=data_out_b.device)
         for sln, Dn, slo, Do, ssln, _ in ctx.meta_large:
             inv_Do = tuple(Do[n] for n in order)
-            data_in_b[slo].view(Do)[:] = data_out_b[sln].view(Dn)[ssln].view(inv_Do).permute(inv_order)
+            data_in_b[slo].view(Do)[...] = data_out_b[sln].view(Dn)[ssln].view(inv_Do).permute(inv_order)
         for src in _range_tiles(starts, stops, ctx.tile):    # adjoint of the compact scatter = gather
             data_in_b[src] = data_out_b[_build_dest(ctx.params, src)]
         return data_in_b, None, None, None, None, None, None, None

@@ -126,5 +126,22 @@ def test_qr_transpose_meta(config_kwargs, remove_blocks):
     assert yastn.norm(Rft - Rm) < tol  # == 0.0
 
 
+@pytest.mark.parametrize('mode', ['hard', 'meta'])
+def test_qr_empty_group(config_kwargs, mode):
+    """ all legs in one of the groups; the other tensor has only the connecting leg """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg, leg.conj()], n=1)
+    a = a.fuse_legs(axes=((0, 1), 2), mode=mode).transpose(axes=(1, 0))
+
+    for axes, ndims in [(((), (0, 1)), (1, 3)), (((0, 1), ()), (3, 1))]:
+        Q, R = yastn.qr(a, axes=axes, sQ=-1)
+        assert (Q.ndim, R.ndim) == ndims
+        assert min(Q.ndim_n, R.ndim_n) == 1
+        assert Q.is_consistent() and R.is_consistent()
+        assert Q.n == a.n
+        assert yastn.norm(Q @ R - a) < tol
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

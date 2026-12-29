@@ -44,9 +44,9 @@ def test_leg_basic(config_kwargs):
     assert leg0.union(leg3) == leg0
     assert leg0.intersection(leg3) == leg3
     #
-    leg2.add_charge((1,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (1,), (2,)), D=(2, 3, 5, 4))
-    leg2.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (2,)), D=(2, 5, 4))
-    leg3.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((0,),), D=(5,))
+    assert leg2.add_charge((1,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (1,), (2,)), D=(2, 3, 5, 4))
+    assert leg2.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((-2,), (0,), (2,)), D=(2, 5, 4))
+    assert leg3.add_charge((0,), 5) == yastn.LegBasic(s=1, t=((0,),), D=(5,))
 
 
 def test_leg(config_kwargs):
@@ -92,9 +92,12 @@ def test_leg(config_kwargs):
     assert leg1u == leg1
 
 
-def check_gaussian_distribution(leg, nc, sigma, D_total):
+def check_gaussian_distribution(leg, nc, sigma, D_total, period=None):
     assert sum(leg.D) == D_total
-    ref = [np.exp((t[0] - nc) ** 2 / (-2 * sigma ** 2)) for t in leg.t]
+    distance = [abs(t[0] - nc) for t in leg.t]
+    if period:
+        distance = [min(d, period - d) for d in distance]
+    ref = [np.exp(d ** 2 / (-2 * sigma ** 2)) for d in distance]
     ref = np.array(ref) / sum(ref)
     dis = np.array(leg.D) / D_total
     assert np.linalg.norm(ref - dis) < 0.1
@@ -127,12 +130,11 @@ def test_gaussian_leg(config_kwargs):
                 assert all(t[0] >= 0 for t in leg.t)
                 #
                 leg = yastn.gaussian_leg(config_Z3, s=1, n=2, D_total=D_total, sigma=sigma, method=method)
-                check_gaussian_distribution(leg, nc=2, sigma=sigma, D_total=D_total)
+                check_gaussian_distribution(leg, nc=2, sigma=sigma, D_total=D_total, period=3)
                 assert leg.t == ((0,), (1,), (2,))
                 #
-                with pytest.raises(yastn.YastnError):
+                with pytest.raises(yastn.YastnError, match="is not consistent with provided symmetry"):
                     yastn.gaussian_leg(config_U1, n=(0, 0), D_total=D_total)
-                    # len(n) is not consistent with provided symmetry.
                 #
                 leg0 = yastn.Leg(config_U1, s=-1, t=(0, 1), D=(1, 1))
                 # limit charges on random leg, to be consistent with provided legs (e.g. for creation of a tensor with 3 legs)
@@ -147,6 +149,78 @@ def test_gaussian_leg(config_kwargs):
                 config_dense = yastn.make_config()
                 leg_dense = yastn.gaussian_leg(config_dense, s=1, D_total=D_total, sigma=sigma, method=method)
                 assert leg_dense.D == (D_total,) and leg_dense.t == ((),)
+    #
+    for config in (config_U1, config_dense):
+        with pytest.raises(yastn.YastnError, match="gaussian_leg: method should be 'round' or 'rand'"):
+            yastn.gaussian_leg(config, method='random')
+        for method in ('round', 'rand'):
+            with pytest.raises(yastn.YastnError, match="gaussian_leg: D_total should be a positive integer"):
+                yastn.gaussian_leg(config, D_total=0, method=method)
+        for sigma in (0, -1):
+            with pytest.raises(yastn.YastnError, match="gaussian_leg: sigma should be positive"):
+                yastn.gaussian_leg(config, sigma=sigma)
+    #
+    leg_12 = yastn.Leg(config_U1, s=1, t=(1, 2), D=(1, 1))
+    leg_empty = yastn.Leg(config_U1, s=1, t=(), D=())
+    for kwargs in (dict(n=-10, nonnegative=True),  # all charges within 4 * sigma from n are negative
+                   dict(legs=[leg_12], nonnegative=True),  # legs allow charges -1 and -2
+                   dict(legs=[leg0, leg_empty])):
+        for method in ('round', 'rand'):
+            with pytest.raises(yastn.YastnError, match="gaussian_leg: no charges are left"):
+                yastn.gaussian_leg(config_U1, method=method, **kwargs)
+
+
+def test_gaussian_leg_round(config_kwargs):
+    """ Exact bond dimensions for method='round'. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    config_Z3 = yastn.make_config(sym='Z3', **config_kwargs)
+    config_U1xU1 = yastn.make_config(sym='U1xU1', **config_kwargs)
+    config_U1xU1xZ2 = yastn.make_config(sym='U1xU1xZ2', **config_kwargs)
+    leg0 = yastn.Leg(config_U1, s=-1, t=(0, 1), D=(1, 1))
+    leg_02 = yastn.Leg(config_Z3, s=-1, t=(0, 2), D=(1, 1))
+    #
+    for config, kwargs, tD in (
+            (config_U1, dict(D_total=10), {-2: 1, -1: 2, 0: 4, 1: 2, 2: 1}),
+            (config_U1, dict(D_total=8, n=1, sigma=2), {-2: 1, -1: 1, 0: 1, 1: 2, 2: 1, 3: 1, 4: 1}),
+            (config_U1, dict(D_total=10, n=20), {18: 1, 19: 2, 20: 4, 21: 2, 22: 1}),
+            # rounded dimensions sum up to less than D_total; increase the one with the largest deficit
+            (config_U1, dict(D_total=9), {-2: 1, -1: 2, 0: 4, 1: 2}),
+            (config_U1, dict(D_total=6, nonnegative=True), {0: 3, 1: 2, 2: 1}),
+            # rounded dimensions sum up to more than D_total; decrease the one with the largest excess
+            (config_U1, dict(D_total=11), {-1: 3, 0: 4, 1: 3, 2: 1}),
+            (config_U1, dict(D_total=8, nonnegative=True), {0: 4, 1: 3, 2: 1}),
+            # mean charge between two integers
+            (config_U1, dict(D_total=10, n=0.5), {-1: 1, 0: 4, 1: 4, 2: 1}),
+            (config_U1, dict(D_total=8, n=2.5), {1: 1, 2: 3, 3: 3, 4: 1}),
+            (config_U1, dict(D_total=8, n=-1.5), {-3: 1, -2: 3, -1: 3, 0: 1}),
+            # distance between charges is cyclic for Z3; charges 1 and 2 are equally distant from 0
+            (config_Z3, dict(D_total=10), {0: 4, 1: 3, 2: 3}),
+            (config_Z3, dict(D_total=8, n=1), {0: 2, 1: 4, 2: 2}),
+            (config_Z3, dict(D_total=8, n=2), {0: 2, 1: 2, 2: 4}),
+            (config_Z3, dict(D_total=8, n=-1), {0: 2, 1: 2, 2: 4}),
+            (config_Z3, dict(D_total=16, n=1.5, sigma=0.5), {1: 8, 2: 8}),
+            (config_Z3, dict(D_total=16, n=2.5, sigma=0.5), {0: 8, 2: 8}),
+            (config_Z3, dict(D_total=10, legs=[leg_02]), {0: 6, 2: 4}),
+            (config_Z3, dict(D_total=10, legs=[leg_02], s=-1), {0: 6, 1: 4}),
+            # charges limited by the provided legs
+            (config_U1, dict(D_total=10, legs=[leg0, leg0]), {0: 6, 1: 3, 2: 1}),
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], s=-1), {-2: 1, -1: 3, 0: 6}),
+            # mean charge far from the allowed ones
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], n=100), {2: 10}),
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], n=-100), {0: 10}),
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], n=2000, sigma=40), {0: 1, 1: 2, 2: 7}),
+            # a few charges
+            (config_U1xU1xZ2, dict(D_total=10, n=(0, 0, 1), sigma=0.5), {(-1, 0, 1): 1, (0, -1, 1): 1, (0, 0, 0): 1, (0, 0, 1): 5,
+                                                                         (0, 1, 1): 1, (1, 0, 1): 1}),
+            (config_U1xU1, dict(D_total=10), {(-1, -1): 1, (-1, 0): 1, (-1, 1): 1, (0, -1): 1, (0, 0): 2,
+                                              (0, 1): 1, (1, -1): 1, (1, 0): 1, (1, 1): 1})):
+        leg = yastn.gaussian_leg(config, method='round', **kwargs)
+        assert leg == yastn.Leg(config, s=kwargs.get('s', 1), t=tuple(tD.keys()), D=tuple(tD.values()))
+    #
+    # charges are limited to 4 * sigma from the mean
+    leg = yastn.gaussian_leg(config_U1, D_total=10 ** 7)
+    assert leg.t == tuple((t,) for t in range(-4, 5))
+    assert sum(leg.D) == 10 ** 7
 
 
 def test_leg_meta_fusion(config_kwargs):
@@ -187,6 +261,28 @@ def test_leg_meta_fusion(config_kwargs):
     ll = a.get_legs()
     assert ll[0].are_consistent(ll[1], sgn=1)
     assert not ll[0].are_consistent(leg)
+
+
+def test_leg_meta_fusion_no_charges(config_kwargs):
+    """ union of meta-fused legs of a tensor without blocks """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.ones(config=config_U1, legs=[leg, leg, leg.conj(), leg.conj()])
+    b = a.remove_zero_blocks(atol=2)  # removes all blocks
+    assert b.size == 0
+
+    # single and nested meta-fusion
+    a1, b1 = [x.fuse_legs(axes=((0, 1), (2, 3)), mode='meta') for x in (a, b)]
+    a2, b2 = [x.fuse_legs(axes=(0, (1, 2), 3), mode='meta').fuse_legs(axes=((0, 1), 2), mode='meta') for x in (a, b)]
+    for af, bf in [(a1, b1), (a2, b2)]:
+        la, lb = af.get_legs(axes=0), bf.get_legs(axes=0)
+        assert lb.t == () and lb.D == ()
+        assert yastn.legs_union(lb, lb) == lb
+        assert yastn.legs_union(la, lb) == yastn.legs_union(lb, la) == la
+
+    # legs_union is used in to_numpy
+    assert b1.to_numpy(legs=dict(enumerate(b1.get_legs()))).shape == (0, 0)
+    assert b1.to_numpy(legs=dict(enumerate(a1.get_legs()))).shape == (25, 25)
 
 
 def test_leg_hard_fusion(config_kwargs):
@@ -267,6 +363,15 @@ def test_leg_exceptions(config_kwargs):
                        match='Provided charges are outside of the natural range for specified symmetry.'):
         _ = yastn.Leg(config_Z3, s=1, t=(4,), D=(2,))
 
+    # in undo_leg_product
+    with pytest.raises(yastn.YastnError,
+                       match='Leg is not a result of outer_product.'):
+        yastn.undo_leg_product(legU1)
+    with pytest.raises(yastn.YastnError,
+                       match='Leg is not a result of outer_product.'):
+        b = yastn.block({0: a, 1: a}, common_legs=(1,))
+        yastn.undo_leg_product(b.get_legs(0))
+
     # in legs_union
     leg_Z3 = yastn.Leg(config_Z3, s=1, t=(0, 1, 2), D=(2, 2, 2))
     leg = yastn.Leg(config_U1, s=1, t=(-1, 1), D=(2, 2))
@@ -291,6 +396,10 @@ def test_leg_exceptions(config_kwargs):
         af1 = a.fuse_legs(axes=(0, (1, 2, 3)), mode='hard')
         af2 = a.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
         yastn.legs_union(af1.get_legs(1), af2.get_legs(1))
+    with pytest.raises(yastn.YastnError,
+                       match='Inconsistent numbers of hard-fused legs or sub-fusions order.'):
+        b = yastn.block({0: a, 1: a}, common_legs=(1, 2, 3))  # direct sum of two legs
+        yastn.legs_union(af2.get_legs(0), b.get_legs(0))  # af2 has a product of two legs
     with pytest.raises(yastn.YastnError,
                        match='Legs have inconsistent dimensions.'):
         leg2 = yastn.Leg(config_U1, s=1, t=(-1, 1), D=(2, 3))
