@@ -404,11 +404,13 @@ def to_raw_tensor(a) -> 'numpy.ndarray' | 'torch.tensor':
     that block.
 
     The type of the returned tensor depends on the backend, i.e. ``numpy.ndarray`` or ``torch.tensor``.
+    It shares memory with ``a``. Lazy transpose of ``a`` gives a permuted view, which is not contiguous in memory.
+    Fused legs in ``mode='meta'`` are ignored, i.e., the output has all native legs.
+    In case of diagonal tensor, the output is a 1D array.
     """
     bl = get_blocks(a.config.sym, a.struct)
     if len(bl.D) == 1:
-        Dblock = tuple(bl.D[0])
-        return a._data.reshape(Dblock)
+        return a._data if a.isdiag else a.config.backend.permute_dims(a._data, bl.D[0], a.trans)
     raise YastnError('Only tensor with a single block can be converted to raw tensor.')
 
 

@@ -105,6 +105,33 @@ def test_to_raw_tensor(config_kwargs):
         # Only tensor with a single block can be converted to raw tensor.
 
 
+def test_to_raw_tensor_transpose_and_diag(config_kwargs):
+    """
+    Lazy transpose is included in the raw tensor as a view, without copying the data. A diagonal tensor gives 1D diagonal.
+    Regression test: lazy transpose was ignored, and a diagonal tensor raised an exception.
+    """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config, s=1, t=(1,), D=(2,)),
+            yastn.Leg(config, s=1, t=(0,), D=(3,)),
+            yastn.Leg(config, s=-1, t=(1,), D=(4,))]
+    a = yastn.rand(config, legs=legs)
+    for axes in [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)]:
+        b = a.transpose(axes)
+        raw = b.to_raw_tensor()
+        assert tuple(raw.shape) == b.get_shape()
+        assert np.allclose(config.backend.to_numpy(raw), b.to_numpy(), rtol=tol, atol=tol)
+        assert np.allclose(config.backend.to_numpy(raw), a.to_numpy().transpose(axes), rtol=tol, atol=tol)
+        #
+        raw[0, 0, 0] = 7.  # raw tensor shares memory with a
+        assert a.to_numpy()[0, 0, 0] == 7.
+    #
+    d = yastn.rand(config, legs=[legs[2].conj(), legs[2]], isdiag=True)
+    for x in (d, d.transpose((1, 0))):
+        raw = x.to_raw_tensor()
+        assert tuple(raw.shape) == (4,)
+        assert np.allclose(np.diag(config.backend.to_numpy(raw)), d.to_numpy(), rtol=tol, atol=tol)
+
+
 def test_to_nonsymmetric_diag(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     a = yastn.rand(config=config_U1, t=(-1, 0, 1), D=(2, 3, 4), isdiag=True)
