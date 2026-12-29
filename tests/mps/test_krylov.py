@@ -13,34 +13,23 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
-""" extending krylov to mps """
+""" MPS is not a vector for Krylov methods from yastn.krylov. """
 import pytest
-import yastn.tn.mps as mps
 import yastn
-try:
-    from ._model_utils import ising_transverse
-except ImportError:  # running the file directly
-    from _model_utils import ising_transverse
+import yastn.tn.mps as mps
 
 
-def test_krylov(config_kwargs):
-    """ krylov in mps """
-    #
-    N = 10  # Consider a system of 10 sites
-    #
-    # Load spin-1/2 operators
+def test_mps_is_not_krylov_vector(config_kwargs):
+    """
+    Krylov methods assume exact linear combinations of vectors, and MPS have to be truncated.
+    Time evolution in a Krylov space of MPS is done by mps.tdvp_(..., method='krylov').
+    """
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
-    ops.random_seed(seed=0)
-    #
-    # Hterm-s to generate H = -sum_i X_i X_{i+1} - g * Z_i
-    #
-    I, _, HXX = ising_transverse(ops, N, g=0, periodic=True)
-    _, _, HZ = ising_transverse(ops, N, J=0)
-    #
-    H = HXX + HZ  # noqa: F841 -- unfinished test; see the commented-out check below
-    psi = mps.random_mps(I, D_total=4)  # noqa: F841
-
-    # yastn.expmv(lambda x: H @ x, psi, 0.1)
+    I = mps.product_mpo(ops.I(), N=4)
+    psi = mps.random_mps(I, D_total=4)
+    assert not isinstance(psi, yastn.KrylovVector)
+    with pytest.raises(yastn.YastnError, match="expmv: .*yastn.KrylovVector"):
+        yastn.expmv(lambda x: I @ x, psi, 0.1)
 
 
 if __name__ == '__main__':

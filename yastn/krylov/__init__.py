@@ -15,3 +15,4 @@
 # ==============================================================================
 from ._krylov import *
 from ._svds import *
+from ._vector import *

@@ -216,7 +216,3 @@ Eliminating individual blocks
 
 .. automethod:: yastn.Tensor.remove_zero_blocks
 .. automethod:: yastn.Tensor.remove_random_blocks
-
-Methods called by :doc:`Krylov-based algorithms</tensor/krylov>`.
-
-.. automethod:: yastn.Tensor.expand_krylov_space

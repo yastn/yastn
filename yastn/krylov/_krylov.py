@@ -20,11 +20,12 @@ from typing import Any, TypeVar
 
 import numpy as np
 
+from ._vector import KrylovVector
 from ..tensor import YastnError
 
 __all__ = ['expmv', 'eigs', 'lin_solver']
 
-Vector = TypeVar('Vector')
+Vector = TypeVar('Vector', bound=KrylovVector)
 
 
 # Krylov based methods, handled by anonymous function decribing action of matrix on a vector
@@ -74,13 +75,14 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             * ``'steps'`` : number of time steps to reach ``t``.
 
         kwargs: any
-            Further parameters that are passed to :func:`expand_krylov_space` and :func:`add`.
+            Further parameters that are passed to :meth:`yastn.KrylovVector.add`.
 
     Returns
     -------
         vector | tuple[vector, dict]
             :math:`e^{(tF)}v` (normalized if ``normalize``), and ``info`` if ``return_info``.
     """
+    _check_vector('expmv', v)
     backend = v.config.backend
     # Krylov space parameters; ncv_max is not limited by v.size, as f(v) can have blocks absent in v.
     # The Krylov space exhausting the reachable subspace is detected as a happy breakdown.
@@ -117,8 +119,8 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             h = 0
         else:
             h = H.pop((m, m - 1))
-        H[(0, m)] = backend.ones((), dtype=v.yastn_dtype, device=v.device)
-        T = sgn * backend.square_matrix_from_dict(H, m + 1, device=v.device)
+        T = sgn * backend.square_matrix_from_dict(H, m + 1)
+        T[0, m] = sgn
         # Shift T by <v|T|v>, taking the overall growth, decay, and phase out of the exponent.
         # For a Hermitian f, the norm of the shifted result is not smaller than 1.
         shift = sgn * H[(0, 0)]
@@ -184,13 +186,12 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         else:
             reject = True
             H[(m, m - 1)] = h
-            H.pop((0, m))
         tau = min(max(0.2 * tau, tau_new), t_out - t_now, 2 * tau)
         ncv = int(max(1, min(ncv_max, np.ceil(1.3333 * m), max(np.floor(0.75 * m), ncv_new))))
     info['ncv'] = ncv
     if normalize:  # keep only the phase
         normv, log_scale = 1., log_scale - log_scale.real
-    v = (normv * backend.exp(log_scale, 1)) * v
+    v = v * (normv * backend.exp(log_scale, 1))
     return (v, info) if return_info else v
 
 
@@ -268,6 +269,7 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
         info: dict
             Only if ``return_info``, see above.
     """
+    _check_vector('eigs', v0)
     if which not in EIGS_WHICH:
         raise YastnError(f"eigs: which should be one of {EIGS_WHICH}.")
     _check_maxiter('eigs', maxiter)
@@ -287,7 +289,7 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     while True:
         V, H, happy, m, nf = _expand(f, tol, ncv, lanczos, V, H, **kwargs)
         steps += nf
-        T = backend.square_matrix_from_dict(H, m, device=v0.device)
+        T = backend.square_matrix_from_dict(H, m)
         beta = 0. if happy else H[(m, m - 1)]
         if hermitian and not lanczos:
             T = (T + backend.conj(T).T) / 2
@@ -316,14 +318,51 @@ def _check_maxiter(name, maxiter):
         raise YastnError(f"{name}: maxiter should be None or a positive integer.")
 
 
+def _check_vector(name, v):
+    """ Check that v has all members that Krylov methods need from a vector. """
+    if not isinstance(v, KrylovVector):
+        raise YastnError(f"{name}: a vector should have all members of yastn.KrylovVector; got {type(v).__name__}.")
+
+
 def _expand(f, tol, ncv, hermitian, V, H=None, **kwargs):
     """
-    Expand the Krylov space V (with projected matrix H) by :meth:`yastn.Tensor.expand_krylov_space`.
+    Expand the Krylov space V (with projected matrix H) up to ``ncv`` vectors, or until it is invariant under f,
+    i.e., the norm of the next residual vector is below ``tol`` (happy breakdown).
+
+    With ``hermitian=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with two passes
+    of Gram-Schmidt orthogonalization against all vectors in ``V``, keeping ``V`` orthonormal to machine precision.
+
     Returns V, H, happy, the dimension m of the Krylov space (without a happy breakdown, the last vector of V
     is the next residual direction), and the number of executions of f.
     """
-    lenV = len(V)
-    V, H, happy = V[0].expand_krylov_space(f, tol, ncv, hermitian, V, H, **kwargs)
+    if H is None:
+        H = {}
+    lenV, happy = len(V), False
+    for j in range(lenV - 1, ncv):
+        w = f(V[-1])
+        if not hermitian:  # Arnoldi; a single Gram-Schmidt pass loses orthogonality for a spectrum of f far from zero
+            for npass in range(2):
+                amplitudes = [1]
+                for i in range(j + 1):
+                    hi = V[i].vdot(w)
+                    H[(i, j)] = hi if npass == 0 else H[(i, j)] + hi
+                    amplitudes.append(-hi)
+                w = w.add(*V, amplitudes=amplitudes, **kwargs)
+        else:  # Lanczos
+            H[(j, j)] = V[j].vdot(w)
+            if j == 0:
+                w = w.add(V[j], amplitudes=[1, -H[(j, j)]], **kwargs)
+            else:
+                H[(j - 1, j)] = H[(j, j - 1)]
+                w = w.add(V[j - 1], V[j], amplitudes=[1, -H[(j - 1, j)], -H[(j, j)]], **kwargs)
+        H[(j + 1, j)] = w.norm()
+        if not H[(j + 1, j)] < float('inf'):  # also True for nan
+            raise YastnError("Krylov space: initial vector v, or the result of f(v), contains nan or inf.")
+        if H[(j + 1, j)] < tol:
+            happy = True
+            H.pop((j + 1, j))
+            break
+        V.append(w / H[(j + 1, j)])
     m = len(V) if happy else len(V) - 1
     return V, H, happy, m, len(V) - lenV + happy
 
@@ -409,10 +448,10 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
             define an action of a 'square matrix' on the 'vector' ``v0``.
             ``f(v0)`` should preserve the signature of ``v0``.
 
-        b: Tensor
+        b: vector
             free term for the linear equation.
 
-        v0: Tensor
+        v0: vector
             Initial guess.
 
         ncv: int
@@ -445,7 +484,7 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
 
     Returns
     -------
-        vf: Tensor
+        vf: vector
             Approximation of ``v`` in ``f(v) = b`` problem; ``v0`` itself if its residual is already below the target.
 
         res: scalar
@@ -455,6 +494,8 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
         info: dict
             Only if ``return_info``, see above.
     """
+    _check_vector('lin_solver', b)
+    _check_vector('lin_solver', v0)
     _check_maxiter('lin_solver', maxiter)
     backend = v0.config.backend
     maxiter = 1 if maxiter is None else maxiter
@@ -463,7 +504,7 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
     x, steps, cycles = v0, 0, 0
     normf = None  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
     while True:
-        r = b - f(x)
+        r = b.add(f(x), amplitudes=[1, -1], **kwargs)
         normr = r.norm()
         steps += 1
         if not normr < float('inf'):  # also True for nan
@@ -480,9 +521,9 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
         normf = max(normf, max(abs(h).item() for h in H.values()))
         # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
         rows = m if happy else m + 1
-        T = backend.square_matrix_from_dict(H, rows, device=v0.device)[:rows, :m]
+        T = backend.square_matrix_from_dict(H, rows)[:rows, :m]
         e1 = backend.to_tensor([1] + [0] * (rows - 1), dtype='complex128' if backend.is_complex(T) else 'float64',
-                               device=v0.device)
+                               device=backend.get_device(T))
         y = backend.pinv(T, rcond=pinv_tol) @ (normr * e1)  # normr keeps the dependence on b for autograd
         x = _combine([x, *Q], [1, *y], **kwargs)
         cycles += 1

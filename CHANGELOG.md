@@ -1,3 +1,8 @@
+29-12-2026
+- new `yastn.KrylovVector` (a `typing.Protocol`) states what `yastn.expmv`, `yastn.eigs`, and `yastn.lin_solver` need
+  from a vector; other objects raise `YastnError`.
+- `yastn.Tensor.expand_krylov_space` is removed; it was used only by the Krylov methods.
+
 28-11-2026
 - `yastn.svds` is rewritten: Golub-Kahan-Lanczos bidiagonalization with thick restarts, done separately in each charge
   sector, with all operations on the backend (numpy or torch).

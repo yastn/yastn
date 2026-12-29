@@ -169,7 +169,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
     from ._output import to_dict
     from ._tests import is_consistent, are_independent
     from ._merging import fuse_legs, unfuse_legs, fuse_meta_to_hard
-    from ._krylov import expand_krylov_space
 
     __iter__ = None  # ensure that the Tensor is not iterable
 

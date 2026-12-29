@@ -5,9 +5,18 @@ Implemented in YASTN
 --------------------
 
 We provide a high-level, backend-agnostic implementation of some Krylov-based algorithms used in :class:`yastn.tn.mps`.
-They assume a linear operation acting on a generalized vector, where the vector is an instance of a class that provides methods
-such as ``norm``, ``vdot``, ``add``, and ``expand_krylov_space``.
-Examples of such a vector include :class:`yastn.Tensor` (see :ref:`methods<tensor-aux>`).
+They assume a linear operation acting on a generalized vector, i.e., an instance of any class
+that has the members of :class:`yastn.KrylovVector`. An example is :class:`yastn.Tensor`.
+The exception is :meth:`yastn.svds`, which decomposes a :class:`yastn.Tensor`.
+
+.. autoclass:: yastn.KrylovVector
+    :members: vdot, norm, add, __mul__, __truediv__
+
+.. note::
+    Matrix product states are not a ``KrylovVector``. The methods below assume that linear combinations of vectors are exact,
+    while MPS have to be truncated, which spoils the orthogonality of the Krylov basis.
+    For MPS, use :meth:`yastn.tn.mps.dmrg_` to find eigenstates, and :meth:`yastn.tn.mps.tdvp_` for time evolution.
+    The latter supports ``method='krylov'``, which does not assume that the basis is orthogonal.
 
 .. autofunction:: yastn.expmv
 .. autofunction:: yastn.eigs
