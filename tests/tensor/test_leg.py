@@ -156,6 +156,9 @@ def test_gaussian_leg(config_kwargs):
         for method in ('round', 'rand'):
             with pytest.raises(yastn.YastnError, match="gaussian_leg: D_total should be a positive integer"):
                 yastn.gaussian_leg(config, D_total=0, method=method)
+        for sigma in (0, -1):
+            with pytest.raises(yastn.YastnError, match="gaussian_leg: sigma should be positive"):
+                yastn.gaussian_leg(config, sigma=sigma)
     #
     leg_12 = yastn.Leg(config_U1, s=1, t=(1, 2), D=(1, 1))
     leg_empty = yastn.Leg(config_U1, s=1, t=(), D=())
@@ -202,6 +205,10 @@ def test_gaussian_leg_round(config_kwargs):
             # charges limited by the provided legs
             (config_U1, dict(D_total=10, legs=[leg0, leg0]), {0: 6, 1: 3, 2: 1}),
             (config_U1, dict(D_total=10, legs=[leg0, leg0], s=-1), {-2: 1, -1: 3, 0: 6}),
+            # mean charge far from the allowed ones
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], n=100), {2: 10}),
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], n=-100), {0: 10}),
+            (config_U1, dict(D_total=10, legs=[leg0, leg0], n=2000, sigma=40), {0: 1, 1: 2, 2: 7}),
             # a few charges
             (config_U1xU1xZ2, dict(D_total=10, n=(0, 0, 1), sigma=0.5), {(-1, 0, 1): 1, (0, -1, 1): 1, (0, 0, 0): 1, (0, 0, 1): 5,
                                                                          (0, 1, 1): 1, (1, 0, 1): 1}),

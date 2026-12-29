@@ -228,7 +228,7 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
         mean charge of the distribution; it does not have to be an integer.
         Distance from the mean charge is cyclic for cyclic groups, e.g., for Z3, charges 1 and 2 are equally distant from 0.
     sigma : number
-        standard deviation of the distribution.
+        standard deviation of the distribution; it should be positive.
     D_total : int
         total bond dimension of the leg, to be distributed to sectors.
     nonnegative : bool
@@ -244,6 +244,8 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
         raise YastnError(f"gaussian_leg: method should be 'round' or 'rand'; got {method!r}.")
     if D_total < 1:
         raise YastnError(f"gaussian_leg: D_total should be a positive integer; got {D_total}.")
+    if not sigma > 0:
+        raise YastnError(f"gaussian_leg: sigma should be positive; got {sigma}.")
 
     if config.sym.NSYM == 0:
         return Leg(config, s=s, D=(D_total,))
@@ -293,7 +295,8 @@ def gaussian_leg(config, s=1, n=None, sigma=1, D_total=8, legs=None, nonnegative
     dm = -config.sym.fuse(dt, (1,), -1) - (an - rn)
     dt = np.where(np.abs(dp) <= np.abs(dm), dp, dm)
     distance = np.linalg.norm(dt @ spanning_vectors.T, axis=1)
-    pd = np.exp(- (distance ** 2) / (2 * sigma ** 2))
+    # relative to the closest charge, so that not all weights underflow to zero for n far from allowed charges
+    pd = np.exp((np.min(distance) ** 2 - distance ** 2) / (2 * sigma ** 2))
     pd = pd / sum(pd)
 
     if method == 'rand':
