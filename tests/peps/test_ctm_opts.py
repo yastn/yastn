@@ -192,6 +192,11 @@ def test_falsy_checkpoint_move_normalizes_to_False(value):
     assert make_ctm_opts(checkpoint_move=value).checkpoint_move is False
 
 
+def test_checkpoint_move_overrides_inner_checkpoints():
+    o = make_ctm_opts(checkpoint_move='reentrant', halves_checkpoint=True, absorb_checkpoint=True)
+    assert o.halves_checkpoint is False and o.absorb_checkpoint is False
+
+
 def test_negative_numbers_rejected():
     with pytest.raises(YastnError):
         make_ctm_opts(max_sweeps=-1)
@@ -199,6 +204,15 @@ def test_negative_numbers_rejected():
         make_ctm_opts(corner_tol=-1e-8)
     with pytest.raises(YastnError):
         make_si_opts(niter=-1)
+
+
+def test_slice_devices_normalize():
+    assert make_ctm_opts(slice_devices='cuda:1').slice_devices == ('cuda:1',)
+    assert make_ctm_opts(slice_devices=()).slice_devices is None
+    # the slice pool runs one worker per distinct device: repeats are rejected
+    for bad in (('cpu', 'cpu'), ('cuda:0*2', 'cuda:1')):
+        with pytest.raises(YastnError, match='slice_devices'):
+            make_ctm_opts(slice_devices=bad)
 
 
 # ----------------------------------------------------------------------

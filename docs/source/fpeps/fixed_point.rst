@@ -114,7 +114,8 @@ environment, and returns :math:`(\partial f/\partial A)^T \lambda`.
     product, with the site tensors detached; after the solve the step is evaluated once more the
     other way round, with differentiable site tensors and a constant environment, in the same gauge
     (solved again if that gauge misses the re-evaluated step), and one site-only product at the
-    solution gives the site gradient.  After every
+    solution gives the site gradient.  On the ``torch.autograd.grad`` path that re-evaluation is
+    checkpointed (``halves_checkpoint`` and ``absorb_checkpoint`` forced on), as it is used once.  After every
     cycle the true residual is computed and logged next to the Arnoldi estimate.  A cycle whose
     true residual ends non-finite or above 10 x the residual it started from is discarded and
     repeated once from the previous iterate if the VJP budget permits. The solver raises
@@ -314,12 +315,23 @@ needs the usual ``if __name__ == '__main__'`` guard::
 
         chi = 64
         env_leg = yastn.Leg(config, s=1, t=(0,), D=(chi,))
-        ctm_opts_fwd = {'method': '2x2', 'corner_tol': 1e-8, 'max_sweeps': 200,
-                        'opts_svd': {'D_total': chi, 'tol': 1e-10,
-                                     'eps_multiplet': 1e-8, 'truncate_multiplets': True},
-                        'use_qr': False, 'stuck_block': 10, 'verbosity': 0}
+        ctm_opts_fwd = {
+            'method': '2x2', 'corner_tol': 1e-8, 'max_sweeps': 200, 'use_qr': False,
+            # randomized SVD: at most k_block singular values per charge sector, and
+            # predict_k_block sizes each projector pair from its previous projectors
+            'opts_svd': {'D_total': chi, 'tol': 1e-10, 'policy': 'randomized', 'k_block': chi,
+                         'eps_multiplet': 1e-8, 'truncate_multiplets': True},
+            'predict_k_block': True,
+            # each half and each new edge as one network, cut into 4 slices that run one
+            # after another on the worker's GPU, each slice checkpointed
+            'halves': 'einsum', 'halves_slices': 4, 'halves_checkpoint': True,
+            'absorb': 'einsum', 'absorb_slices': 4, 'absorb_checkpoint': True,
+            'stuck_block': 10, 'verbosity': 0}
+        # the fixed-point step and the backward: full SVD, the rest inherited
         ctm_opts_fp = {'opts_svd': {'policy': 'fullrank'}, 'corner_tol': 1e-8,
                        'max_sweeps': 100, 'neumann_patience': 10}
+        # or solve the backward with GMRES instead of the Neumann series:
+        # ctm_opts_fp |= {'backward_solver': 'gmres', 'gmres_tol': 1e-10}
 
         env = fpeps.EnvCTM(psi, init='eye', leg=env_leg)
 
@@ -343,6 +355,14 @@ needs the usual ``if __name__ == '__main__'`` guard::
 
     if __name__ == '__main__':
         main()
+
+The forward options above show the memory and speed options; none is needed for a small state.
+The randomized SVD computes only the singular values the truncation can keep, which is cheaper
+than the full SVD when :math:`\chi` is much smaller than the dimension of the halves.  The slices
+bound the memory of each half and new edge to one slice at a time, and the checkpoints keep only
+each slice's inputs for the backward, at the cost of contracting the slice again there.
+``slice_devices`` would spread the slices over further devices instead (see
+:doc:`environment_ctm`).
 
 With ``devices=[home]`` (or ``devices=None``) CTM computation remains serial in
 the main process without spawning workers.  An explicit one-device list selects

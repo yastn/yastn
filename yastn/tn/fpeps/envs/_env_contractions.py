@@ -13,11 +13,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
+import contextvars
+import logging
 from typing import Sequence
 
 from ....initialize import ones, eye
-from ....tensor import tensordot, Leg, Tensor, ncon
+from ....tensor import tensordot, Leg, Tensor, ncon, YastnError
 from .._geometry import Site
+
+log = logging.getLogger(__name__)
 
 __all__ = ['hair_t', 'hair_l', 'hair_b', 'hair_r',
            'cor_tl', 'cor_bl', 'cor_br', 'cor_tr',
@@ -364,7 +368,7 @@ def append_vec_bl(Ac, A, vecbl, op=None, mode='old', in_b=(2, 1), out_a=(0, 3)):
     return vecbl.unfuse_legs(axes=axes2)
 
 
-def halves_4x4_lhr(ts:Sequence[Tensor], *, implicit=False):
+def halves_4x4_lhr(ts:Sequence[Tensor], *, implicit=False, einsum=False, checkpoint=False, slices=0, devices=None):
     """
     Contract top and bottom halves of 4x4 network of PEPS and its CTM environment, i.e. a 2x2 patch
     of PEPS with its CTM boundary::
@@ -384,22 +388,22 @@ def halves_4x4_lhr(ts:Sequence[Tensor], *, implicit=False):
              t_b_3, c_br, t_r_3, a_3]
 
     ``implicit=True`` returns each half as its pair of enlarged corner factors.
+    ``einsum=True`` contracts each half (each corner if implicit) as one network with
+    :func:`yastn.contract_with_unroll`; sites the einsum path does not cover fall back to the
+    default contraction (corner by corner). ``checkpoint`` checkpoints either path (PyTorch
+    backend): only the inputs and the halves are kept, the corners are recomputed in the backward.
+    ``slices``, ``devices`` (einsum path only): each half contracted in slices of the chi bond joining its
+    two corners (each implicit corner: of its outer leg), spread over ``devices``, as on the serial path
+    (see ``CTMOpts.halves_slices``).
 
     Returns::
         top_half, bottom_half: Tensor
     """
-    cor_tl = corner2x2('tl',*ts[0:4])
-    cor_bl = corner2x2('bl',*ts[4:8])
-    cor_tr = corner2x2('tr',*ts[8:12])
-    cor_br = corner2x2('br',*ts[12:16])
+    if einsum and _einsum_ok(*ts[3::4]):
+        return _halves_einsum('lhr', ts, implicit, checkpoint, slices, devices)
+    return _halves_default('lhr', ts, implicit, checkpoint)  # top: b(left) b(right); bottom: t(right) t(left)
 
-    if implicit:
-        return (cor_tl, cor_tr), (cor_br, cor_bl)
-    top_half = cor_tl @ cor_tr     # b(left) b(right)
-    bottom_half = cor_br @ cor_bl  # t(right) t(left)
-    return top_half, bottom_half
-
-def halves_4x4_tvb(ts, *, implicit=False):
+def halves_4x4_tvb(ts, *, implicit=False, einsum=False, checkpoint=False, slices=0, devices=None):
     """
     Contract left and right halves of 4x4 network of PEPS and its CTM environment, i.e. a 2x2 patch
     of PEPS with its CTM boundary::
@@ -420,22 +424,16 @@ def halves_4x4_tvb(ts, *, implicit=False):
              t_b_3, c_br, t_r_3, a_3]
 
     ``implicit=True`` returns each half as its pair of enlarged corner factors.
+    ``einsum`` / ``checkpoint`` / ``slices`` / ``devices`` as in :func:`halves_4x4_lhr`.
 
     Returns::
         left_half, right_half: Tensor
     """
-    cor_tl = corner2x2('tl',*ts[0:4])
-    cor_bl = corner2x2('bl',*ts[4:8])
-    cor_tr = corner2x2('tr',*ts[8:12])
-    cor_br = corner2x2('br',*ts[12:16])
+    if einsum and _einsum_ok(*ts[3::4]):
+        return _halves_einsum('tvb', ts, implicit, checkpoint, slices, devices)
+    return _halves_default('tvb', ts, implicit, checkpoint)  # left: l(bottom) l(top); right: r(top) r(bottom)
 
-    if implicit:
-        return (cor_bl, cor_tl), (cor_tr, cor_br)
-    cor_ll = cor_bl @ cor_tl  # l(bottom) l(top)
-    cor_rr = cor_tr @ cor_br  # r(top) r(bottom)
-    return cor_ll, cor_rr
-
-def corner2x2(id_c2x2, t1, c, t2, onsite_t, mode='fuse'):
+def corner2x2(id_c2x2, t1, c, t2, onsite_t, mode='fuse', einsum=False, checkpoint=False, slices=0, devices=None):
     """
     Contract 2x2 corner of PEPS and its CTM environment from two edges t1, t2 and corner c with onsite tensor onsite_t.
     Legs are ordered as per the CTM conventions, see :class:`yastn.tn.fpeps.EnvCtm`.
@@ -445,7 +443,18 @@ def corner2x2(id_c2x2, t1, c, t2, onsite_t, mode='fuse'):
             Identifier of corner: 'tl', 'bl', 'tr', 'br' for top-left, bottom-left, top-right, bottom-right corner, respectively.
         mode: str
             'fuse' (default) to fuse output legs into two pairs, returning a rank-2 tensor.
+        einsum, checkpoint: bool
+            mode='fuse' only: contract the corner as one network, see :func:`halves_4x4_lhr`;
+            checkpoint the corner (either path), so the backward keeps only its inputs and output.
+        slices, devices:
+            einsum path only: contract the corner in slices (an int: of the outer leg of t1; a dict:
+            ``{label: n}``), each checkpointed with ``checkpoint``, spread over ``devices``
+            (see ``CTMOpts.halves_slices``).
     """
+    if einsum and mode == 'fuse' and _einsum_ok(onsite_t):
+        return _corner_einsum(id_c2x2, t1, c, t2, onsite_t, checkpoint, slices, devices)
+    if checkpoint and mode == 'fuse':
+        return _checkpoint(t1.config, corner2x2, id_c2x2, t1, c, t2, onsite_t)
     if id_c2x2 == 'tl':
         return corner2x2_tl(t1, c, t2, onsite_t, mode=mode)
     elif id_c2x2 == 'bl':
@@ -482,6 +491,197 @@ def corner2x2_br(t_right, c_bottomright, t_bottom, onsite_t, mode='fuse'):
     if mode == 'fuse':
         cor_br = cor_br.fuse_legs(axes=((0, 2), (1, 3)))
     return cor_br
+
+#
+# Einsum path of corner2x2 / halves_4x4_* (``einsum=True``): the enlarged corner t1 @ c @ t2 x
+# DoublePepsTensor written as one network of the unfused env tensors, ket, conj(bra) and op for
+# yastn.contract_with_unroll, so opt_einsum picks the contraction order (and, with
+# ``checkpoint=True``, the whole network is one torch checkpoint).  A half is both of its corners
+# and the bond between them in ONE network.  Results equal the default path: same legs and fusion
+# (up to zero blocks), values to rounding.
+#
+# Labels (per corner): x, y -- outer legs of t1 and t2; a, a2 -- t1-c and c-t2 bonds;
+# k* / b* -- ket / conj(bra) legs t, l, b, r, s; S -- physical leg of conj(bra) (= ks without op,
+# the output leg ss of op otherwise).  Edge mid legs are fused [ket bra].
+#
+# _CORNER_LEGS[id] = (mid of t1, mid of t2, out dir fused with x, out dir fused with y)
+_CORNER_LEGS = {'tl': ('l', 't', 'b', 'r'), 'bl': ('b', 'l', 'r', 't'),
+                'tr': ('t', 'r', 'l', 'b'), 'br': ('r', 'b', 't', 'l')}
+# Swap gates of append_vec_{id}, one label pair each.  A swap gate is a charge-diagonal sign,
+# so it can sit anywhere in the network.
+_CORNER_SWAPS = {
+    # vectl.swap_gate(axes=(t', (l, l'))); vectl.swap_gate(axes=((b, b'), r'))
+    'tl': (('bt', 'kl'), ('bt', 'bl'), ('kb', 'br'), ('bb', 'br')),
+    # vecbr.swap_gate(axes=((b, b'), r')); vecbr.swap_gate(axes=((l, l'), t'))
+    'br': (('kb', 'br'), ('bb', 'br'), ('kl', 'bt'), ('bl', 'bt')),
+    # A.swap_gate(axes=(b, s)); Ac.swap_gate(axes=(b', (t', r'))); vectr.swap_gate(axes=(t', [x y]));
+    # vectr.swap_gate(axes=(b, (l', b')))
+    'tr': (('kb', 'S'), ('bb', 'bt'), ('bb', 'br'), ('bt', 'x'), ('bt', 'y'), ('kb', 'bl'), ('kb', 'bb')),
+    # A.swap_gate(axes=(b, s)); Ac.swap_gate(axes=(b', (t', r'))); vecbl.swap_gate(axes=(b, (b', l')));
+    # vecbl.swap_gate(axes=([x y], t'))
+    'bl': (('kb', 'S'), ('bb', 'bt'), ('bb', 'br'), ('kb', 'bb'), ('kb', 'bl'), ('x', 'bt'), ('y', 'bt')),
+}
+_DIRS = 'tlbrs'
+_TS = {'tl': slice(0, 4), 'bl': slice(4, 8), 'tr': slice(8, 12), 'br': slice(12, 16)}
+_HALVES = {'lhr': (('tl', 'tr'), ('br', 'bl')), 'tvb': (('bl', 'tl'), ('tr', 'br'))}  # half = cor0 @ cor1
+
+
+def _einsum_ok(*sites):
+    """ The einsum path covers DoublePepsTensor sites in canonical order with a rank-2 op;
+    anything else stays on the default path. """
+    return all(hasattr(a, 'ket') and a.trans == (0, 1, 2, 3) and a.ket.ndim == 5 and
+               (a.op is None or a.op.ndim == 2) for a in sites)
+
+
+def _corner_net(cid, t1, c, t2, a, p='', rename=None):
+    """ (args, swap, charge_swap) of corner2x2(cid, ...) in contract_with_unroll's interleaved
+    format; labels get suffix p, then rename (used to join two corners into a half). """
+    rename = rename or {}
+    S = 'ss' if a.op is not None else 'ks'
+    L = lambda n: rename.get((S if n == 'S' else n) + p, (S if n == 'S' else n) + p)
+    m1, m2, _, _ = _CORNER_LEGS[cid]
+    a2 = 'a' if c is None else 'a2'  # c = None: t1 and t2 share their bond (edge absorption)
+    args = [t1.unfuse_legs(axes=1), [L('x'), L('k' + m1), L('b' + m1), L('a')]]
+    args += [] if c is None else [c, [L('a'), L('a2')]]
+    args += [t2.unfuse_legs(axes=1), [L(a2), L('k' + m2), L('b' + m2), L('y')],
+            a.ket, [L('k' + d) for d in _DIRS],
+            a.bra.conj(), [L('b' + d) for d in 'tlbr'] + [L('S')]]
+    if a.op is not None:
+        args += [a.op, [L('ss'), L('ks')]]
+    swap = [(L(u), L(v)) for u, v in _CORNER_SWAPS[cid]]
+    charge_swap = []
+    if t1.config.fermionic:
+        for ax, n in a.swaps.items():  # Ab_Ak_with_charge_swap
+            name = ax[0] + _DIRS[int(ax[1])]
+            charge_swap.append((L('S' if name == 'bs' else name), n))
+        if cid in ('tr', 'bl'):  # vec.swap_gate(axes=t', charge=n_vec); op.n enters for tr only
+            sym = t1.config.sym
+            n_vec = sym.add_charges(t1.n, c.n, t2.n)
+            if cid == 'tr' and a.op is not None:
+                n_vec = sym.add_charges(n_vec, a.op.n)
+            charge_swap.append((L('bt'), n_vec))
+    return args, swap, charge_swap
+
+
+def _checkpoint(config, f, *args):
+    """ f(*args) under the backend's non-reentrant checkpoint (torch backends). """
+    if not hasattr(config.backend, 'checkpoint'):
+        raise YastnError(f"Checkpointing is not supported by the {config.backend.BACKEND_ID} backend.")
+    return config.backend.checkpoint(f, *args, use_reentrant=False)
+
+
+# Set while a checkpointed move (CTMOpts.checkpoint_move) runs: its recomputation in the backward
+# would not reach graphs kept by a slice pool, so the pool recomputes instead.
+_IN_CHECKPOINTED_MOVE = contextvars.ContextVar('_IN_CHECKPOINTED_MOVE', default=False)
+
+_UNSLICED_WARNED = set()  # labels already reported by _contract_sliced as contracted unsliced
+
+
+def _contract_sliced(nets, out, checkpoint, slices=0, devices=None, cut=None):
+    """ Contract the joined nets to the output labels ``out``.
+    slices: n > 1 cuts leg ``cut`` (default out[0]) into n slices; {label: n} cuts the named legs of
+    the network instead. Sliced output legs are reassembled, sliced contracted legs summed. Slices are
+    contracted separately and, with ``devices``, spread over a worker pool. ``checkpoint``: serial,
+    each slice is checkpointed; on the pool, workers recompute their share in the backward, otherwise
+    (and outside a checkpointed move) they keep their forward graphs (``keep_graphs`` of
+    ``contract_with_unroll``). """
+    from ....tensor.oe_blocksparse import contract_with_unroll, slice_leg_uniform
+    args, swap, charge_swap = (sum((n[i] for n in nets), []) for i in range(3))
+    if not isinstance(slices, dict):
+        slices = {cut or out[0]: slices}
+    occ = {}  # label -> [(position in args, axis)]
+    for k, ls in zip(range(0, len(args), 2), args[1::2]):
+        for i, l in enumerate(ls):
+            occ.setdefault(l, []).append((k, i))
+    legs = {l: args[k].get_legs(axes=i) for l, ((k, i), *_) in occ.items()}
+    if set(slices) - set(legs):
+        raise YastnError(f"Cannot slice {sorted(set(slices) - set(legs))}: legs of this network are {sorted(legs)}.")
+    for l in [l for l, n in slices.items() if n > 1 and legs[l].is_fused()]:
+        # A leg with fusion history cannot be sliced. A contracted leg only has to match its
+        # partner, so when both ends carry the same hard fusion its history is dropped on both and
+        # the leg is sliced as a plain one. Otherwise this call contracts that leg unsliced.
+        ends = [args[k].get_legs(axes=i) for k, i in occ[l]]
+        if l not in out and len(ends) == 2 and isinstance(ends[0], Leg) and ends[0] == ends[1].conj():
+            for k, i in occ[l]:
+                args[k] = args[k].drop_leg_history(axes=i)
+        else:
+            if l not in _UNSLICED_WARNED:
+                _UNSLICED_WARNED.add(l)
+                log.warning("leg %s carries a fusion history and cannot be sliced: contracted unsliced", l)
+            slices = {u: n for u, n in slices.items() if u != l}
+    unroll = {l: slice_leg_uniform(legs[l], -(-sum(legs[l].D) // n)) for l, n in slices.items() if n > 1}
+    kw = {'unroll': unroll} if unroll else {}
+    if unroll and devices:
+        kw.update(devices=list(devices), mp_workers_per_device=1,
+                  keep_graphs=not checkpoint and not _IN_CHECKPOINTED_MOVE.get())
+    return contract_with_unroll(*args, out, checkpoint_loop=checkpoint,
+                                swap=swap or None, charge_swap=charge_swap or None, **kw)
+
+
+def _contract_net(nets, out, checkpoint, slices=0, devices=None, cut=None):
+    """ _contract_sliced; output legs x k b y k b fused to [x [k b]] [y [k b]]. """
+    t = _contract_sliced(nets, out, checkpoint, slices, devices, cut)
+    t = t.fuse_legs(axes=(0, (1, 2), 3, (4, 5)))
+    return t.fuse_legs(axes=((0, 1), (2, 3)))
+
+
+def _corner_einsum(cid, t1, c, t2, a, checkpoint=False, slices=0, devices=None):
+    _, _, o1, o2 = _CORNER_LEGS[cid]
+    out = ['x', 'k' + o1, 'b' + o1, 'y', 'k' + o2, 'b' + o2]
+    return _contract_net([_corner_net(cid, t1, c, t2, a)], out, checkpoint, slices, devices)
+
+
+def absorb_edge_einsum(d, T, A, P0, P1, checkpoint=False, slices=0, devices=None):
+    """ New edge tensor of move ``d`` (as ``_env_ctm._absorb_edge``) as one network: the corner
+    network of tl (d = l, t) or br (d = r, b) with the old edge and P0 in place of t1 @ c @ t2,
+    closed by P1. ``checkpoint``, ``slices``, ``devices``: see ``_contract_sliced``; an int cuts the
+    new leg coming from P0. """
+    cid = 'tl' if d in 'lt' else 'br'
+    _, _, o1, o2 = _CORNER_LEGS[cid]
+    if d in 'lr':  # T @ P0;  P1 closes x and o1;  new edge (P1, o2, P0)
+        args, swap, cs = _corner_net(cid, T, None, P0, A)
+        p1, out, cut = ['x', 'k' + o1, 'b' + o1, 'n'], ['n', 'k' + o2, 'b' + o2, 'y'], 'y'
+    else:  # P0^T @ T;  P1 closes y and o2;  new edge (P0, o1, P1)
+        args, swap, cs = _corner_net(cid, P0.transpose(axes=(2, 1, 0)), None, T, A)
+        p1, out, cut = ['y', 'k' + o2, 'b' + o2, 'n'], ['x', 'k' + o1, 'b' + o1, 'n'], 'x'
+    args += [P1.unfuse_legs(axes=1), p1]
+    t = _contract_sliced([(args, swap, cs)], out, checkpoint, slices, devices, cut=cut)
+    return t.fuse_legs(axes=(0, (1, 2), 3))
+
+
+def _halves_einsum(kind, ts, implicit, checkpoint, slices=0, devices=None):
+    """ halves_4x4_{kind}, each half (each corner if implicit) as one network. """
+    if implicit:
+        return tuple(tuple(_corner_einsum(cid, *ts[_TS[cid]], checkpoint, slices, devices) for cid in pair)
+                     for pair in _HALVES[kind])
+    return tuple(_half_einsum(P, Q, ts[_TS[P]], ts[_TS[Q]], checkpoint, slices, devices)
+                 for P, Q in _HALVES[kind])
+
+
+def _half_einsum(P, Q, tsP, tsQ, checkpoint=False, slices=0, devices=None):
+    """ Half cor_P @ cor_Q as one network (tsP, tsQ: t1, c, t2, a of each corner).
+    slices: see ``_contract_sliced``; an int cuts the chi bond joining the two corners (label y1), which is
+    contracted, so the slices' results are summed (no reassembly of the output). checkpoint, devices: see
+    ``_contract_sliced``. """
+    _, _, oP1, oP2 = _CORNER_LEGS[P]
+    _, _, oQ1, oQ2 = _CORNER_LEGS[Q]
+    # [y [k b]] of P contracts with [x [k b]] of Q
+    bond = {'x2': 'y1', 'k' + oQ1 + '2': 'k' + oP2 + '1', 'b' + oQ1 + '2': 'b' + oP2 + '1'}
+    nets = [_corner_net(P, *tsP, p='1'), _corner_net(Q, *tsQ, p='2', rename=bond)]
+    out = ['x1', 'k' + oP1 + '1', 'b' + oP1 + '1', 'y2', 'k' + oQ2 + '2', 'b' + oQ2 + '2']
+    return _contract_net(nets, out, checkpoint, slices, devices, cut='y1')
+
+
+def _halves_default(kind, ts, implicit, checkpoint=False):
+    """ halves_4x4_{kind} corner by corner (corner2x2, then half = cor0 @ cor1); with ``checkpoint``,
+    run under the backend checkpoint, so the corners are recomputed in the backward. """
+    if checkpoint:
+        return _checkpoint(ts[0].config, _halves_default, kind, ts, implicit)
+    cor = {cid: corner2x2(cid, *ts[_TS[cid]]) for cid in _TS}
+    if implicit:
+        return tuple(tuple(cor[c] for c in pair) for pair in _HALVES[kind])
+    return tuple(cor[P] @ cor[Q] for P, Q in _HALVES[kind])
+
 
 #
 # update of CTM tensors given (some) projectors
