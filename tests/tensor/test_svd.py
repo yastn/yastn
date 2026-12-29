@@ -507,6 +507,9 @@ def test_svd_exceptions(config_kwargs):
         yastn.svd(a, axes=((0, 1), 2), policy='wrong_policy')
     with pytest.raises(yastn.YastnError, match="lowrank policy in svd requires passing argument"):
         yastn.svd(a, axes=((0, 1), 2), policy='lowrank')
+    if 'torch' not in config_U1.backend.BACKEND_ID:
+        with pytest.raises(yastn.YastnError, match="randomized policy in svd requires torch backend"):
+            yastn.svd(a, axes=((0, 1), 2), policy='randomized', D_block=2)
 
 
 if __name__ == '__main__':

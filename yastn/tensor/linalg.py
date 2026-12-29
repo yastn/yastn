@@ -238,6 +238,8 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     # 1. validation
     if policy not in POLICIES:
        raise YastnError(f"Invalid SVD solver/policy {policy}. Choose one of {POLICIES}.")
+    if policy == 'randomized' and not hasattr(a.config.backend, 'svd_randomized'):
+        raise YastnError("randomized policy in svd requires torch backend.")
     driver= kwargs.get('driver', None)  # default
     _test_axes_all(a, axes)
     if a.isdiag:
