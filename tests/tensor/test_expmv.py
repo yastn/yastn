@@ -203,5 +203,32 @@ def test_expmv_long_time(config_kwargs, t, ncv, hermitian, tol=1e-10):
         assert np.linalg.norm(out.to_numpy() - ref) < tol
 
 
+@pytest.mark.parametrize("t", [5., -5., 5j, 3 - 4j])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_offset(config_kwargs, t, hermitian, tol=1e-10):
+    """
+    Adding a constant to f multiplies the result by a number, which can be very small or very large.
+    It should not affect the relative error or the number of executions of f.
+    Regression test: the error was not relative to the norm of the result, and Arnoldi vectors were not orthogonal.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 100
+    U, _ = np.linalg.qr(rng.normal(size=(D, D)))
+    S, vn = np.linspace(-1, 1, D), rng.normal(size=D)
+    v = yastn.Tensor(config=config, s=(-1,))
+    v.set_block(Ds=(D,), val=vn)
+    krylov_steps = {}
+    for offset in (0, 20, -20):
+        A = yastn.Tensor(config=config, s=(-1, 1))
+        A.set_block(Ds=(D, D), val=U @ np.diag(S + offset) @ U.T)
+        out, info = yastn.expmv(lambda x: A @ x, v, t, tol=tol, hermitian=hermitian, return_info=True)
+        wn = U @ (np.exp(t * (S + offset)) * (U.T @ vn))
+        assert np.linalg.norm(out.to_numpy() - wn) < tol * np.linalg.norm(wn)
+        assert info['error'] < 2 * tol
+        krylov_steps[offset] = info['krylov_steps']
+    assert max(krylov_steps.values()) <= 1.5 * krylov_steps[0]
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

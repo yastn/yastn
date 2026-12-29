@@ -59,7 +59,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
 
         hermitian: bool
             Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
-            Otherwise Arnoldi iterations are used to span the Krylov space.
+            Otherwise Arnoldi iterations with reorthogonalization are used to span the Krylov space.
 
         normalize: bool
             Whether to normalize the result to unity using 2-norm.
@@ -99,6 +99,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     info = {'ncv': ncv, 'error': 0., 'krylov_steps': 0, 'steps': 0}
 
     normv = v.norm()
+    log_scale = 0 * normv  # the result is multiplied by exp(log_scale)
     if normv == 0:
         if normalize:
             raise YastnError('expmv() got zero vector that cannot be normalized')
@@ -109,7 +110,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     while t_now < t_out:
         if V is None:
             V = [v]
-        V, H, happy, m, nf = _expand(f, tol_happy, ncv, hermitian, V, H, **kwargs)
+        V, H, happy, m, nf = _expand(f, tol_happy, ncv, hermitian, V, H, reorthogonalize=True, **kwargs)
         info['krylov_steps'] += nf
         if happy:
             tau = t_out - t_now
@@ -117,12 +118,18 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         else:
             h = H.pop((m, m - 1))
         H[(0, m)] = backend.ones((), dtype=v.yastn_dtype, device=v.device)
-        T = backend.square_matrix_from_dict(H, m + 1, device=v.device)
-        F = backend.expm((sgn * tau) * T)
+        T = sgn * backend.square_matrix_from_dict(H, m + 1, device=v.device)
+        # Shift T by <v|T|v>, taking the overall growth, decay, and phase out of the exponent.
+        # For a Hermitian f, the norm of the shifted result is not smaller than 1.
+        shift = sgn * H[(0, 0)]
+        for i in range(m):
+            T[i, i] -= shift
+        F = backend.expm(tau * T)
         while not 0 < backend.norm_matrix(F[:, 0]) < float('inf'):  # overflow or underflow; tau is too large
             tau = tau / 2
-            F = backend.expm((sgn * tau) * T)
-        err = abs(h * F[m - 1, m]).item()
+            F = backend.expm(tau * T)
+        # error relative to the norm of the result; conservatively, not reduced if the norm grows
+        err = abs(h * F[m - 1, m]).item() / min(1., backend.norm_matrix(F[:, 0]).item())
 
         # renormalized error per unit step
         omega_old, omega = omega, (t_out / tau) * (err / tol)
@@ -167,6 +174,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
                 F = F[:-1]
             normF = backend.norm_matrix(F)
             normv = normv * normF
+            log_scale = log_scale + tau * shift
             F = F / normF
             v = _combine(V, F, **kwargs)
             t_now += tau
@@ -180,8 +188,9 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         tau = min(max(0.2 * tau, tau_new), t_out - t_now, 2 * tau)
         ncv = int(max(1, min(ncv_max, np.ceil(1.3333 * m), max(np.floor(0.75 * m), ncv_new))))
     info['ncv'] = ncv
-    if not normalize:
-        v = normv * v
+    if normalize:  # keep only the phase
+        normv, log_scale = 1., log_scale - log_scale.real
+    v = (normv * backend.exp(log_scale, 1)) * v
     return (v, info) if return_info else v
 
 
