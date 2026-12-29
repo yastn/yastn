@@ -86,6 +86,8 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     # The Krylov space exhausting the reachable subspace is detected as a happy breakdown.
     ncv, ncv_max = max(1, ncv), 30
     t_now, t_out = 0, abs(t)
+    if not t_out < float('inf'):  # also True for nan
+        raise YastnError("expmv: t should be a finite number.")
     sgn = t / t_out if t_out > 0 else 0
     tau = t_out  # initial quess for a time-step
     # happy breakdown: the residual is neglected over the remaining time, so its threshold is scaled with the time
@@ -117,6 +119,9 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         H[(0, m)] = backend.ones((), dtype=v.yastn_dtype, device=v.device)
         T = backend.square_matrix_from_dict(H, m + 1, device=v.device)
         F = backend.expm((sgn * tau) * T)
+        while not 0 < backend.norm_matrix(F[:, 0]) < float('inf'):  # overflow or underflow; tau is too large
+            tau = tau / 2
+            F = backend.expm((sgn * tau) * T)
         err = abs(h * F[m - 1, m]).item()
 
         # renormalized error per unit step

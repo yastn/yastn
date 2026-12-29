@@ -14,6 +14,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Building Krylov space. """
+from ._yastnerror import YastnError
+
 
 def expand_krylov_space(self, f, tol, ncv, hermitian, V, H=None, reorthogonalize=False, **kwargs):
     """
@@ -45,6 +47,8 @@ def expand_krylov_space(self, f, tol, ncv, hermitian, V, H=None, reorthogonalize
                 H[(j - 1, j)] = H[(j, j - 1)]
                 w = w.add(V[j - 1], V[j], amplitudes=[1, -H[(j - 1, j)], -H[(j, j)]], **kwargs)
         H[(j + 1, j)] = w.norm()
+        if not H[(j + 1, j)] < float('inf'):  # also True for nan
+            raise YastnError("Krylov space: initial vector v, or the result of f(v), contains nan or inf.")
         if H[(j + 1, j)] < tol:
             happy = True
             H.pop((j + 1, j))

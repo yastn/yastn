@@ -160,5 +160,48 @@ def test_expmv_weak_coupling(config_kwargs, tol=1e-6):
     assert np.linalg.norm(out.to_numpy() - wn) < tol * np.linalg.norm(wn)
 
 
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_not_finite(config_kwargs, hermitian):
+    """ nan or inf in v, f(v), or t raises an exception. Regression test: expmv used to loop forever. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(4, 4))
+    A = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    A = A + A.H
+    v = yastn.rand(config=config_U1, legs=[leg])
+    for value in (float('nan'), float('inf')):
+        v_bad, A_bad = v.copy(), A.copy()
+        v_bad[(0,)][1] = value
+        A_bad[(0, 0)][1, 2] = value
+        with pytest.raises(yastn.YastnError, match="Krylov space: .*nan or inf"):
+            yastn.expmv(lambda x: A @ x, v_bad, 0.1, hermitian=hermitian)
+        with pytest.raises(yastn.YastnError, match="Krylov space: .*nan or inf"):
+            yastn.expmv(lambda x: A_bad @ x, v, 0.1, hermitian=hermitian)
+        with pytest.raises(yastn.YastnError, match="expmv: t should be a finite number"):
+            yastn.expmv(lambda x: A @ x, v, value, hermitian=hermitian)
+
+
+@pytest.mark.parametrize("t", [1000., -1000.])
+@pytest.mark.parametrize("ncv", [5, 20])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_long_time(config_kwargs, t, ncv, hermitian, tol=1e-10):
+    """
+    exp(t A) v is outside of the range of floating-point numbers, but the normalized result is well defined.
+    Regression test: expmv used to loop forever, raise OverflowError, or return nan.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 8
+    U, _ = np.linalg.qr(np.random.default_rng(0).normal(size=(D, D)))
+    vn = np.ones(D) / D ** 0.5
+    wn = U[:, -1 if t > 0 else 0]  # dominant eigenvector of the first matrix
+    for An, ref in ((U @ np.diag(np.linspace(-1, 1, D)) @ U.T, wn * np.sign(wn @ vn)),  # overflow
+                    (2 * np.eye(D), vn)):  # overflow for t > 0, underflow for t < 0
+        A = yastn.Tensor(config=config, s=(-1, 1))
+        A.set_block(Ds=(D, D), val=An)
+        v = yastn.Tensor(config=config, s=(-1,))
+        v.set_block(Ds=(D,), val=vn)
+        out = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=ncv, hermitian=hermitian, normalize=True)
+        assert np.linalg.norm(out.to_numpy() - ref) < tol
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
