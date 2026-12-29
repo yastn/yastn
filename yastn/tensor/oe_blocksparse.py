@@ -477,7 +477,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                                   per_combo_path=False, combo_path_kwargs=None,
                                   _precomputed_pf_trim=None,
                                   _precomputed_dim_overrides=None,
-                                  oom_retry:bool|None=None, alloc_conf=None):
+                                  oom_retry:bool|None=None, alloc_conf=None, keep_graphs=True):
     r"""
     Contract a tensor network with block-sparse index unrolling.
 
@@ -507,6 +507,7 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         wrapped in :func:`torch.utils.checkpoint.checkpoint`.  Masking and
         ``ncon`` intermediates are recomputed during backward instead of
         stored, trading extra forward computation for lower peak memory.
+        On the multiprocess pool it applies to each worker's recomputation.
         Default: ``False``.
     devices : list[str], optional
         Device strings (e.g. ``['cuda:0', 'cuda:1']``) to dispatch combos
@@ -529,6 +530,16 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
         Forwarded to :func:`_get_contraction_path_cached` when
         ``per_combo_path=True``. Keys may include ``optimizer``,
         ``memory_limit``, ``names``, ``who``.
+    keep_graphs : bool, optional
+        Multiprocess pool only. ``True`` (default; ignored with ``checkpoint_loop``):
+        a forward under autograd keeps each worker's graph in that worker's memory
+        until the autograd node is released, and every backward of the node runs on
+        it, as a single-process contraction keeps its graph. ``False``: the
+        workers' forward runs without autograd and every backward recomputes each
+        worker's share, which frees worker memory between forward and backward at
+        the cost of the recomputation. Use ``False`` when the call is itself
+        inside a torch checkpoint: the checkpoint's re-run is a new forward and
+        never uses the kept graph.
     oom_retry : bool, optional
         If True, on torch, retry a single OOM failure.
         This is a workaround for caching-allocator fragmentation that appears
@@ -598,13 +609,9 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 return result if result is None else result.to(_orig_device)
             else:
                 from ._oe_blocksparse_mp import _contract_with_sliced_unroll_mp
-                # NOTE: the MP path runs each worker's forward under
-                # torch.no_grad() and replays it on backward (checkpoint
-                # pattern). So checkpoint_loop=False does NOT preserve a
-                # live autograd graph across worker boundaries.
                 return _contract_with_sliced_unroll_mp(
                     *args, unroll=unroll, optimize=optimize,
-                    checkpoint_loop=checkpoint_loop, swap=swap, devices=devices,
+                    checkpoint_loop=checkpoint_loop, keep_graphs=keep_graphs, swap=swap, devices=devices,
                     mp_workers_per_device=mp_workers_per_device,
                     per_combo_path=per_combo_path,
                     combo_path_kwargs=combo_path_kwargs, oom_retry=oom_retry, alloc_conf=alloc_conf)
@@ -1406,7 +1413,7 @@ def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_sw
                          optimizer=None, optimizer_kwargs=None, memory_limit=None, names=None, who=None,
                          devices=None, mp_workers_per_device=0, distributed=False, distributed_group=None,
                          per_combo_path=False, combo_path_kwargs=None, oom_retry=None, alloc_conf=None,
-                         verbosity=None) -> Tensor:
+                         keep_graphs=True, verbosity=None) -> Tensor:
     r"""
     Extension of opt_einsum's contract allowing for index unrolling
     and use of checkpointing over unrolled loop.
@@ -1435,6 +1442,7 @@ def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_sw
     checkpoint_loop: bool
         If True, each unrolled loop iteration is wrapped in :func:`torch.utils.checkpoint.checkpoint`,
         avoiding storage of masking and ncon intermediates across all iterations simultaneously.
+        On the multiprocess pool it applies to each worker's recomputation.
 
     optimizer, optimizer_kwargs, memory_limit, names, who:
         Arguments of the path search; see :func:`get_contraction_path`. Not used if ``optimize`` is provided.
@@ -1469,6 +1477,11 @@ def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_sw
 
     alloc_conf: str | None
         Allocator settings of the worker processes. The default is None, which follows env variable ``YASTN_OE_ALLOC_CONF``.
+
+    keep_graphs: bool
+        Multiprocess pool only. If True (default; ignored with ``checkpoint_loop``), workers keep their forward graphs
+        until the autograd node is released, and its backwards run on them. If False, workers' forward runs without
+        autograd and each worker's share is recomputed in the backward (also the right choice inside a torch checkpoint).
 
     verbosity:
         Accepted, but has no effect.
@@ -1524,6 +1537,6 @@ def contract_with_unroll(*args, unroll=None, optimize=None, swap=None, charge_sw
                                           devices=devices, mp_workers_per_device=mp_workers_per_device,
                                           distributed=distributed, distributed_group=distributed_group,
                                           per_combo_path=per_combo_path, combo_path_kwargs=combo_path_kwargs,
-                                          oom_retry=oom_retry, alloc_conf=alloc_conf)
+                                          oom_retry=oom_retry, alloc_conf=alloc_conf, keep_graphs=keep_graphs)
     # product of diagonal tensors is diagonal, as without unrolling
     return result.diag() if all_diag and result.ndim == 2 and not result.isdiag else result
