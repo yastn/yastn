@@ -162,7 +162,7 @@ def norm(data, p):
     """ 'fro' for Frobenius; 'inf' for max(abs(A)) """
     if p == 'fro':
         return np.linalg.norm(data)
-    return max(np.abs(data)) if len(data) > 0 else np.float64(0.)
+    return np.abs(data).max() if len(data) > 0 else np.float64(0.)
 
 
 def entropy(data, alpha, tol):

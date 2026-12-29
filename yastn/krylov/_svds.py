@@ -291,6 +291,8 @@ class _SectorSVD:
         self.r, self.c = M.shape
         self.mn = min(self.r, self.c)
         self.nM = float(backend.norm_matrix(M))
+        if not self.nM < float('inf'):  # also True for nan
+            raise YastnError("svds: tensor contains nan or inf.")
         self.tiny = 1e-14 * self.nM  # vectors below that after orthogonalization: the Krylov space is invariant
         self.dense, self.MH, self.Ub, self.Vb, self.B = None, None, None, None, {}
         self.happy, self.beta = None, None

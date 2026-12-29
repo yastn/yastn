@@ -446,6 +446,15 @@ def test_svds_raise(config_kwargs):
         yastn.svds(a, D_total=2, maxiter=0)
     with pytest.warns(DeprecationWarning, match="solver is no longer used"):
         yastn.svds(a, D_total=2, solver='arpack')
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 60))  # sectors solved by dense svd, and by Krylov iterations
+    for t in (0, 1):
+        for value in (float('nan'), float('inf')):
+            a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
+            a[(t, t)][1, 2] = value
+            with pytest.raises(yastn.YastnError, match="svds: .*nan or inf"):
+                yastn.svds(a, D_total=2)
+            with pytest.raises(yastn.YastnError, match="svds: .*nan or inf"):
+                yastn.linalg.svd(a, policy='krylov', D_block=2)
 
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

@@ -460,11 +460,16 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
     maxiter = 1 if maxiter is None else maxiter
     target = tol * b.norm().item()
 
-    x, r = v0, b - f(v0)
-    normr = r.norm()
-    steps, cycles = 1, 0
+    x, steps, cycles = v0, 0, 0
     normf = None  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
-    while normr.item() > target and cycles < maxiter:
+    while True:
+        r = b - f(x)
+        normr = r.norm()
+        steps += 1
+        if not normr < float('inf'):  # also True for nan
+            raise YastnError("lin_solver: b, v0, or the result of f contains nan or inf.")
+        if normr <= target or cycles >= maxiter:
+            break
         Q = [r / normr]
         if normf is None:
             normf = f(Q[0]).norm().item()
@@ -480,9 +485,7 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
                                device=v0.device)
         y = backend.pinv(T, rcond=pinv_tol) @ (normr * e1)  # normr keeps the dependence on b for autograd
         x = _combine([x, *Q], [1, *y], **kwargs)
-        r = b - f(x)
-        normr = r.norm()
-        steps, cycles = steps + 1, cycles + 1
+        cycles += 1
     if not return_info:
         return x, normr
     info = {'restarts': max(cycles - 1, 0), 'krylov_steps': steps, 'converged': normr.item() <= target}

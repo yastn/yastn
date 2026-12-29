@@ -117,6 +117,21 @@ def test_hermitian_and_restarts(config_kwargs):
         yastn.lin_solver(f, b, 0 * b, maxiter=0)
 
 
+def test_lin_solver_not_finite(config_kwargs):
+    """ nan or inf in b, v0, or f(v) raises an exception, instead of returning v0 with residual nan. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=-1, t=(0, 1), D=(4, 4))
+    a = yastn.rand(config=config, legs=[leg, leg.conj()])
+    b = yastn.rand(config=config, legs=[leg])
+    for value in (float('nan'), float('inf')):
+        a_bad, b_bad = a.copy(), b.copy()
+        a_bad[(0, 0)][1, 2] = value
+        b_bad[(0,)][1] = value
+        for A, B, v0 in ((a, b_bad, b), (a, b, b_bad), (a_bad, b, b)):
+            with pytest.raises(yastn.YastnError, match="lin_solver: .*nan or inf"):
+                yastn.lin_solver(lambda x: A @ x, B, v0)
+
+
 def test_lin_solver_scale_invariance(config_kwargs):
     """
     The solution does not depend on the scale of f.

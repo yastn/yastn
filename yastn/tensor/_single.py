@@ -102,9 +102,11 @@ def remove_zero_blocks(a, rtol=1e-12, atol=0) -> 'Tensor':
     Remove blocks whose entries are below a cutoff.
 
     The cutoff combines an absolute tolerance and a relative tolerance with respect
-    to the largest element of the tensor.
+    to the largest element of the tensor. No blocks are removed if the tensor contains nan or inf.
     """
     cutoff = atol + rtol * a.norm(p='inf')
+    if not cutoff < float('inf'):  # also True for nan
+        return a
 
     bl = get_blocks(a.config.sym, a.struct)
     inds = [ind for ind, slc in enumerate(bl.slc)
