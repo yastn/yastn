@@ -118,6 +118,17 @@ def test_add_leg_fused(config_kwargs):
         assert legf == c.get_legs(axes=2)
         assert c.mfs == mfs
 
+        # negative axis is counted in the resulting tensor
+        for axis in range(4):
+            d0 = b.add_leg(axis=axis, leg=legf)
+            d1 = b.add_leg(axis=axis - 4, leg=legf)
+            assert d1.ndim == 4
+            assert d1.mfs == d0.mfs
+            assert d1.get_legs() == d0.get_legs() == b.get_legs()[:axis] + (legf,) + b.get_legs()[axis:]
+            assert yastn.norm(d1 - d0) < tol
+            assert yastn.norm(d1.remove_leg(axis=axis) - b) < tol
+        assert b.add_leg(leg=legf).get_legs() == b.get_legs() + (legf,)  # default is axis=-1
+
         c = c.unfuse_legs(axes=(0, 2))
         c = c.unfuse_legs(axes=(1, 4))
 
@@ -170,13 +181,13 @@ def test_operators_chain(config_kwargs):
     assert T1.n == (2,)
     #
     # remove fused leg of dim=1; with transpose
-
+    T1 = T1.consume_transpose()  # ncon might leave a pending transpose
     T3 = T1.fuse_legs(axes=((1, 4, (2, 5, 3), 6, 0, 7)), mode='hard')
     T4 = T1.fuse_legs(axes=((1, 4, (2, 5, 3), 6, 0, 7)), mode='meta')
     T3 = T3.remove_leg(axis=2)
     T4 = T4.remove_leg(axis=2)
-    T3.trans == (0, 1, 2, 3, 4)
-    T4.trans == (1, 2, 3, 0, 4)
+    assert T3.trans == (0, 1, 2, 3, 4)
+    assert T4.trans == (1, 2, 3, 0, 4)
     assert yastn.norm(T3 - T4) < tol
     #
     # special case when there are no blocks in the tensor
@@ -192,43 +203,69 @@ def test_add_leg_exceptions(config_kwargs):
     """ handling exceptions in yastn.add_leg()"""
     config = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config, s=1, t=(-1, 0, 1), D=(2, 3, 4))
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Cannot add axis to a diagonal tensor"):
         a = yastn.eye(config=config, legs=[leg, leg.conj()])
-        a.add_leg(s=1)  # Cannot add axis to a diagonal tensor.
-    with pytest.raises(yastn.YastnError):
+        a.add_leg(s=1)
+    with pytest.raises(yastn.YastnError, match="does not match the number of symmetry charges"):
         a = yastn.ones(config=config, n=1, legs=[leg, leg.conj()])
-        a.add_leg(s=1, t=(1, 0))  # len(t) does not match the number of symmetry charges.
-    with pytest.raises(yastn.YastnError):
+        a.add_leg(s=1, t=(1, 0))
+    with pytest.raises(yastn.YastnError, match="Signature of the new axis should be 1 or -1"):
         a = yastn.ones(config=config, n=1, legs=[leg, leg.conj()])
-        a.add_leg(s=2)  # Signature of the new axis should be 1 or -1.
-    with pytest.raises(yastn.YastnError):
+        a.add_leg(s=2)
+    with pytest.raises(yastn.YastnError, match="Only the leg of dimension one can be added to the tensor"):
         a = yastn.ones(config=config, legs=[leg, leg.conj()])
         new_leg = yastn.Leg(config, s=1, t=(-1,), D=(2,))
-        a.add_leg(axis=1, leg=new_leg)  # Only the leg of dimension one can be added to the tensor.
-    with pytest.raises(yastn.YastnError):
+        a.add_leg(axis=1, leg=new_leg)
+    with pytest.raises(yastn.YastnError, match="Only the leg of dimension one can be added to the tensor"):
         a = yastn.ones(config=config, legs=[leg, leg.conj()])
         new_leg = yastn.Leg(config, s=1, t=(), D=())
-        a.add_leg(axis=1, leg=new_leg)  # Only the leg of dimension one can be added to the tensor.
-    with pytest.raises(yastn.YastnError):
+        a.add_leg(axis=1, leg=new_leg)
+    with pytest.raises(yastn.YastnError, match="Only the leg of dimension one can be added to the tensor"):
         a = yastn.ones(config=config, legs=[leg, leg.conj()])
         new_leg = yastn.Leg(config, s=1, t=(-1, 0), D=(1, 1))
-        a.add_leg(axis=1, leg=new_leg)  # Only the leg of dimension one can be added to the tensor.
+        a.add_leg(axis=1, leg=new_leg)
+
+
+def test_remove_leg_no_blocks(config_kwargs):
+    """ without blocks, the charge of the leg can be lost; the leg is then removed as if its charge was zero """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.Tensor(config=config, s=(1, -1), n=1)  # no blocks
+    b = a.add_leg(axis=2, s=-1)
+    assert b.n == (0,) and b.get_legs(axes=2).t == ((1,),)
+    c = b.remove_leg(axis=2)
+    assert c.is_consistent()
+    assert c.n == a.n == (1,)
+
+    b = b.remove_zero_blocks()  # keeps only charges that appear in the blocks
+    assert b.n == (0,) and b.get_legs(axes=2).t == ()
+    c = b.remove_leg(axis=2)
+    assert c.is_consistent()
+    assert c.n == (0,)
+
+    a.set_block(ts=(1, 0), Ds=(1, 1), val=1)  # the same sequence for a tensor with a block recovers its charge
+    c = a.add_leg(axis=2, s=-1).remove_zero_blocks().remove_leg(axis=2)
+    assert c.n == a.n == (1,)
+    assert yastn.norm(a - c) < tol
 
 
 def test_remove_leg_exceptions(config_kwargs):
     """ handling exceptions in yastn.remove_leg()"""
     config = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config, s=1, t=(-1, 0, 1), D=(2, 3, 4))
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Cannot remove axis to a diagonal tensor"):
         a = yastn.eye(config=config, legs=[leg, leg.conj()])
-        a.remove_leg(axis=1)  # Cannot remove axis to a diagonal tensor.
-    with pytest.raises(yastn.YastnError):
+        a.remove_leg(axis=1)
+    with pytest.raises(yastn.YastnError, match="Cannot remove axis of a scalar tensor"):
         a = yastn.ones(config=config, n=1, legs=[leg, leg.conj()])
         scalar = yastn.tensordot(a, a, axes=((0, 1), (0, 1)), conj=(0, 1))
-        _ = scalar.remove_leg(axis=0)  # Cannot remove axis of a scalar tensor.
-    with pytest.raises(yastn.YastnError):
+        _ = scalar.remove_leg(axis=0)
+    with pytest.raises(yastn.YastnError, match="Axis to be removed must have single charge of dimension one"):
         a = yastn.ones(config=config, legs=[leg, leg.conj(), leg, leg])
-        _ = a.remove_leg(axis=1)  # Axis to be removed must have single charge of dimension one.
+        _ = a.remove_leg(axis=1)
+    with pytest.raises(yastn.YastnError, match="Axis to be removed must have single charge of dimension one"):
+        leg2 = yastn.Leg(config, s=1, t=(0,), D=(2,))  # single charge, but dimension two
+        a = yastn.ones(config=config, legs=[leg, leg.conj(), leg2])
+        _ = a.remove_leg(axis=2)
 
 
 if __name__ == '__main__':

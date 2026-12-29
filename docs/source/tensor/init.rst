@@ -29,7 +29,7 @@ of these sectors, or by passing a list of legs.
 
 .. automodule:: yastn
    :noindex:
-   :members: rand, randR, randC, zeros, ones, eye
+   :members: rand, rand_like, randR, randC, zeros, ones, eye
    :show-inheritance:
 
 Copying and cloning with autograd

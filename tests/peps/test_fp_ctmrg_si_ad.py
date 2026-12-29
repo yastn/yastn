@@ -42,6 +42,9 @@ def test_fp_pins_only_explicit_cuda_indices(device, expected, monkeypatch):
     monkeypatch.setattr(torch.cuda, 'set_device', lambda d: pinned.append(torch.device(d).index))
     monkeypatch.setattr(fixed_pt.FixedPoint, 'get_converged_env',
                         lambda *args, **kwargs: (None, False, 0, 0))
+    # get_converged_env also records its progress, which the error message reports
+    monkeypatch.setattr(fixed_pt.FixedPoint, 'ctm_info',
+                        dict(sweeps=0, max_sweeps=0, t_ctm=0., max_dsv=float('nan'), corner_tol=0., stuck=False))
     env = SimpleNamespace(config=SimpleNamespace(default_device=device))
     opts = make_fixed_point_opts(devices=['cuda:1', 'cuda:3'])
     with pytest.raises(fixed_pt.NoFixedPointError, match="does not converge"):
