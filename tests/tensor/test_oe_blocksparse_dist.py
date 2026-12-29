@@ -36,8 +36,9 @@ A pytest wrapper (``test_distributed_via_torchrun``) launches the 2- and 4-rank
 runs as subprocesses; it is skipped unless the torch backend is selected.
 """
 import os
-import sys
+import socket
 import subprocess
+import sys
 
 import pytest
 
@@ -54,7 +55,7 @@ TOL_AD = 1e-7
 # --------------------------------------------------------------------------- #
 # Network + per-case builders (identical on every rank given a fixed seed).
 # --------------------------------------------------------------------------- #
-def _build(cfg, seed=1234, conj_view=False):
+def _build(cfg, fuse=None, dtypes=('float64', 'float64', 'float64'), conj_view=False, seed=1234):
     import torch
     import yastn
     torch.manual_seed(seed)
@@ -62,12 +63,15 @@ def _build(cfg, seed=1234, conj_view=False):
     leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 2))
     leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
     leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0, dtype=dtypes[0])
     if conj_view:  # same legs, data held as a lazy conjugate view (torch's conj bit)
-        B = yastn.rand(config=cfg, legs=[leg_j.conj(), leg_k], n=0).conj()
+        B = yastn.rand(config=cfg, legs=[leg_j.conj(), leg_k], n=0, dtype=dtypes[1]).conj()
     else:
-        B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
+        B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0, dtype=dtypes[1])
+    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0, dtype=dtypes[2])
+    if fuse is not None:  # output leg 'l' is a fusion of two legs
+        C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj(), leg_l.conj()], n=0, dtype=dtypes[2])
+        C = C.fuse_legs(axes=(0, (1, 2)), mode=fuse)
     return (A, B, C), (leg_i, leg_j, leg_k, leg_l)
 
 
@@ -91,10 +95,21 @@ def _unroll_mixed(legs):
     return {'i': yastn.make_sliced_legs(leg_i), 'j': yastn.make_sliced_legs(leg_j)}
 
 
+_REAL = ('float64', 'float64', 'float64')
+_REAL_COMPLEX = ('float64', 'complex128', 'float64')
+_COMPLEX = ('complex128', 'complex128', 'complex128')
+
 _CASES = [
-    ("single-key (contracted 'j')", _unroll_contracted),
-    ("multi-key (output 'i')", _unroll_output),
-    ("mixed (output 'i' + contracted 'j')", _unroll_mixed),
+    ("single-key (contracted 'j')", _unroll_contracted, None, _REAL),
+    ("multi-key (output 'i')", _unroll_output, None, _REAL),
+    ("mixed (output 'i' + contracted 'j')", _unroll_mixed, None, _REAL),
+    ("mixed, hard-fused output 'l'", _unroll_mixed, 'hard', _REAL),
+    ("mixed, meta-fused output 'l'", _unroll_mixed, 'meta', _REAL),
+    # with 4 ranks, some have no combination of slices to contract
+    ("single-key, real and complex inputs", _unroll_contracted, None, _REAL_COMPLEX),
+    ("multi-key, real and complex inputs", _unroll_output, None, _REAL_COMPLEX),
+    # a complex input held as a lazy conjugate view; collectives read raw storage, ignoring the flag
+    ("mixed, conjugate-view input", _unroll_mixed, None, _COMPLEX, True),
 ]
 
 
@@ -105,21 +120,24 @@ def _contract(A, B, C, unroll, path, **kw):
         unroll=unroll, optimize=path, **kw)
 
 
-def _forward_diff(cfg, spec, conj_view=False):
+def _forward_diff(cfg, spec, fuse, dtypes, conj_view=False):
     import yastn
-    (A, B, C), legs = _build(cfg, conj_view=conj_view)
+    (A, B, C), legs = _build(cfg, fuse, dtypes, conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     unroll = spec(legs)
     serial = _contract(A, B, C, unroll, path, devices=None)
     distrib = _contract(A, B, C, unroll, path, distributed=True)
+    if fuse is not None:
+        serial, distrib = serial.unfuse_legs(axes=1), distrib.unfuse_legs(axes=1)
+        assert serial.ndim == distrib.ndim == 3
     return float(yastn.norm(distrib - serial))
 
 
-def _backward_diff(cfg, spec, conj_view=False):
+def _backward_diff(cfg, spec, fuse, dtypes, conj_view=False):
     import yastn
     # serial reference
-    (A, B, C), legs = _build(cfg, conj_view=conj_view)
+    (A, B, C), legs = _build(cfg, fuse, dtypes, conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     for t in (A, B, C):
@@ -128,13 +146,34 @@ def _backward_diff(cfg, spec, conj_view=False):
     ref_grads = [A.grad(), B.grad(), C.grad()]
 
     # distributed
-    (A2, B2, C2), legs2 = _build(cfg, conj_view=conj_view)
+    (A2, B2, C2), legs2 = _build(cfg, fuse, dtypes, conj_view)
     for t in (A2, B2, C2):
         t.requires_grad_(True)
     _contract(A2, B2, C2, spec(legs2), path, distributed=True).norm().backward()
     dist_grads = [A2.grad(), B2.grad(), C2.grad()]
 
     return max(float(yastn.norm(g - r)) for g, r in zip(dist_grads, ref_grads))
+
+
+def _backward_diff_without_blocks(cfg):
+    """ Z2 network, where one of two combinations of slices gives a result without blocks: for u=1,
+    charges of each two tensors match, but not of all three around the loop i-j-k. """
+    import torch
+    import yastn
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg_u = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
+    grads = []
+    for kw in ({'devices': None}, {'distributed': True}):
+        torch.manual_seed(1234)
+        a = yastn.rand(config=cfg, legs=[leg_u, leg, leg])
+        b = yastn.rand(config=cfg, legs=[leg.conj(), leg])
+        c = yastn.rand(config=cfg, legs=[leg.conj(), leg.conj()])
+        d = yastn.rand(config=cfg, legs=[leg_u.conj(), leg])
+        for t in (a, b, c, d):
+            t.requires_grad_(True)
+        yastn.contract_with_unroll(a, 'uij', b, 'jk', c, 'ki', d, 'up', 'p', unroll={'u': 1}, **kw).norm().backward()
+        grads.append([t.grad() for t in (a, b, c, d)])
+    return max(float(yastn.norm(g - r)) for g, r in zip(*grads))
 
 
 # --------------------------------------------------------------------------- #
@@ -166,23 +205,23 @@ def _run_spmd():
 
     cfg = yastn.make_config(sym='U1', backend='torch',
                             default_device=device, default_dtype='float64')
-    cfg_c = yastn.make_config(sym='U1', backend='torch',
-                              default_device=device, default_dtype='complex128')
-    # a complex input held as a lazy conjugate view; collectives read raw storage, ignoring the flag
-    cases = [(label, spec, cfg, False) for label, spec in _CASES]
-    cases.append((_CASES[-1][0] + " complex conj-view", _CASES[-1][1], cfg_c, True))
+    cfg_Z2 = yastn.make_config(sym='Z2', backend='torch',
+                               default_device=device, default_dtype='float64')
+
+    checks = []
+    for label, *case in _CASES:
+        checks.append((f"forward, {label}", TOL, _forward_diff, (cfg, *case)))
+        checks.append((f"backward, {label}", TOL_AD, _backward_diff, (cfg, *case)))
+    checks.append(("backward, partial result without blocks", TOL_AD, _backward_diff_without_blocks, (cfg_Z2,)))
 
     failures = []
-    for label, spec, cfg, conj_view in cases:
+    for label, tol, fun, args in checks:
         try:
-            fdiff = _forward_diff(cfg, spec, conj_view)
-            if not (fdiff < TOL):
-                failures.append(f"[{label}] forward diff {fdiff:.3e} >= {TOL:.0e}")
-            bdiff = _backward_diff(cfg, spec, conj_view)
-            if not (bdiff < TOL_AD):
-                failures.append(f"[{label}] backward diff {bdiff:.3e} >= {TOL_AD:.0e}")
+            diff = fun(*args)
+            if not (diff < tol):
+                failures.append(f"[{label}] diff {diff:.3e} >= {tol:.0e}")
             if rank == 0:
-                print(f"rank0 {label}: fwd {fdiff:.2e} bwd {bdiff:.2e}", flush=True)
+                print(f"rank0 {label}: {diff:.2e}", flush=True)
         except Exception as e:  # noqa: BLE001
             import traceback
             failures.append(f"[{label}] EXCEPTION: {e}\n{traceback.format_exc()}")
@@ -217,10 +256,12 @@ def test_distributed_via_torchrun(request, nproc):
     # No GPU-count gate: the SPMD script uses nccl/CUDA when each rank can own a
     # GPU and otherwise falls back to gloo/CPU, so it runs on any box.
     env = dict(os.environ)
-    env.setdefault("MASTER_ADDR", "127.0.0.1")
-    env.setdefault("MASTER_PORT", "29555")
     env["PYTHONPATH"] = _REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
-    cmd = [sys.executable, "-m", "torch.distributed.run",
+    # The default port of torchrun is fixed, and runs at the same time would collide.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]  # a free port
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--master_addr=127.0.0.1", f"--master_port={port}",
            f"--nproc_per_node={nproc}", "--nnodes=1", os.path.abspath(__file__)]
     proc = subprocess.run(cmd, env=env, cwd=os.getcwd(),
                           capture_output=True, text=True, timeout=600)

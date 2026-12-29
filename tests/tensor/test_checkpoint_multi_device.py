@@ -14,22 +14,18 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
-"""Tests for multi-device + checkpoint_loop in _contract_with_sliced_unroll.
-
-Validates both forward correctness and backward (autograd) gradient flow
-across devices with checkpoint_loop=True.
+"""
+Tests of contract_with_unroll distributed over many devices, or many workers per device.
+Results and gradients are compared with yastn.einsum on a single device.
 
 Usage via pytest:
+    pytest --backend torch --devices cpu:0,cpu tests/tensor/test_checkpoint_multi_device.py
     pytest --backend torch --device cuda:1 --devices cuda:1,cuda:2,cuda:3 tests/tensor/test_checkpoint_multi_device.py
-
-Usage standalone:
-    python tests/tensor/test_checkpoint_multi_device.py --device cuda:1 --devices cuda:1,cuda:2,cuda:3
 """
 import pytest
 import yastn
 
 tol = 1e-10
-tol_ad = 1e-6
 
 multidev_test = pytest.mark.skipif(
     "'torch' not in config.getoption('--backend') or config.getoption('--devices') is None",
@@ -45,549 +41,134 @@ def devices(request):
 
 
 def _split_leg_intra(leg):
-    """Split sector (0,) in two halves; keep sector (1,) whole."""
-    D0 = leg[(0,)]
+    """ Split the first charge sector of leg in two halves; keep other sectors whole. """
+    t0, D0 = leg.t[0], leg.D[0]
     half = D0 // 2
-    return [
-        yastn.SlicedLeg(t=[(0,)], D=[half],      slices={(0,): slice(0, half)}),
-        yastn.SlicedLeg(t=[(0,)], D=[D0 - half], slices={(0,): slice(half, D0)}),
-        yastn.SlicedLeg(t=[(1,)], D=[leg[(1,)]]),
-    ]
+    return [yastn.SlicedLeg(t=[t0], D=[half], slices={t0: slice(0, half)}),
+            yastn.SlicedLeg(t=[t0], D=[D0 - half], slices={t0: slice(half, D0)}),
+            *yastn.make_sliced_legs(leg)[1:]]
 
 
-def _check_grad(tensors_with_grad, ref_tensors_with_grad, label=""):
-    """Compare gradients of test tensors against reference tensors."""
-    for i, (t, ref_t) in enumerate(zip(tensors_with_grad, ref_tensors_with_grad)):
-        g = t.grad()
-        g_ref = ref_t.grad()
-        assert g is not None and g._data is not None, \
-            f"{label}: tensor {i} has no gradient"
-        assert g_ref is not None and g_ref._data is not None, \
-            f"{label}: ref tensor {i} has no gradient"
-        diff = float(yastn.norm(g - g_ref))
-        assert diff < tol_ad, \
-            f"{label}: gradient mismatch on tensor {i}: {diff}"
+def check_multidev(subscripts, *tensors, swap=None, **kwargs):
+    """
+    Test contract_with_unroll and its gradients against einsum for the same network, e.g., 'ij,jk->ik'.
+    Cost function is linear in the result, with random coefficients, so it is sensitive to the order of elements.
+    """
+    refs = [x.clone() for x in tensors]
+    tensors = [x.clone() for x in tensors]
+    for x in refs + tensors:
+        x.requires_grad_(True)
+
+    inds, out = subscripts.split('->')
+    network = [x for pair in zip(tensors, inds.split(',')) for x in pair]
+    result = yastn.contract_with_unroll(*network, out, swap=swap.split(',') if swap else None, **kwargs)
+    expected = yastn.einsum(subscripts, *refs, swap=swap)
+
+    assert result.is_consistent()
+    assert result.device == expected.device
+    assert result.get_legs() == expected.get_legs()  # includes information about fusions
+    assert expected.norm() > tol
+    assert (result - expected).norm() < tol
+
+    w = yastn.rand_like(expected.detach())
+    yastn.vdot(w, result).backward()
+    yastn.vdot(w, expected).backward()
+    for x, ref in zip(tensors, refs):
+        assert ref.grad().norm() > tol
+        assert (x.grad() - ref.grad()).norm() < tol
 
 
-# ---------------------------------------------------------------------------
-# 1. Forward: checkpoint_loop + multi-device, charge-sector slicing
-# ---------------------------------------------------------------------------
 @multidev_test
-def test_checkpoint_multidev_charge_sector(config_kwargs, devices):
+@pytest.mark.parametrize('checkpoint_loop', [False, True])
+@pytest.mark.parametrize('number_devices, workers', [(None, 1), (None, 2), (1, 1), (1, 2), (1, 3)])
+def test_multidev_unroll(config_kwargs, devices, number_devices, workers, checkpoint_loop):
+    """ Unroll contracted and output indices of a chain, using all devices, or only the first one. """
+    kwargs = {'devices': devices[:number_devices], 'mp_workers_per_device': workers, 'checkpoint_loop': checkpoint_loop}
     cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-    sliced_j = yastn.make_sliced_legs(leg_j)
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': sliced_j}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
+    leg_i, leg_j, leg_k, leg_l = (yastn.Leg(cfg, s=1, t=(0, 1), D=D) for D in ((2, 3), (4, 5), (3, 2), (2, 1)))
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()])
+    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()])
+    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()])
+    sectors_j, sectors_k = yastn.make_sliced_legs(leg_j), yastn.make_sliced_legs(leg_k)
+    for unroll in ({'j': sectors_j}, {'j': _split_leg_intra(leg_j)}, {'j': 2}, {'j': sectors_j, 'k': sectors_k},
+                   {'i': yastn.make_sliced_legs(leg_i)}, {'i': 2, 'k': 1, 'l': 1}):
+        check_multidev('ij,jk,kl->il', A, B, C, unroll=unroll, **kwargs)
+    check_multidev('ij,jk,kl->il', A, B, C, unroll={'j': sectors_j}, per_combo_path=True, **kwargs)
 
 
-# ---------------------------------------------------------------------------
-# 2. Forward: checkpoint_loop + multi-device, intra-sector slicing
-# ---------------------------------------------------------------------------
 @multidev_test
-def test_checkpoint_multidev_intra_sector(config_kwargs, devices):
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 4))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': _split_leg_intra(leg_j)}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 3. Forward: checkpoint_loop + multi-device, uniform integer slicing
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_checkpoint_multidev_uniform(config_kwargs, devices):
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 4))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), ('i', 'k')
-    )
-    expected = yastn.ncon([A, B], [[-1, 1], [1, -2]])
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), ('i', 'k'),
-        unroll={'j': 2}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 5. Forward: multi-device WITHOUT checkpoint (baseline)
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_multidev_no_checkpoint(config_kwargs, devices):
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-    sliced_j = yastn.make_sliced_legs(leg_j)
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': sliced_j}, optimize=path,
-        checkpoint_loop=False, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 6. Forward: multi-index unroll + checkpoint + multi-device
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_checkpoint_multidev_multi_index(config_kwargs, devices):
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={
-            'j': yastn.make_sliced_legs(leg_j),
-            'k': yastn.make_sliced_legs(leg_k),
-        },
-        optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 7. Forward: output-index unroll + checkpoint + multi-device
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_checkpoint_multidev_output_unroll(config_kwargs, devices):
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), ('i', 'k')
-    )
-    expected = yastn.ncon([A, B], [[-1, 1], [1, -2]])
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), ('i', 'k'),
-        unroll={'i': yastn.make_sliced_legs(leg_i)},
-        optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ===========================================================================
-# BACKWARD (autograd) tests
-# ===========================================================================
-
-# ---------------------------------------------------------------------------
-# 8. Backward: checkpoint + multi-device vs single-device reference
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_backward_checkpoint_multidev(config_kwargs, devices):
-    """Gradients from checkpoint+multi-device match single-device ncon reference."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    ref_A, ref_B, ref_C = A.clone(), B.clone(), C.clone()
-    ref_A.requires_grad_(True)
-    ref_B.requires_grad_(True)
-    ref_C.requires_grad_(True)
-    ref_result = yastn.ncon([ref_A, ref_B, ref_C], [[-1, 1], [1, 2], [2, -2]])
-    ref_result.norm().backward()
-
-    A.requires_grad_(True)
-    B.requires_grad_(True)
-    C.requires_grad_(True)
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(leg_j)}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    result.norm().backward()
-
-    _check_grad([A, B, C], [ref_A, ref_B, ref_C], label="checkpoint+multidev")
-
-
-# ---------------------------------------------------------------------------
-# 9. Backward: multi-device WITHOUT checkpoint (baseline gradient check)
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_backward_multidev_no_checkpoint(config_kwargs, devices):
-    """Gradients from multi-device (no checkpoint) match single-device ncon reference."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    ref_A, ref_B, ref_C = A.clone(), B.clone(), C.clone()
-    ref_A.requires_grad_(True)
-    ref_B.requires_grad_(True)
-    ref_C.requires_grad_(True)
-    ref_result = yastn.ncon([ref_A, ref_B, ref_C], [[-1, 1], [1, 2], [2, -2]])
-    ref_result.norm().backward()
-
-    A.requires_grad_(True)
-    B.requires_grad_(True)
-    C.requires_grad_(True)
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(leg_j)}, optimize=path,
-        checkpoint_loop=False, devices=devices, mp_workers_per_device=1,
-    )
-    result.norm().backward()
-
-    _check_grad([A, B, C], [ref_A, ref_B, ref_C], label="multidev-no-ckpt")
-
-
-# ---------------------------------------------------------------------------
-# 10. Backward: checkpoint + multi-device with intra-sector slicing
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_backward_checkpoint_multidev_intra_sector(config_kwargs, devices):
-    """Gradients with intra-sector slicing + checkpoint + multi-device."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 4))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    ref_A, ref_B, ref_C = A.clone(), B.clone(), C.clone()
-    ref_A.requires_grad_(True)
-    ref_B.requires_grad_(True)
-    ref_C.requires_grad_(True)
-    ref_result = yastn.ncon([ref_A, ref_B, ref_C], [[-1, 1], [1, 2], [2, -2]])
-    ref_result.norm().backward()
-
-    A.requires_grad_(True)
-    B.requires_grad_(True)
-    C.requires_grad_(True)
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': _split_leg_intra(leg_j)}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    result.norm().backward()
-
-    _check_grad([A, B, C], [ref_A, ref_B, ref_C], label="ckpt+multidev-intra")
-
-
-# ---------------------------------------------------------------------------
-# 12. Backward: multi-index unroll + checkpoint + multi-device
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_backward_checkpoint_multidev_multi_index(config_kwargs, devices):
-    """Gradients with two unrolled indices + checkpoint + multi-device."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    ref_A, ref_B, ref_C = A.clone(), B.clone(), C.clone()
-    ref_A.requires_grad_(True)
-    ref_B.requires_grad_(True)
-    ref_C.requires_grad_(True)
-    ref_result = yastn.ncon([ref_A, ref_B, ref_C], [[-1, 1], [1, 2], [2, -2]])
-    ref_result.norm().backward()
-
-    A.requires_grad_(True)
-    B.requires_grad_(True)
-    C.requires_grad_(True)
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l')
-    )
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={
-            'j': yastn.make_sliced_legs(leg_j),
-            'k': yastn.make_sliced_legs(leg_k),
-        },
-        optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    result.norm().backward()
-
-    _check_grad([A, B, C], [ref_A, ref_B, ref_C], label="ckpt+multidev-multi-idx")
-
-
-# ---------------------------------------------------------------------------
-# Workers>1 per device: single-device (intra-device) and packed across two
-# devices. Two-index unroll -> up to 4 combos.
-# ---------------------------------------------------------------------------
-@multidev_test
-@pytest.mark.parametrize("n_dev,workers", [
-    (1, 2),
-    (1, 3),
-    pytest.param(2, 2, marks=pytest.mark.skipif(
-        "config.getoption('--devices') is None or "
-        "len([d for d in config.getoption('--devices').split(',') if d.strip()]) < 2",
-        reason="needs >=2 devices")),
-])
-def test_multidev_workers_per_device(config_kwargs, devices, n_dev, workers):
-    """>1 worker per device — round-robin combo assignment + shared per-device IPC replica; on n_dev device(s) with a two-index unroll."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    dev = devices[:n_dev]
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(leg_j),
-                'k': yastn.make_sliced_legs(leg_k)},
-        optimize=path,
-        checkpoint_loop=True, devices=dev, mp_workers_per_device=workers,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 16. Backward: workers>1 per device, grads vs single-device reference
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_backward_multidev_workers_per_device(config_kwargs, devices):
-    """Backward with two workers per device: gradients match the single-device ncon reference."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-
-    ref_A, ref_B, ref_C = A.clone(), B.clone(), C.clone()
-    ref_A.requires_grad_(True)
-    ref_B.requires_grad_(True)
-    ref_C.requires_grad_(True)
-    ref_result = yastn.ncon([ref_A, ref_B, ref_C], [[-1, 1], [1, 2], [2, -2]])
-    ref_result.norm().backward()
-
-    A.requires_grad_(True)
-    B.requires_grad_(True)
-    C.requires_grad_(True)
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(leg_j)}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=2,
-    )
-    result.norm().backward()
-
-    _check_grad([A, B, C], [ref_A, ref_B, ref_C], label="workers-per-device backward")
-
-
-# ---------------------------------------------------------------------------
-# 17. Fermionic (Z2 + swap gate): scalar contraction + unroll + multi-device
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_multidev_fermionic_swap(config_kwargs, devices):
-    """Fermionic Z2 contraction with a swap gate, dispatched multi-device (adapted from the single-device swap-diagram tests)."""
-    cfg = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
-    l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
-    lc = l.conj()
-    a = yastn.rand(config=cfg, legs=[l, lc])
-    b = yastn.rand(config=cfg, legs=[l, lc])
-    ref = yastn.ncon([a, b], ((1, 2), (2, 1)), swap=[(1, 2)])
-    path, _ = yastn.get_contraction_path(a, ('p', 'q'), b, ('q', 'p'), ())
-    result = yastn.contract_with_unroll(
-        a, ('p', 'q'), b, ('q', 'p'), (),
-        optimize=path, swap=[('p', 'q')],
-        unroll={'p': yastn.make_sliced_legs(l)},
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert float(yastn.norm(result - ref)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 18. Multi-component symmetry (U1xU1): chain + output legs + unroll + multidev
-# ---------------------------------------------------------------------------
-@multidev_test
-def test_multidev_multisym_u1xu1(config_kwargs, devices):
-    """Two-component symmetry (U1xU1): derived output structs carry length-2 charges."""
+def test_multidev_unroll_symmetries(config_kwargs, devices):
+    """ Charges with two components; swap gate in a fermionic network giving a scalar. """
+    kwargs = {'devices': devices, 'mp_workers_per_device': 1, 'checkpoint_loop': True}
     cfg = yastn.make_config(sym='U1xU1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=[(0, 0), (1, 1)], D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=[(0, 0), (1, 1)], D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=[(0, 0), (1, 1)], D=(2, 2))
-    leg_l = yastn.Leg(cfg, s=1, t=[(0, 0), (1, 1)], D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=(0, 0))
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=(0, 0))
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=(0, 0))
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(leg_j)}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
+    leg = yastn.Leg(cfg, s=1, t=[(0, 0), (0, 1), (1, 1)], D=(2, 1, 3))
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    B = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    for label in 'ij':
+        check_multidev('ij,jk->ik', A, B, unroll={label: yastn.make_sliced_legs(leg)}, **kwargs)
+
+    cfg = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    B = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    check_multidev('ij,ji->', A, B, swap='ij', unroll={'i': yastn.make_sliced_legs(leg)}, **kwargs)
 
 
-# ===========================================================================
-# ---------------------------------------------------------------------------
-# 19. per_combo_path=True + multi-device (dim_overrides through the pool)
-# ---------------------------------------------------------------------------
 @multidev_test
-def test_multidev_per_combo_path(config_kwargs, devices):
-    """per_combo_path=True: per-combo path selection + dim_overrides routed through the pool (asymmetric dims make it non-trivial)."""
-    cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(4, 5))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
-    leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0)
-    path, _ = yastn.get_contraction_path(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
-    expected = yastn.ncon([A, B, C], [[-1, 1], [1, 2], [2, -2]])
-    result = yastn.contract_with_unroll(
-        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'),
-        unroll={'j': yastn.make_sliced_legs(leg_j)}, optimize=path,
-        per_combo_path=True,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert result.device == cfg.default_device
-    assert float(yastn.norm(result - expected)) < tol
-
-
-# ---------------------------------------------------------------------------
-# 20. Fused OUTPUT leg (meta + hard) + unroll + multi-device. The from-legs
-#     derivation must gather and rebuild the fused Leg via zeros so it matches
-#     the worker partials (hard fusion covers review finding [1]).
-# ---------------------------------------------------------------------------
-@multidev_test
-@pytest.mark.parametrize("mode", ['meta', 'hard'])
+@pytest.mark.parametrize('mode', ['meta', 'hard'])
 def test_multidev_fused_output_leg(config_kwargs, devices, mode):
-    """A fused leg survives to the output; the from-legs derivation rebuilds it via zeros to match the worker partials."""
+    """ Output leg keeps its fusion, also when another output leg is unrolled. """
     cfg = yastn.make_config(sym='U1', **config_kwargs)
-    leg_i1 = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_i2 = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    leg_j = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 3))
-    leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
-    A = yastn.rand(config=cfg, legs=[leg_i1, leg_i2, leg_j.conj()], n=0)
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
-    Af = A.fuse_legs(axes=((0, 1), 2), mode=mode)  # legs: (i=(i1,i2) fused, j)
-    path, _ = yastn.get_contraction_path(Af, ('i', 'j'), B, ('j', 'k'), ('i', 'k'))
-    expected = yastn.ncon([Af, B], [[-1, 1], [1, -2]])
-    result = yastn.contract_with_unroll(
-        Af, ('i', 'j'), B, ('j', 'k'), ('i', 'k'),
-        unroll={'j': yastn.make_sliced_legs(leg_j)}, optimize=path,
-        checkpoint_loop=True, devices=devices, mp_workers_per_device=1,
-    )
-    assert float(yastn.norm(result - expected)) < tol
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    A = yastn.rand(config=cfg, legs=[leg, leg, leg, leg.conj()], n=1).fuse_legs(axes=((0, 1), 2, 3), mode=mode)
+    B = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    sectors = yastn.make_sliced_legs(leg)
+    for unroll in ({'j': sectors}, {'i': _split_leg_intra(leg), 'j': sectors}):
+        check_multidev('pij,jk->pik', A, B, unroll=unroll, devices=devices, mp_workers_per_device=1, checkpoint_loop=True)
 
 
-# ---------------------------------------------------------------------------
-# 21. Complex input that is a lazy conjugate view (the torch backend's conj).
+@multidev_test
+def test_multidev_no_surviving_combos(config_kwargs, devices):
+    """The result is a tensor without blocks, as in ncon; also when an output leg is unrolled."""
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg2 = yastn.Leg(cfg, s=1, t=(2,), D=(2,))
+    A = yastn.rand(config=cfg, legs=[leg, leg.conj()])
+    B = yastn.rand(config=cfg, legs=[leg2, leg2.conj()])  # charges do not match those of A
+    E = yastn.zeros(config=cfg, legs=[leg, leg.conj()]).remove_zero_blocks()  # legs have no charges
+    for a, b in [(A, B), (A, E), (E, A)]:
+        expected = yastn.ncon([a, b], [(-0, 1), (1, -1)])
+        for unroll in [{'i': 1}, {'j': 1}, {'i': 1, 'j': 1}]:
+            for _ in range(2):  # the second one uses cached metadata
+                result = yastn.contract_with_unroll(a, 'ij', b, 'jk', 'ik', unroll=unroll, optimize=[(0, 1)],
+                                                    devices=devices, mp_workers_per_device=1)
+                assert result.get_legs() == expected.get_legs()
+                assert result.size == 0
+
+
+@multidev_test
+@pytest.mark.parametrize("workers", [1, 2])
+def test_backward_multidev_partial_without_blocks(config_kwargs, devices, workers):
+    """For u=1, charges of each two tensors match, but not of all three around the loop i-j-k."""
+    cfg = yastn.make_config(sym='Z2', **config_kwargs)
+    leg = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    leg_u = yastn.Leg(cfg, s=1, t=(0, 1), D=(1, 1))
+    A = yastn.rand(config=cfg, legs=[leg_u, leg, leg])
+    B = yastn.rand(config=cfg, legs=[leg.conj(), leg])
+    C = yastn.rand(config=cfg, legs=[leg.conj(), leg.conj()])
+    D = yastn.rand(config=cfg, legs=[leg_u.conj(), leg])
+    check_multidev('uij,jk,ki,up->p', A, B, C, D, unroll={'u': 1}, devices=devices, mp_workers_per_device=workers)
+
+
+def _check_grad(tensors, refs, label=""):
+    """ Compare gradients of tensors with gradients of the reference tensors. """
+    for n, (t, ref) in enumerate(zip(tensors, refs)):
+        assert yastn.norm(t.grad() - ref.grad()) < tol, f"{label}: gradient mismatch on tensor {n}"
+
+
+# Complex input that is a lazy conjugate view (the torch backend's conj).
 #     Sharing a tensor with a worker process keeps only its storage, so the
 #     view has to be resolved before it is sent, in the forward and backward.
-# ---------------------------------------------------------------------------
 @multidev_test
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_multidev_conj_view_input(config_kwargs, devices, checkpoint):
@@ -617,13 +198,11 @@ def test_multidev_conj_view_input(config_kwargs, devices, checkpoint):
     _check_grad([a, b], [ref_a, ref_b], label="conj view")
 
 
-# ---------------------------------------------------------------------------
-# 22. devices=[X] with one worker and X not the inputs' device: contracted on X
+# devices=[X] with one worker and X not the inputs' device: contracted on X
 #     and returned on the inputs' device, value and gradients as serial.
 #     cuTENSOR launches on the current device, so under torch_cutensor every
 #     kernel (forward, backward, checkpoint replay) must see its operands'
 #     device as the current one.
-# ---------------------------------------------------------------------------
 @multidev_test
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint, monkeypatch):
@@ -672,3 +251,7 @@ def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint, mon
     _check_grad([a, b], [ref_a, ref_b], label="single device")
     if cfg.backend.BACKEND_ID == 'torch_cutensor':
         assert launches and all(launches), f"{launches.count(False)}/{len(launches)} launches off-device"
+
+
+if __name__ == '__main__':
+    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--devices", "cpu:0,cpu"])

@@ -67,12 +67,10 @@ def test_to_number_basic(config_kwargs):
 def test_to_number_exceptions(config_kwargs):
     config_dense = yastn.make_config(sym='none', **config_kwargs)
     a = yastn.rand(config=config_dense, s=(-1, 1, 1, -1), D=(2, 3, 4, 5))
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Tensor can be converted to scalar"):
         a.to_number()
-        # Only single-element (symmetric) Tensor can be converted to scalar
-    with pytest.raises(yastn.YastnError):
+    with pytest.raises(yastn.YastnError, match="Tensor can be converted to scalar"):
         a.item()
-        # Only single-element (symmetric) Tensor can be converted to scalar
 
 
 if __name__ == '__main__':

@@ -140,6 +140,9 @@ class LegBasic(NamedTuple):
         assert isinstance(self.D, tuple)
         assert all(isinstance(x, int) for tt in self.t for x in tt)
         assert all(isinstance(x, int) for x in self.D)
+        assert len(self.t) == len(self.D)
+        assert all(t0 < t1 for t0, t1 in zip(self.t, self.t[1:]))  # charges are sorted and do not repeat
+        assert all(x >= 0 for x in self.D)
         return True
 
 
