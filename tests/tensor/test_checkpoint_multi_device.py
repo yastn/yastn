@@ -193,7 +193,7 @@ def test_multidev_conj_view_input(config_kwargs, devices, checkpoint):
 
     ref, ref_a, ref_b = run()
     out, a, b = run(devices=devices, mp_workers_per_device=1)
-    assert out.device == cfg.default_device
+    assert out.device == A.device
     assert float(yastn.norm(out - ref)) < tol * float(ref.norm())
     _check_grad([a, b], [ref_a, ref_b], label="conj view")
 
@@ -208,9 +208,6 @@ def test_multidev_conj_view_input(config_kwargs, devices, checkpoint):
 def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint, monkeypatch):
     import torch
     cfg = yastn.make_config(sym='U1', **config_kwargs)
-    other = next((d for d in devices if d != cfg.default_device), None)
-    if other is None:
-        pytest.skip("needs a device in --devices other than --device")
 
     launches = []  # per cuTENSOR kernel launch: was the operands' device current?
     if cfg.backend.BACKEND_ID == 'torch_cutensor':
@@ -233,6 +230,9 @@ def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint, mon
     leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 2))
     A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0)
     B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0)
+    other = next((d for d in devices if d != A.device), None)  # --device can be 'cuda', A.device is 'cuda:0'
+    if other is None:
+        pytest.skip("needs a device in --devices other than --device")
 
     def run(**kwargs):
         a, b = A.clone(), B.clone()
@@ -246,7 +246,7 @@ def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint, mon
 
     ref, ref_a, ref_b = run()
     out, a, b = run(devices=[other], mp_workers_per_device=1)
-    assert out.device == cfg.default_device
+    assert out.device == A.device
     assert float(yastn.norm(out - ref)) < tol * float(ref.norm())
     _check_grad([a, b], [ref_a, ref_b], label="single device")
     if cfg.backend.BACKEND_ID == 'torch_cutensor':
