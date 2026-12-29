@@ -141,6 +141,33 @@ def test_truncation_mask_strongest_criterion(config_kwargs):
         assert sorted(Smask.apply_mask(S, axes=0).data.tolist()) == expected, kwargs
 
 
+def test_truncation_mask_eps_multiplet(config_kwargs):
+    """ partially truncated multiplets are truncated down; a multiplet of the smallest values is kept if nothing is truncated """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    S = yastn.Tensor(config=config_U1, isdiag=True)
+    S.set_block(ts=0, Ds=3, val=[4, 1, -1])
+    S.set_block(ts=1, Ds=3, val=[4, 2, -1])
+    #
+    for which, D_total, expected in [('LR', float('inf'), [-1, -1, 1, 2, 4, 4]),
+                                     ('LR', 6, [-1, -1, 1, 2, 4, 4]),
+                                     ('LR', 5, [1, 2, 4, 4]),
+                                     ('LR', 4, [1, 2, 4, 4]),
+                                     ('LR', 3, [2, 4, 4]),
+                                     ('LR', 2, [4, 4]),
+                                     ('LM', float('inf'), [-1, -1, 1, 2, 4, 4]),
+                                     ('LM', 6, [-1, -1, 1, 2, 4, 4]),
+                                     ('LM', 5, [2, 4, 4]),
+                                     ('LM', 4, [2, 4, 4]),
+                                     ('LM', 3, [2, 4, 4])]:
+        for scale in (1, 1e-6, 1e6):  # eps_multiplet is a relative tolerance
+            Smask = yastn.truncation_mask(scale * S, which=which, D_total=D_total, eps_multiplet=1e-3)
+            assert sorted(Smask.apply_mask(S, axes=0).data.tolist()) == expected, (which, D_total, scale)
+    #
+    with pytest.warns(DeprecationWarning, match="use truncation_mask"):
+        Smask = yastn.truncation_mask_multiplets(S, tol=float('-inf'), D_total=5)
+    assert sorted(Smask.apply_mask(S, axes=0).data.tolist()) == [1, 2, 4, 4]
+
+
 def test_truncation_mask_zeros(config_kwargs):
     """ default tolerance -inf switches the tolerance off, also for zero blocks and zero tensors; tol >= 0 removes zeros. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
