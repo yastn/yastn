@@ -27,6 +27,8 @@ torch_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
                                 reason="Uses torch.autograd.gradcheck().")
 numpy_test = pytest.mark.skipif("'np' not in config.getoption('--backend')",
                                 reason="Limit test to numpy.")
+randomized_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
+                                     reason="Uses torch.svd_lowrank().")
 
 def svd_combine(a):
     """Decompose and contract a tensor using an SVD decomposition."""
@@ -258,14 +260,15 @@ def test_svd_truncate_lowrank(config_kwargs):
     assert yastn.norm(a1 - a2) < tol
 
 
-@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi'])
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', pytest.param('randomized', marks=randomized_test)])
 @pytest.mark.parametrize('sym, ts', [('U1', (-2, -1, 0, 1, 2)), ('Z3', (0, 1, 2))])
 def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
     """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""
     config = yastn.make_config(sym=sym, **config_kwargs)
     leg = yastn.Leg(config, s=1, t=ts, D=(16,) * len(ts))
     D_block = {(t,): t + 3 for t in range(-2, 3)}  # a different limit for each charge; from 1 to 5
-    opts = {'thresh': 1} if policy == 'block_arnoldi' else {}  # employ the partial solver also in small blocks
+    opts = {'block_arnoldi': {'thresh': 1},  # employ the partial solver also in small blocks
+            'randomized': {'q': 16}}.get(policy, {})  # exact, if the number of random vectors is equal to the block size
     for s, n, sU, nU, dtype in product((1, -1), (0, 1), (1, -1), (True, False), ('float64', 'complex128')):
         a = yastn.rand(config=config, legs=[leg if s == 1 else leg.conj(), leg.conj() if s == 1 else leg], n=n, dtype=dtype)
         kwargs = {'sU': sU, 'nU': nU, 'D_block': D_block, 'fix_signs': True}
@@ -325,7 +328,7 @@ def test_svd_partial_thresh(config_kwargs, monkeypatch, policy, name):
     assert yastn.norm(U0 @ S0 @ V0 - U1 @ S1 @ V1) < 1e-6
 
 
-@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.svd_lowrank().")
+@randomized_test
 def test_svd_randomized_q(config_kwargs, monkeypatch):
     """Argument q sets the number of random vectors, within limits set by the block and the number of singular values."""
     import torch
