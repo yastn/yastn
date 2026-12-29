@@ -549,6 +549,26 @@ def test_unfuse_transposed(config_kwargs):
             assert u.is_consistent()
             assert u.get_legs() == ref.get_legs()
             assert (u - ref).norm() < tol
+    #
+    # hard-fused legs next to a meta-fused leg, which itself contains a hard-fused leg
+    legs = [yastn.Leg(config_U1, s=s, t=(0, 1), D=(1, 2)) for s in (1, 1, 1, 1, -1, -1, -1, -1)]
+    a = yastn.rand(config_U1, n=1, legs=legs)
+    f = a.fuse_legs(axes=((0, 1, 2), 3, (4, 5), (6, 7)), mode='hard').fuse_legs(axes=(0, (1, 2), 3), mode='meta')
+    groups = ((0, 1, 2), (3, 4, 5), (6, 7))
+    for order in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)):
+        ft = f.transpose(axes=order)
+        for axes in ((0, 1), (0, 2), (1, 2), (0, 1, 2)):
+            u = ft.unfuse_legs(axes=axes)
+            ref = ft
+            for ax in axes[::-1]:
+                ref = ref.unfuse_legs(axes=ax)
+            assert u.is_consistent()
+            assert u.get_legs() == ref.get_legs()
+            assert (u - ref).norm() < tol
+            #
+            u = u.unfuse_legs(axes=range(u.ndim))
+            u = u.unfuse_legs(axes=range(u.ndim))  # hard-fused leg inside the meta-fused one
+            assert (u - a.transpose(axes=sum((groups[i] for i in order), ()))).norm() < tol
 
 
 @pytest.mark.parametrize('D', [{-1: 1, 0: 2, 1: 3, 2: 4}, {-1: 2, 0: 2, 1: 2, 2: 2}])
