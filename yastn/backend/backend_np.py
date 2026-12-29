@@ -100,6 +100,14 @@ def get_size(x):
     return x.size
 
 
+def get_strides(x):
+    return x.strides
+
+
+def is_contiguous(x):
+    return x.flags.c_contiguous
+
+
 def diag_create(x, p=0):
     return np.diag(x, k=p)
 

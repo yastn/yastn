@@ -2,6 +2,8 @@
 - new `yastn.KrylovVector` (a `typing.Protocol`) states what `yastn.expmv`, `yastn.eigs`, and `yastn.lin_solver` need
   from a vector; other objects raise `YastnError`.
 - `yastn.Tensor.expand_krylov_space` is removed; it was used only by the Krylov methods.
+- new `yastn.Tensor.from_raw_tensor` creates a tensor with no symmetry from an array of the backend, without copying
+  its data; the inverse of `yastn.Tensor.to_raw_tensor`.
 - `gaussian_leg`, and thus `random_mps` and `random_mpo`, uses cyclic distance between charges for `Z3`; charges 1 and 2 are now equally distant from 0.
 
 

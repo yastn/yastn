@@ -41,7 +41,7 @@ __all__= ['DTYPE', 'get_dtype', 'get_yastn_dtype',
     'nvtx', 'cuda_is_available', 'get_device', 'is_cpu_device', 'move_to',
     'grad', 'requires_grad_', 'requires_grad', 'detach', 'detach_', 'clone', 'copy', 'checkpoint',
     'random_seed', 'randint',
-    'to_numpy', 'get_shape', 'get_size', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
+    'to_numpy', 'get_shape', 'get_size', 'get_strides', 'is_contiguous', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
     'imag', 'max_abs', 'maximum', 'norm_matrix', 'delete', 'insert',
     'expm', 'first_element', 'item', 'sum_elements', 'norm', 'entropy',
     'zeros', 'ones', 'rand', 'to_tensor', 'to_mask', 'square_matrix_from_dict',
@@ -137,6 +137,14 @@ def get_shape(x):
 
 def get_size(x):
     return x.numel()
+
+
+def get_strides(x):
+    return x.stride()
+
+
+def is_contiguous(x):
+    return x.is_contiguous()
 
 
 def diag_create(x, p=0):
