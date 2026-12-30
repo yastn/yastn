@@ -92,7 +92,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     sgn = t / t_out if t_out > 0 else 0
     tau = t_out  # initial quess for a time-step
     gamma, delta = 0.8, 1.2  # Safety factors
-    V, H = None, None  # reset Krylov space
+    space = None  # reset Krylov space
     ncv_old, tau_old, omega = None, None, None
     reject, order_computed, ncv_computed = False, False, False
     info = {'ncv': ncv, 'error': 0., 'krylov_steps': 0, 'steps': 0}
@@ -110,10 +110,13 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         v = v / normv
 
     while t_now < t_out:
-        if V is None:
-            V = [v]
-        V, H, happy, m, nf = _expand(f, 0., ncv, hermitian, V, H, tol_rel=tol_happy, **kwargs)
-        info['krylov_steps'] += nf
+        if space is None:
+            space = _KrylovSpace([v], hermitian, **kwargs)
+        while space.m < ncv and not space.happy:
+            w = f(space.V[-1])
+            info['krylov_steps'] += 1
+            space.add(w, threshold=tol_happy * w.norm())
+        H, happy, m = space.H, space.happy, space.m
         if happy:
             tau = t_out - t_now
             h = 0
@@ -177,7 +180,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
 
         if omega <= delta:  # Check error against target
             coeffs = F[:m, 0] if happy else [*F[:m, 0], F[m - 1, m] * h]
-            v = _combine(V, coeffs, **kwargs)
+            v = _combine(space.V, coeffs, **kwargs)
             normt = v.norm()  # not normF, as Lanczos vectors can lose orthogonality
             normv = normv * normt
             log_scale = log_scale + tau * shift
@@ -185,7 +188,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             t_now += tau
             info['steps'] += 1
             info['error'] += err
-            V, H, reject = None, None, False
+            space, reject = None, False
         else:
             reject = True
             H[(m, m - 1)] = h
@@ -284,16 +287,18 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
         raise YastnError('Initial vector v0 of eigs should be nonzero.')
 
     backend = v0.config.backend
-    V, H, happy = [v0 / normv], None, False
     # Lanczos vectors lose orthogonality when an eigenvalue converges, which gives its copies among further eigenvalues.
     # For k = 1 it affects mostly the norm of the eigenvector, corrected below, and Lanczos iterations are faster.
     lanczos = hermitian and not restarted and k == 1
+    space = _KrylovSpace([v0 / normv], lanczos, **kwargs)
     steps, restarts = 0, 0
     while True:
-        V, H, happy, m, nf = _expand(f, tol, ncv, lanczos, V, H, **kwargs)
-        steps += nf
-        T = backend.square_matrix_from_dict(H, m)
-        beta = 0. if happy else H[(m, m - 1)]
+        while space.m < ncv and not space.happy:
+            space.add(f(space.V[-1]), threshold=tol)
+            steps += 1
+        m = space.m
+        T = backend.square_matrix_from_dict(space.H, m)
+        beta = 0. if space.happy else space.H[(m, m - 1)]
         if hermitian and not lanczos:
             T = (T + backend.conj(T).T) / 2
         val, vr = _ritz(T, which, hermitian, backend)
@@ -301,12 +306,13 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
         if not (restarted or return_info):
             break
         residuals, converged = _residuals(val, vr, beta, kk, tol)
-        if not restarted or converged or happy or restarts + 1 >= maxiter:
+        if not restarted or converged or space.happy or restarts + 1 >= maxiter:
             break
-        V, H = _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs)
+        V, H = _thick_restart(space.V, T, beta, val, vr, k, hermitian, backend, **kwargs)
+        space = _KrylovSpace(V, lanczos, H, **kwargs)
         restarts += 1
 
-    Y = [_combine(V, vr[:, it], **kwargs) for it in range(kk)]
+    Y = [_combine(space.V, vr[:, it], **kwargs) for it in range(kk)]
     if lanczos:
         Y = [y / y.norm() for y in Y]
     if not return_info:
@@ -327,49 +333,50 @@ def _check_vector(name, v):
         raise YastnError(f"{name}: a vector should have all members of yastn.KrylovVector; got {type(v).__name__}.")
 
 
-def _expand(f, tol, ncv, hermitian, V, H=None, tol_rel=0., **kwargs):
+class _KrylovSpace:
     """
-    Expand the Krylov space V (with projected matrix H) up to ``ncv`` vectors, or until it is invariant under f,
-    i.e., the norm of the next residual vector is not above ``tol``, or ``tol_rel`` relative to the norm of f(V[-1])
-    (happy breakdown).
+    Krylov space, expanded by one vector at a time. The solver executes f, and decides when to stop.
 
-    With ``hermitian=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with two passes
+    ``V`` is the list of orthonormal vectors, ``H`` the projected matrix as a dict of backend scalars,
+    and ``m`` the dimension of the space. ``V`` has also the direction of the next residual vector, ``V[m]``, with
+    the coupling ``H[(m, m - 1)]``; unless ``happy``, i.e., the space is invariant under f (happy breakdown).
+
+    With ``lanczos=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with two passes
     of Gram-Schmidt orthogonalization against all vectors in ``V``, keeping ``V`` orthonormal to machine precision.
-
-    Returns V, H, happy, the dimension m of the Krylov space (without a happy breakdown, the last vector of V
-    is the next residual direction), and the number of executions of f.
     """
-    if H is None:
-        H = {}
-    lenV, happy = len(V), False
-    for j in range(lenV - 1, ncv):
-        w = f(V[-1])
-        threshold = max(tol, tol_rel * w.norm()) if tol_rel > 0 else tol
-        if not hermitian:  # Arnoldi; a single Gram-Schmidt pass loses orthogonality for a spectrum of f far from zero
+
+    def __init__(self, V, lanczos, H=None, **kwargs):
+        self.V, self.H = V, {} if H is None else H
+        self.m, self.happy = len(V) - 1, False
+        self.lanczos, self.kwargs = lanczos, kwargs
+
+    def add(self, w, threshold):
+        """ Expand the space using w = f(V[-1]); it is invariant if the norm of the next vector is not above threshold. """
+        V, H, j = self.V, self.H, self.m
+        if self.lanczos:
+            H[(j, j)] = V[j].vdot(w)
+            if j == 0:
+                w = w.add(V[j], amplitudes=[1, -H[(j, j)]], **self.kwargs)
+            else:
+                H[(j - 1, j)] = H[(j, j - 1)]
+                w = w.add(V[j - 1], V[j], amplitudes=[1, -H[(j - 1, j)], -H[(j, j)]], **self.kwargs)
+        else:  # Arnoldi; a single Gram-Schmidt pass loses orthogonality for a spectrum of f far from zero
             for npass in range(2):
                 amplitudes = [1]
                 for i in range(j + 1):
                     hi = V[i].vdot(w)
                     H[(i, j)] = hi if npass == 0 else H[(i, j)] + hi
                     amplitudes.append(-hi)
-                w = w.add(*V, amplitudes=amplitudes, **kwargs)
-        else:  # Lanczos
-            H[(j, j)] = V[j].vdot(w)
-            if j == 0:
-                w = w.add(V[j], amplitudes=[1, -H[(j, j)]], **kwargs)
-            else:
-                H[(j - 1, j)] = H[(j, j - 1)]
-                w = w.add(V[j - 1], V[j], amplitudes=[1, -H[(j - 1, j)], -H[(j, j)]], **kwargs)
-        H[(j + 1, j)] = w.norm()
-        if not H[(j + 1, j)] < float('inf'):  # also True for nan
+                w = w.add(*V, amplitudes=amplitudes, **self.kwargs)
+        normw = w.norm()
+        if not normw < float('inf'):  # also True for nan
             raise YastnError("Krylov space: initial vector v, or the result of f(v), contains nan or inf.")
-        if H[(j + 1, j)] <= threshold:
-            happy = True
-            H.pop((j + 1, j))
-            break
-        V.append(w / H[(j + 1, j)])
-    m = len(V) if happy else len(V) - 1
-    return V, H, happy, m, len(V) - lenV + happy
+        self.m += 1
+        if normw <= threshold:
+            self.happy = True
+        else:
+            H[(j + 1, j)] = normw
+            V.append(w / normw)
 
 
 def _combine(V, coeffs, **kwargs):
@@ -547,30 +554,31 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
     residuals = [normr.item()]
     normf = 0.  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
     while normr > target and cycles < maxiter and not stagnated:
-        Q, H, happy = [r / normr], None, False
+        space = _KrylovSpace([r / normr], False, **kwargs)
         # Estimate of the residual of the projected problem, normr / |u|, where u spans the left null space of
         # (m + 1) x m matrix H. It is updated with each column of H; u is kept normalized.
         u, estimate = [1.], residuals[-1]
-        while len(Q) <= ncv and not happy and estimate > target:
-            w = f(Q[-1])
+        while space.m < ncv and not space.happy and estimate > target:
+            w = f(space.V[-1])
             steps += 1
             if normf == 0:
                 normf = w.norm().item()
-            Q, H, happy, m, _ = _expand(lambda _: w, tol * normf, len(Q), False, Q, H, **kwargs)
-            column = [H[(i, m - 1)].item() for i in range(m)]
+            space.add(w, threshold=tol * normf)
+            m = space.m
+            column = [space.H[(i, m - 1)].item() for i in range(m)]
             normf = max(normf, *map(abs, column))
-            if not happy:
-                beta = H[(m, m - 1)].item()
+            if not space.happy:
+                beta = space.H[(m, m - 1)].item()
                 normf = max(normf, beta)
                 last = -sum(ui * hi for ui, hi in zip(u, column)) / beta
                 normu = (1 + abs(last) ** 2) ** 0.5
                 u = [ui / normu for ui in u] + [last / normu]
                 estimate = estimate / normu
         # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
-        rows = m if happy else m + 1
-        T = backend.square_matrix_from_dict(H, rows)[:rows, :m]
+        rows = m if space.happy else m + 1
+        T = backend.square_matrix_from_dict(space.H, rows)[:rows, :m]
         y = backend.pinv(T, rcond=pinv_tol)[:, 0] * normr  # normr keeps the dependence on b for autograd
-        x_new = _combine(Q, y, **kwargs) if x is None else _combine([x, *Q], [1, *y], **kwargs)
+        x_new = _combine(space.V, y, **kwargs) if x is None else _combine([x, *space.V], [1, *y], **kwargs)
         r_new, normr_new = residual(x_new)
         steps += 1
         cycles += 1
