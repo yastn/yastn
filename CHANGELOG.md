@@ -1,3 +1,9 @@
+30-12-2026
+- `yastn.lin_solver` stops expanding the Krylov space when the estimated residual is below `tol`, and executes `f` fewer times.
+  The initial guess is optional (`v0=None`, a zero vector). New argument `stagnation` stops restarts that do not reduce the residual enough.
+  `info` has new fields `residuals` and `stagnated`.
+
+
 29-12-2026
 - new `yastn.KrylovVector` (a `typing.Protocol`) states what `yastn.expmv`, `yastn.eigs`, and `yastn.lin_solver` need
   from a vector; other objects raise `YastnError`.

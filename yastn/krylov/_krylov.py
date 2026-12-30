@@ -327,7 +327,7 @@ def _check_vector(name, v):
 def _expand(f, tol, ncv, hermitian, V, H=None, **kwargs):
     """
     Expand the Krylov space V (with projected matrix H) up to ``ncv`` vectors, or until it is invariant under f,
-    i.e., the norm of the next residual vector is below ``tol`` (happy breakdown).
+    i.e., the norm of the next residual vector is not above ``tol`` (happy breakdown).
 
     With ``hermitian=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with two passes
     of Gram-Schmidt orthogonalization against all vectors in ``V``, keeping ``V`` orthonormal to machine precision.
@@ -358,7 +358,7 @@ def _expand(f, tol, ncv, hermitian, V, H=None, **kwargs):
         H[(j + 1, j)] = w.norm()
         if not H[(j + 1, j)] < float('inf'):  # also True for nan
             raise YastnError("Krylov space: initial vector v, or the result of f(v), contains nan or inf.")
-        if H[(j + 1, j)] < tol:
+        if H[(j + 1, j)] <= tol:
             happy = True
             H.pop((j + 1, j))
             break
@@ -430,35 +430,37 @@ def _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs):
     return [_combine(V, Q[:, i], **kwargs) for i in range(p)] + [V[m]], H
 
 
-def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, maxiter=None, return_info=False,
-               **kwargs) -> tuple[Vector, Number] | tuple[Vector, Number, dict]:
+def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, maxiter=None, return_info=False,
+               stagnation=0., **kwargs) -> tuple[Vector, Number] | tuple[Vector, Number, dict]:
     r"""
     Search for solution of the linear equation ``f(x) = b``, where ``x`` is estimated vector and ``f(x)`` is matrix-vector operation.
 
     The residual is minimized in the Krylov space spanned by the residual of the initial guess (GMRES),
     with the projected least-squares problem solved by pseudoinverse [1].
-    With ``maxiter`` larger than 1, the Krylov space is restarted from the current residual (restarted GMRES)
-    until the residual is below ``tol`` relative to the norm of ``b``.
+    The Krylov space is expanded until the estimated residual is below ``tol`` relative to the norm of ``b``,
+    or up to ``ncv`` vectors. In the latter case, for ``maxiter`` larger than 1, a new Krylov space is started
+    from the current residual (restarted GMRES).
+    There are at most ``maxiter * (ncv + 1)`` executions of ``f``, plus one if ``v0`` is given.
 
     Ref.[1] https://www.math.iit.edu/~fass/577_ch4_app.pdf
 
     Parameters
     ----------
         f: function
-            define an action of a 'square matrix' on the 'vector' ``v0``.
-            ``f(v0)`` should preserve the signature of ``v0``.
+            define an action of a 'square matrix' on a 'vector'.
+            ``f(v)`` should preserve the signature of ``v``.
 
         b: vector
             free term for the linear equation.
 
-        v0: vector
-            Initial guess.
+        v0: vector | None
+            Initial guess. The default is ``None``, i.e., a zero vector, for which ``f`` is not executed.
 
         ncv: int
-            Dimension of the employed Krylov space. The default is 10.
+            Maximal dimension of the employed Krylov space. The default is 10.
 
         tol: float
-            Target residual :math:`\|f(x) - b\| \leq tol \|b\|` for restarts.
+            Target residual :math:`\|f(x) - b\| \leq tol \|b\|`.
             The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``
             relative to the estimated norm of ``f``; the solution in that space is then exact up to ``pinv_tol``.
             The default is ``1e-13``.
@@ -478,14 +480,20 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
 
         return_info: bool
             If ``True``, returns ``(vf, res, info)``, where ``info`` is a dict with fields
-            ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``,
-            including one to estimate its norm), and ``converged`` (whether the residual is below the target
-            given by ``tol``).
+            ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``),
+            ``residuals`` (list of norms of the residual vector: for the initial guess, and after each Krylov space,
+            also if its solution is rejected), ``converged`` (whether the residual is below the target given by ``tol``),
+            and ``stagnated`` (whether it is not, and the last Krylov space did not reduce it enough, see ``stagnation``).
+
+        stagnation: float
+            Restarts stop also if a Krylov space reduces the norm of the residual by no more than this fraction,
+            a number in the range [0, 1). For the default ``0.``, they stop if the residual does not decrease.
 
     Returns
     -------
         vf: vector
-            Approximation of ``v`` in ``f(v) = b`` problem; ``v0`` itself if its residual is already below the target.
+            Approximation of ``v`` in ``f(v) = b`` problem; ``v0`` itself if its residual is already below the target,
+            or if it is not reduced in the Krylov space.
 
         res: scalar
             Norm of the residual vector ``r = norm(f(vf) - b)``, as a backend scalar (it carries autograd);
@@ -495,39 +503,65 @@ def lin_solver(f, b, v0, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, max
             Only if ``return_info``, see above.
     """
     _check_vector('lin_solver', b)
-    _check_vector('lin_solver', v0)
+    if v0 is not None:
+        _check_vector('lin_solver', v0)
     _check_maxiter('lin_solver', maxiter)
-    backend = v0.config.backend
+    if ncv < 1:
+        raise YastnError("lin_solver: ncv should be a positive integer.")
+    if not 0 <= stagnation < 1:
+        raise YastnError("lin_solver: stagnation should be in the range [0, 1).")
+    backend = b.config.backend
     maxiter = 1 if maxiter is None else maxiter
     target = tol * b.norm().item()
 
-    x, steps, cycles = v0, 0, 0
-    normf = None  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
-    while True:
-        r = b.add(f(x), amplitudes=[1, -1], **kwargs)
+    def residual(x):
+        """ Residual vector and its norm; x = None is a zero vector. """
+        r = b if x is None else b.add(f(x), amplitudes=[1, -1], **kwargs)
         normr = r.norm()
-        steps += 1
         if not normr < float('inf'):  # also True for nan
             raise YastnError("lin_solver: b, v0, or the result of f contains nan or inf.")
-        if normr <= target or cycles >= maxiter:
-            break
-        Q = [r / normr]
-        if normf is None:
-            normf = f(Q[0]).norm().item()
+        return r, normr
+
+    x, steps, cycles, stagnated = v0, 0 if v0 is None else 1, 0, False
+    r, normr = residual(x)
+    residuals = [normr.item()]
+    normf = 0.  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
+    while normr > target and cycles < maxiter and not stagnated:
+        Q, H, happy = [r / normr], None, False
+        # Estimate of the residual of the projected problem, normr / |u|, where u spans the left null space of
+        # (m + 1) x m matrix H. It is updated with each column of H; u is kept normalized.
+        u, estimate = [1.], residuals[-1]
+        while len(Q) <= ncv and not happy and estimate > target:
+            w = f(Q[-1])
             steps += 1
-        tol_happy = tol * normf if normf > 0 else tol
-        Q, H, happy, m, nf = _expand(f, tol_happy, ncv, False, Q, **kwargs)
-        steps += nf
-        normf = max(normf, max(abs(h).item() for h in H.values()))
+            if normf == 0:
+                normf = w.norm().item()
+            Q, H, happy, m, _ = _expand(lambda _: w, tol * normf, len(Q), False, Q, H, **kwargs)
+            column = [H[(i, m - 1)].item() for i in range(m)]
+            normf = max(normf, *map(abs, column))
+            if not happy:
+                beta = H[(m, m - 1)].item()
+                normf = max(normf, beta)
+                last = -sum(ui * hi for ui, hi in zip(u, column)) / beta
+                normu = (1 + abs(last) ** 2) ** 0.5
+                u = [ui / normu for ui in u] + [last / normu]
+                estimate = estimate / normu
         # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
         rows = m if happy else m + 1
         T = backend.square_matrix_from_dict(H, rows)[:rows, :m]
-        e1 = backend.to_tensor([1] + [0] * (rows - 1), dtype='complex128' if backend.is_complex(T) else 'float64',
-                               device=backend.get_device(T))
-        y = backend.pinv(T, rcond=pinv_tol) @ (normr * e1)  # normr keeps the dependence on b for autograd
-        x = _combine([x, *Q], [1, *y], **kwargs)
+        y = backend.pinv(T, rcond=pinv_tol)[:, 0] * normr  # normr keeps the dependence on b for autograd
+        x_new = _combine(Q, y, **kwargs) if x is None else _combine([x, *Q], [1, *y], **kwargs)
+        r_new, normr_new = residual(x_new)
+        steps += 1
         cycles += 1
+        residuals.append(normr_new.item())
+        stagnated = residuals[-1] > target and residuals[-1] >= (1 - stagnation) * normr.item()
+        if normr_new < normr:
+            x, r, normr = x_new, r_new, normr_new
+    if x is None:
+        x = b * 0
     if not return_info:
         return x, normr
-    info = {'restarts': max(cycles - 1, 0), 'krylov_steps': steps, 'converged': normr.item() <= target}
+    info = {'restarts': max(cycles - 1, 0), 'krylov_steps': steps, 'residuals': residuals,
+            'converged': normr.item() <= target, 'stagnated': stagnated}
     return x, normr, info

@@ -23,6 +23,12 @@ The exception is :meth:`yastn.svds`, which decomposes a :class:`yastn.Tensor`.
 .. autofunction:: yastn.svds
 .. autofunction:: yastn.lin_solver
 
+A vector of another kind can be wrapped as a :class:`yastn.Tensor` with :meth:`yastn.Tensor.from_raw_tensor`.
+In the following example, a complex array is mapped to a real vector, as the operator is linear only for real coefficients.
+
+.. literalinclude:: /../../tests/tensor/test_lin_solver.py
+    :pyobject: test_lin_solver_real_linear
+
 Other libraries
 ---------------
 With *NumPy* backend, it is possible to link to algorithms in

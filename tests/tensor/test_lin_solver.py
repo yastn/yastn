@@ -108,13 +108,146 @@ def test_hermitian_and_restarts(config_kwargs):
     aw = 0.1 * a / 40 ** 0.5  # well conditioned 1 + aw
     f = lambda x: x + aw @ x
     _, res0, info0 = yastn.lin_solver(f, b, 0 * b, ncv=6, return_info=True)
-    assert info0['restarts'] == 0 and info0['krylov_steps'] == 9 and not info0['converged']  # 1 + 1 + 6 + 1
+    assert info0['restarts'] == 0 and info0['krylov_steps'] == 8 and not info0['converged']  # 1 + 6 + 1
     x, res, info = yastn.lin_solver(f, b, 0 * b, ncv=6, maxiter=20, tol=1e-13, return_info=True)
     assert info['converged'] and info['restarts'] > 0 and res < 1e-13 * b.norm() < res0
     assert (f(x) - b).norm() < 1e-12 * b.norm()
+    assert len(info['residuals']) == info['restarts'] + 2 and not info['stagnated']
+    assert abs(info['residuals'][0] - b.norm()) < 1e-12 * b.norm() and info['residuals'][-1] == res
     #
-    with pytest.raises(yastn.YastnError, match="maxiter should be"):
+    with pytest.raises(yastn.YastnError, match="lin_solver: maxiter should be"):
         yastn.lin_solver(f, b, 0 * b, maxiter=0)
+    with pytest.raises(yastn.YastnError, match="lin_solver: ncv should be"):
+        yastn.lin_solver(f, b, 0 * b, ncv=0)
+    for stagnation in (-0.1, 1., float('nan')):
+        with pytest.raises(yastn.YastnError, match="lin_solver: stagnation should be"):
+            yastn.lin_solver(f, b, 0 * b, stagnation=stagnation)
+
+
+def test_lin_solver_early_stopping(config_kwargs):
+    """ The Krylov space is expanded only until the target residual is reached; v0=None saves one execution of f. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=-1, t=(-1, 0, 1), D=(20, 40, 20))
+    b = yastn.randC(config=config, legs=[leg])
+    a = yastn.randC(config=config, legs=[leg, leg.conj()])
+    calls = []
+
+    def f(x):  # well conditioned
+        calls.append(1)
+        return x + (0.4 / 40 ** 0.5) * (a @ x)
+
+    solutions = []
+    for v0, extra in ((None, 1), (0 * b, 2)):  # extra executions for the residuals at the end, and of v0
+        for tol in (1e-4, 1e-8):
+            calls.clear()
+            x, res, info = yastn.lin_solver(f, b, v0, ncv=60, tol=tol, return_info=True)
+            assert info['krylov_steps'] == len(calls) < 50
+            assert info['converged'] and info['restarts'] == 0
+            assert res <= tol * b.norm() and abs((f(x) - b).norm() - res) < 1e-12 * b.norm()
+            # one Krylov vector less is not sufficient
+            _, res1, info1 = yastn.lin_solver(f, b, v0, ncv=info['krylov_steps'] - extra - 1, tol=tol, return_info=True)
+            assert res1 > tol * b.norm() and not info1['converged']
+            solutions.append((x, info['krylov_steps']))
+    for (x, steps), (x0, steps0) in zip(solutions[:2], solutions[2:]):
+        assert (x - x0).norm() < 1e-12 * x0.norm() and steps0 == steps + 1
+    #
+    # positive definite operator; terms in the recurrence for the estimated residual cancel each other
+    diag = yastn.Tensor(config=config, s=(-1, 1))
+    diag.set_block(ts=(0, 0), val=np.diag(np.linspace(0.1, 1, 40)), Ds=(40, 40))
+    ones = yastn.ones(config=config, s=(-1,), t=(0,), D=(40,))
+    _, _, info = yastn.lin_solver(lambda x: diag @ x, ones, ncv=40, tol=1e-8, return_info=True)
+    assert info['converged'] and info['krylov_steps'] < 35
+    #
+    # upper bound on the number of executions
+    calls.clear()
+    yastn.lin_solver(f, b, ncv=3, maxiter=2, tol=1e-12)
+    assert len(calls) == 2 * (3 + 1)
+    #
+    # b = 0; f is not executed
+    calls.clear()
+    x, res, info = yastn.lin_solver(f, 0 * b, return_info=True)
+    assert x.norm() == 0 and res == 0 and info['converged'] and len(calls) == 0
+
+
+def test_lin_solver_stagnation(config_kwargs):
+    """ Restarts stop if the residual does not decrease enough; the best solution is returned. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 12
+    shift = yastn.Tensor(config=config, s=(-1, 1))
+    shift.set_block(val=np.roll(np.eye(D), 1, axis=0), Ds=(D, D))
+    unit = yastn.Tensor(config=config, s=(-1,))
+    unit.set_block(val=np.eye(D)[0], Ds=(D,))
+    #
+    # residual of GMRES for a cyclic shift does not decrease until the full space is spanned
+    v0 = 0 * unit
+    x, res, info = yastn.lin_solver(lambda x: shift @ x, unit, v0, ncv=D - 2, maxiter=10, return_info=True)
+    assert info['stagnated'] and not info['converged'] and info['restarts'] == 0
+    assert res == 1 and info['residuals'] == [1, 1] and x is v0
+    x, res = yastn.lin_solver(lambda x: shift @ x, unit, ncv=D - 2, maxiter=10)
+    assert res == 1 and x.norm() == 0
+    x, res, info = yastn.lin_solver(lambda x: shift @ x, unit, ncv=D, maxiter=10, return_info=True)
+    assert info['converged'] and not info['stagnated'] and res < errtol
+    #
+    # slow convergence: positive definite diagonal operator with a small ncv
+    diag = yastn.Tensor(config=config, s=(-1, 1))
+    diag.set_block(val=np.diag(np.linspace(0.01, 1, 40)), Ds=(40, 40))
+    b = yastn.ones(config=config, s=(-1,), D=(40,))
+    f = lambda x: diag @ x
+    x, res, info = yastn.lin_solver(f, b, ncv=2, maxiter=20, return_info=True)
+    assert info['restarts'] == 19 and not info['stagnated'] and not info['converged']
+    x, res, info = yastn.lin_solver(f, b, ncv=2, maxiter=20, stagnation=0.5, return_info=True)
+    residuals = info['residuals']
+    assert info['restarts'] < 19 and info['stagnated'] and not info['converged']
+    assert all(r1 < 0.5 * r0 for r0, r1 in zip(residuals[:-2], residuals[1:-1]))
+    assert 0.5 * residuals[-2] <= residuals[-1] < residuals[-2]
+    assert res == residuals[-1] and abs((f(x) - b).norm() - res) < errtol  # the last solution is still the best one
+    #
+    # convergence has priority over stagnation
+    tol = 1.01 * residuals[1] / residuals[0]
+    _, _, info = yastn.lin_solver(f, b, ncv=2, maxiter=20, tol=tol, stagnation=0.999, return_info=True)
+    assert info['converged'] and not info['stagnated']
+
+
+@pytest.mark.parametrize("dtype", ['float32', 'complex64'])
+def test_lin_solver_single_precision(config_kwargs, dtype):
+    """ Single precision is supported, and kept in the solution. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=-1, t=(0, 1), D=(10, 10))
+    a = yastn.rand(config=config, legs=[leg, leg.conj()], dtype=dtype)
+    b = yastn.rand(config=config, legs=[leg], dtype=dtype)
+    f = lambda x: 10 * x + a @ x
+    for v0 in (None, b):
+        x, res, info = yastn.lin_solver(f, b, v0, ncv=5, maxiter=10, tol=1e-5, return_info=True)
+        assert x.yastn_dtype == dtype and info['converged']
+        assert res < 1e-5 * b.norm() and (f(x) - b).norm() < 2e-5 * b.norm()
+
+
+def test_lin_solver_real_linear(config_kwargs):
+    """
+    Solve x + A @ conj(x) = b for arrays of the backend (NumPy or PyTorch).
+    The operator is linear only for real coefficients, so real and imaginary parts of x form a real vector.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 10
+    A = 0.1 * yastn.randC(config=config, s=(1, -1), D=(D, D)).to_raw_tensor()
+    b = yastn.randC(config=config, s=(1,), D=(D,)).to_raw_tensor()
+
+    def to_vector(x):
+        data = config.backend.concatenate((x.real, x.imag), axis=0)
+        return yastn.Tensor.from_raw_tensor(data, config)
+
+    def from_vector(v):
+        data = v.to_raw_tensor()
+        return data[:D] + 1j * data[D:]
+
+    def f(v):
+        x = from_vector(v)
+        return to_vector(x + A @ x.conj())
+
+    v, res = yastn.lin_solver(f, to_vector(b), ncv=2 * D, tol=1e-10)
+    x = from_vector(v)
+    assert res < 1e-10 * to_vector(b).norm()
+    assert abs(x + A @ x.conj() - b).max() < 1e-9
 
 
 def test_lin_solver_not_finite(config_kwargs):
@@ -151,18 +284,28 @@ def test_lin_solver_scale_invariance(config_kwargs):
 
 @torch_test
 def test_lin_solver_autograd(config_kwargs):
-    """ Gradient of the norm of the solution with respect to b. """
+    """ Gradient of the norm of the solution with respect to b and to the operator. """
     config = yastn.make_config(sym='none', **config_kwargs)
     config.backend.random_seed(seed=0)
-    a = yastn.rand(config, s=(-1, 1), D=[6, 6])
-    b = yastn.rand(config, s=(-1,), D=[6])
-    b.requires_grad_(True)
-    x, _ = yastn.lin_solver(lambda z: a @ z, b, 0 * b.detach(), ncv=6)
-    x.norm().backward()
-    an, bn = a.to_numpy(), b.detach().to_numpy()
-    xn = np.linalg.solve(an, bn)
-    gref = np.linalg.solve(an.T, xn / np.linalg.norm(xn))  # d|x|/db = A^{-T} x / |x|
-    assert np.linalg.norm(b.grad().to_numpy() - gref) < 1e-10 * np.linalg.norm(gref)
+    # full Krylov space; and, for a well-conditioned operator, a smaller one that is sufficient for tol, also with a restart
+    for scale, D, opts, tol in ((0, 6, {'v0': 0, 'ncv': 6}, 1e-10),
+                                (20, 40, {'ncv': 40, 'tol': 1e-10}, 1e-8),
+                                (20, 40, {'ncv': 6, 'tol': 1e-10, 'maxiter': 10}, 1e-8)):
+        a = yastn.rand(config, s=(-1, 1), D=[D, D])
+        b = yastn.rand(config, s=(-1,), D=[D])
+        a.requires_grad_(True)
+        b.requires_grad_(True)
+        if 'v0' in opts:
+            opts['v0'] = 0 * b.detach()
+        x, _, info = yastn.lin_solver(lambda z: scale * z + a @ z, b, return_info=True, **opts)
+        assert D == 6 or info['krylov_steps'] < 25
+        assert ('maxiter' in opts) == (info['restarts'] > 0)
+        x.norm().backward()
+        an, bn = scale * np.eye(D) + a.detach().to_numpy(), b.detach().to_numpy()
+        xn = np.linalg.solve(an, bn)
+        gref = np.linalg.solve(an.T, xn / np.linalg.norm(xn))  # d|x|/db = A^{-T} x / |x|
+        assert np.linalg.norm(b.grad().to_numpy() - gref) < tol * np.linalg.norm(gref)
+        assert np.linalg.norm(a.grad().to_numpy() + np.outer(gref, xn)) < tol * np.linalg.norm(gref) * np.linalg.norm(xn)
 
 
 if __name__ == '__main__':
