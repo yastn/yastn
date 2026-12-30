@@ -242,6 +242,45 @@ def test_expmv_error_estimate(config_kwargs, dtype, tols, ncv_max, hermitian):
                     assert info['converged']
 
 
+@pytest.mark.parametrize("tol", [1e-6, 1e-10])
+@pytest.mark.parametrize("ncv_max", [None, 12])
+def test_expmv_decreasing_norm(config_kwargs, ncv_max, tol):
+    """ The error is relative to the norm of the result, also if it is much smaller than the norm of v (non-normal f). """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    # Two chains, both decaying with rate g. The first one is driven by the second one, so that <v|f|v> = 0,
+    # and the decay is not included in the shift by <v|f|v>, used in expmv.
+    D, g, t = 30, 10., 2.
+    An = np.diag([-g] * (2 * D)) + np.diag([2 * g] * D, D)
+    for chain in (range(D - 1), range(D, 2 * D - 1)):
+        for i in chain:
+            An[i, i + 1] = An[i + 1, i] = 0.5
+    vn = np.zeros(2 * D)
+    vn[[0, D]] = 1
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=An.shape, val=An)
+    v = yastn.Tensor(config=config, s=(-1,))
+    v.set_block(Ds=vn.shape, val=vn)
+    wn = scipy.linalg.expm(t * An) @ vn
+    assert np.linalg.norm(wn) < 1e-6 * np.linalg.norm(vn)
+    out, info = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv_max=ncv_max, return_info=True)
+    error = np.linalg.norm(out.to_numpy() - wn) / np.linalg.norm(wn)
+    assert error < tol and error < info['error']
+
+
+@pytest.mark.parametrize("t", [0.1, -0.1, 0.1j])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_correction(config_kwargs, t, hermitian):
+    """ The result includes the leading contribution of the next Krylov vector, outside of the Krylov space. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    # Krylov vectors are consecutive sites of the chain
+    A, v, An = tridiagonal(config, np.zeros(10), np.ones(9))
+    wn = scipy.linalg.expm(t * An)[:, 0]
+    for m in (2, 3, 4):
+        out, info = yastn.expmv(lambda x: A @ x, v, t, tol=1., ncv=m, ncv_max=m, hermitian=hermitian, return_info=True)
+        assert info['steps'] == 1 and info['ncv'] == m
+        assert abs(out.to_numpy()[m] / wn[m] - 1) < 0.01
+
+
 def test_backend_expm(config_kwargs):
     """
     Exponent of a tridiagonal matrix; its smallest elements are used to estimate the error in expmv.

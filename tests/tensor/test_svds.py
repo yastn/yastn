@@ -473,7 +473,7 @@ def test_svds_single_precision(config_kwargs, dtype, scale):
 
 
 @torch_test
-@pytest.mark.parametrize("ncv_max", [None, 8])
+@pytest.mark.parametrize("ncv_max", [None, 5])
 def test_svds_autograd(config_kwargs, ncv_max):
     """ Gradient of the sum of leading singular values with respect to the matrix, also with restarts. """
     config = yastn.make_config(sym='none', **config_kwargs)
