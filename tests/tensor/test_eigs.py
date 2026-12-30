@@ -276,6 +276,28 @@ def test_eigs_ncv_max(config_kwargs, k, hermitian, tol=1e-8):
     assert not info['converged'] and info['restarts'] == 1 and info['ncv'] == 6
 
 
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.")
+@pytest.mark.parametrize("maxiter", [None, 10])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_eigs_autograd(config_kwargs, hermitian, maxiter):
+    """ Gradient of the smallest eigenvalue of a symmetric matrix; it is the projector on the eigenvector. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 20
+    U = np.linalg.qr(rng.normal(size=(D, D)))[0]
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=U @ np.diag([-3, *np.linspace(-1, 1, D - 1)]) @ U.T)
+    v0 = yastn.Tensor(config=config, s=(-1,))
+    v0.set_block(Ds=(D,), val=rng.normal(size=D))
+    A.requires_grad_(True)
+    opts = {'ncv': 3, 'ncv_max': 8 if maxiter else 19, 'maxiter': maxiter, 'tol': 1e-10}
+    (val,), _, info = yastn.eigs(lambda x: A @ x, v0, hermitian=hermitian, return_info=True, **opts)
+    assert info['converged'] and (info['restarts'] > 0) == (maxiter is not None)
+    val.real.backward()
+    grad = A.grad().to_numpy()
+    assert np.allclose(grad, np.outer(U[:, 0], U[:, 0]), rtol=0, atol=1e-6)
+
+
 def test_eigs_raise(config_kwargs):
     config = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config, s=1, t=(0,), D=(4,))
