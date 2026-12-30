@@ -138,26 +138,33 @@ def test_expmv_new_blocks(config_kwargs, hermitian, tol=1e-10):
     assert out.size > 10  # more blocks than v, and than the default ncv
 
 
-def test_expmv_weak_coupling(config_kwargs, tol=1e-6):
+@pytest.mark.parametrize("hermitian", [True, False])
+@pytest.mark.parametrize("t, coupling", [(30., 1e-7), (10., 1e-7), (60., 1e-9), (30j, 1e-7)])
+def test_expmv_weak_coupling(config_kwargs, t, coupling, hermitian, tol=1e-6):
     """
-    v is weakly coupled (1e-7) to the rest of the space, where the evolution in real time t=30 grows.
-    Regression test: the residual below tol was taken as a happy breakdown, neglected over the whole time t.
+    v is an eigenvector, weakly coupled to the rest of the space, which can grow faster during the evolution.
+    Regression test: the growth of the neglected part was not included in the error, and a residual below tol was taken
+    as a happy breakdown, neglected over the whole time t.
     """
     config = yastn.make_config(sym='none', **config_kwargs)
-    rng = np.random.default_rng(0)
-    D, t = 40, 30.
-    X = rng.normal(size=(D, D))
-    Hn = (X + X.T) / (2 * D ** 0.5)
-    Hn[0, :], Hn[:, 0] = 0, 0
-    Hn[0, 0] = 1.
-    Hn[0, 1:] = Hn[1:, 0] = 1e-7 * rng.normal(size=D - 1) / D ** 0.5
-    A = yastn.Tensor(config=config, s=(-1, 1))
-    A.set_block(Ds=(D, D), val=Hn)
-    v = yastn.Tensor(config=config, s=(-1,))
-    v.set_block(Ds=(D,), val=np.eye(D)[0])
-    out = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=5, hermitian=True)
-    wn = scipy.linalg.expm(t * Hn)[:, 0]
-    assert np.linalg.norm(out.to_numpy() - wn) < tol * np.linalg.norm(wn)
+    D = 40
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        Hn = rng.normal(size=(D, D)) / (2 * D) ** 0.5
+        if hermitian:
+            Hn = (Hn + Hn.T) / 2 ** 0.5
+        Hn[0, :], Hn[:, 0] = 0, 0
+        Hn[0, 0] = 1.
+        Hn[0, 1:] = Hn[1:, 0] = coupling * rng.normal(size=D - 1) / D ** 0.5
+        A = yastn.Tensor(config=config, s=(-1, 1))
+        A.set_block(Ds=(D, D), val=Hn)
+        v = yastn.Tensor(config=config, s=(-1,))
+        v.set_block(Ds=(D,), val=np.eye(D)[0])
+        out, info = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=5, hermitian=hermitian, return_info=True)
+        wn = scipy.linalg.expm(t * Hn)[:, 0]
+        error = np.linalg.norm(out.to_numpy() - wn) / np.linalg.norm(wn)
+        assert error < 3 * tol  # tol is a target, with the error estimated from the Krylov space
+        assert info['error'] < 2 * tol
 
 
 @pytest.mark.parametrize("hermitian", [True, False])
@@ -201,6 +208,31 @@ def test_expmv_long_time(config_kwargs, t, ncv, hermitian, tol=1e-10):
         v.set_block(Ds=(D,), val=vn)
         out = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=ncv, hermitian=hermitian, normalize=True)
         assert np.linalg.norm(out.to_numpy() - ref) < tol
+
+
+@pytest.mark.parametrize("dtype, t, tol", [('float64', 2000., 1e-10), ('float64', -10., 1e-10),
+                                           ('float32', 100., 1e-4), ('complex64', 5j, 1e-4)])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_small_space(config_kwargs, dtype, t, tol, hermitian):
+    """ Krylov space of the size of the entire space, which has to be detected for each precision of data. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    for D, ncv in ((1, 5), (4, 3), (4, 15), (8, 15)):
+        for seed in range(6):
+            rng = np.random.default_rng(seed)
+            An, vn = rng.normal(size=(D, D)) / D ** 0.5, rng.normal(size=D)
+            if hermitian:
+                An = (An + An.T) / 2 ** 0.5
+            A = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
+            A.set_block(Ds=(D, D), val=An)
+            v = yastn.Tensor(config=config, s=(-1,), dtype=dtype)
+            v.set_block(Ds=(D,), val=vn)
+            out, info = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=ncv, hermitian=hermitian,
+                                    normalize=True, return_info=True)
+            growth = np.linalg.eigvals(t * An).real.max()  # to avoid overflow in the reference
+            wn = scipy.linalg.expm(t * An - growth * np.eye(D)) @ vn
+            assert np.linalg.norm(out.to_numpy() - wn / np.linalg.norm(wn)) < 3 * tol
+            assert out.yastn_dtype == dtype
+            assert info['krylov_steps'] < 100
 
 
 @pytest.mark.parametrize("t", [5., -5., 5j, 3 - 4j])
@@ -252,6 +284,30 @@ def test_expmv_many_steps(config_kwargs, t, hermitian, tol=1e-10):
     assert abs(out.norm() - 1) < tol
     assert np.linalg.norm(out.to_numpy() - wn / np.linalg.norm(wn)) < tol
     assert info['krylov_steps'] < 300
+
+
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.")
+@pytest.mark.parametrize("t", [0.7, -0.5j, 8.])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_autograd(config_kwargs, t, hermitian):
+    """ Gradient of the overlap of the result with a fixed vector, with respect to the operator and the vector. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D, eps = 6, 1e-5
+    An, vn, un = rng.normal(size=(D, D)) / 4, rng.normal(size=D), rng.normal(size=D)
+    dAn, dvn = rng.normal(size=(D, D)), rng.normal(size=D)
+    if hermitian:
+        An, dAn = (An + An.T) / 2, (dAn + dAn.T) / 2
+    A, dA, v, dv, u = (yastn.Tensor(config=config, s=(-1, 1)[:x.ndim]) for x in (An, dAn, vn, dvn, un))
+    for x, xn in ((A, An), (dA, dAn), (v, vn), (dv, dvn), (u, un)):
+        x.set_block(Ds=xn.shape, val=xn)
+    A.requires_grad_(True)
+    v.requires_grad_(True)
+    out = yastn.expmv(lambda x: A @ x, v, t, ncv=4, hermitian=hermitian)  # Krylov space smaller than D
+    abs(u.vdot(out)).backward()
+    g = lambda x: abs(un @ scipy.linalg.expm(t * (An + x * dAn)) @ (vn + x * dvn))
+    ref = (g(eps) - g(-eps)) / (2 * eps)
+    assert abs(A.grad().vdot(dA).real + v.grad().vdot(dv).real - ref) < 1e-7 * abs(ref)
 
 
 if __name__ == '__main__':
