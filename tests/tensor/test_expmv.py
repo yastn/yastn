@@ -187,13 +187,15 @@ def test_expmv_not_finite(config_kwargs, hermitian):
             yastn.expmv(lambda x: A @ x, v, value, hermitian=hermitian)
 
 
-@pytest.mark.parametrize("t", [1000., -1000.])
+@pytest.mark.parametrize("dtype, t, tol", [('float64', 1000., 1e-10), ('float64', -1000., 1e-10),
+                                           ('float32', 1e5, 1e-4), ('float32', -1e5, 1e-4)])
 @pytest.mark.parametrize("ncv", [5, 20])
 @pytest.mark.parametrize("hermitian", [True, False])
-def test_expmv_long_time(config_kwargs, t, ncv, hermitian, tol=1e-10):
+def test_expmv_long_time(config_kwargs, dtype, t, tol, ncv, hermitian):
     """
     exp(t A) v is outside of the range of floating-point numbers, but the normalized result is well defined.
     Regression test: expmv used to loop forever, raise OverflowError, or return nan.
+    In single precision, it never finished because of scipy.linalg.expm.
     """
     config = yastn.make_config(sym='none', **config_kwargs)
     D = 8
@@ -202,9 +204,9 @@ def test_expmv_long_time(config_kwargs, t, ncv, hermitian, tol=1e-10):
     wn = U[:, -1 if t > 0 else 0]  # dominant eigenvector of the first matrix
     for An, ref in ((U @ np.diag(np.linspace(-1, 1, D)) @ U.T, wn * np.sign(wn @ vn)),  # overflow
                     (2 * np.eye(D), vn)):  # overflow for t > 0, underflow for t < 0
-        A = yastn.Tensor(config=config, s=(-1, 1))
+        A = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
         A.set_block(Ds=(D, D), val=An)
-        v = yastn.Tensor(config=config, s=(-1,))
+        v = yastn.Tensor(config=config, s=(-1,), dtype=dtype)
         v.set_block(Ds=(D,), val=vn)
         out = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv=ncv, hermitian=hermitian, normalize=True)
         assert np.linalg.norm(out.to_numpy() - ref) < tol

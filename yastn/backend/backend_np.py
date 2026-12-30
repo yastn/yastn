@@ -141,7 +141,8 @@ def insert(x, start, values):
 
 
 def expm(x):
-    return scipy.linalg.expm(x)
+    # double precision, as scipy.linalg.expm may never finish for a float32 matrix with a large norm
+    return scipy.linalg.expm(x.astype(np.result_type(x, np.float64))).astype(x.dtype)
 
 
 def permute_dims(x, old_shape, axes):
