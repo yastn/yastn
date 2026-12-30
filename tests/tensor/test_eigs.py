@@ -140,6 +140,41 @@ def test_eigs_default_and_small_space(config_kwargs):
         assert len(vecs) == 2 and np.allclose(sorted(vals.tolist()), [1, 2])  # only 2 eigenpairs reachable
 
 
+@pytest.mark.parametrize("dtype, tol", [('float64', 1e-11), ('complex128', 1e-11), ('float32', 1e-3), ('complex64', 1e-3)])
+@pytest.mark.parametrize("scale", [1e-14, 1., 1e6])
+def test_eigs_exhausted_space(config_kwargs, dtype, tol, scale):
+    """
+    Krylov space of the size of the entire space has to be detected for each norm of f and precision of data.
+    Regression test: the threshold was absolute. For a small f, the space ended after one vector; for a large f or in
+    single precision, vectors made of rounding errors were added, giving eigenvalues that do not exist.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 6
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        general = rng.normal(size=(D, D)) + (1j * rng.normal(size=(D, D)) if 'complex' in dtype else 0)
+        for An, hermitian in ((general + general.conj().T, True),
+                              (general, False),
+                              (np.diag(np.ones(D - 1), 1), False),  # nilpotent
+                              (general * (np.arange(D) < 3), False)):  # singular
+            A = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
+            A.set_block(Ds=(D, D), val=scale * An)
+            v0 = yastn.Tensor(config=config, s=(-1,), dtype=dtype)
+            v0.set_block(Ds=(D,), val=rng.normal(size=D))
+            norm = scale * np.linalg.norm(An, ord=2)
+            for maxiter in (None, 20):
+                (val,), (vec,), info = yastn.eigs(lambda x: A @ x, v0, k=1, which='LM', ncv=2 * D, maxiter=maxiter,
+                                                  hermitian=hermitian, return_info=True)
+                # for hermitian and no restarts, Lanczos vectors lose orthogonality; only the eigenvalue is accurate
+                if not hermitian or maxiter:
+                    assert (A @ vec - val.item() * vec).norm() < tol * norm
+                    assert info['converged']
+                if hermitian:
+                    assert abs(abs(val.item()) - norm) < tol * norm
+                else:
+                    assert info['krylov_steps'] <= D
+
+
 @pytest.mark.parametrize("maxiter", [None, 3])
 @pytest.mark.parametrize("hermitian", [True, False])
 def test_eigs_offset(config_kwargs, hermitian, maxiter, tol=1e-10):

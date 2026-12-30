@@ -51,6 +51,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         tol: number
            targeted tolerance, relative to the norm of the result; it is used to update the time-step
            and size of Krylov space. The returned result should have better tolerance, as correction is included.
+           Values below 20 times the machine precision are replaced by it.
            The error takes into account a possible growth of the part neglected in a time step, estimated from
            the Krylov space; a component of ``v`` growing much faster than the rest is found only if ``ncv`` is large enough.
 
@@ -98,9 +99,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
     info = {'ncv': ncv, 'error': 0., 'krylov_steps': 0, 'steps': 0}
 
     normv = v.norm()
-    # The remaining evolution is done in a single step after a happy breakdown, neglecting the residual, which can grow
-    # exponentially with time; so only a residual at the level of machine precision is accepted.
-    tol_happy = 20 * np.finfo(backend.get_yastn_dtype(normv)).eps
+    tol = max(tol, _lowest_tol(normv, backend))
     log_scale = 0 * normv  # the result is multiplied by exp(log_scale)
     if normv == 0:
         if normalize:
@@ -113,9 +112,8 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         if space is None:
             space = _KrylovSpace([v], hermitian, **kwargs)
         while space.m < ncv and not space.happy:
-            w = f(space.V[-1])
+            space.add(f(space.V[-1]))
             info['krylov_steps'] += 1
-            space.add(w, threshold=tol_happy * w.norm())
         H, happy, m = space.H, space.happy, space.m
         if happy:
             tau = t_out - t_now
@@ -252,8 +250,9 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
 
         tol: float
             Convergence criterion for restarts: the ``k`` eigenpairs are converged if the residual
-            :math:`\|f(y) - \theta y\| \leq tol \max(|\theta|, 1)`.
-            The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``.
+            :math:`\|f(y) - \theta y\| \leq tol \|f\|`, where the norm of ``f`` is estimated by the largest norm of ``f(v)``
+            for normalized vectors ``v`` in the Krylov space.
+            Values below 20 times the machine precision are replaced by it.
             The default is ``1e-13``.
 
         hermitian: bool
@@ -287,6 +286,7 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
         raise YastnError('Initial vector v0 of eigs should be nonzero.')
 
     backend = v0.config.backend
+    tol = max(tol, _lowest_tol(normv, backend))
     # Lanczos vectors lose orthogonality when an eigenvalue converges, which gives its copies among further eigenvalues.
     # For k = 1 it affects mostly the norm of the eigenvector, corrected below, and Lanczos iterations are faster.
     lanczos = hermitian and not restarted and k == 1
@@ -294,22 +294,21 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     steps, restarts = 0, 0
     while True:
         while space.m < ncv and not space.happy:
-            space.add(f(space.V[-1]), threshold=tol)
+            space.add(f(space.V[-1]))
             steps += 1
         m = space.m
         T = backend.square_matrix_from_dict(space.H, m)
-        beta = 0. if space.happy else space.H[(m, m - 1)]
         if hermitian and not lanczos:
             T = (T + backend.conj(T).T) / 2
         val, vr = _ritz(T, which, hermitian, backend)
         kk = min(k, m)
         if not (restarted or return_info):
             break
-        residuals, converged = _residuals(val, vr, beta, kk, tol)
+        residuals, converged = _residuals(vr, space.beta, kk, tol * space.scale)
         if not restarted or converged or space.happy or restarts + 1 >= maxiter:
             break
-        V, H = _thick_restart(space.V, T, beta, val, vr, k, hermitian, backend, **kwargs)
-        space = _KrylovSpace(V, lanczos, H, **kwargs)
+        V, H = _thick_restart(space.V, T, space.beta, val, vr, k, hermitian, backend, **kwargs)
+        space = _KrylovSpace(V, lanczos, H, space.scale, **kwargs)
         restarts += 1
 
     Y = [_combine(space.V, vr[:, it], **kwargs) for it in range(kk)]
@@ -333,6 +332,11 @@ def _check_vector(name, v):
         raise YastnError(f"{name}: a vector should have all members of yastn.KrylovVector; got {type(v).__name__}.")
 
 
+def _lowest_tol(norm, backend):
+    """ The lowest meaningful relative tolerance, a small multiple of machine precision for the data type of norm. """
+    return 20 * np.finfo(backend.get_yastn_dtype(norm)).eps
+
+
 class _KrylovSpace:
     """
     Krylov space, expanded by one vector at a time. The solver executes f, and decides when to stop.
@@ -340,19 +344,24 @@ class _KrylovSpace:
     ``V`` is the list of orthonormal vectors, ``H`` the projected matrix as a dict of backend scalars,
     and ``m`` the dimension of the space. ``V`` has also the direction of the next residual vector, ``V[m]``, with
     the coupling ``H[(m, m - 1)]``; unless ``happy``, i.e., the space is invariant under f (happy breakdown).
+    This is decided only by rounding errors: the norm ``beta`` of the residual vector is not above ``_lowest_tol``
+    times ``scale``, the largest norm of f(V[j]) so far, which estimates the norm of f.
+    Pass ``scale`` of the previous space in restarts.
 
     With ``lanczos=True``, Lanczos three-term recurrence is used; otherwise, Arnoldi iterations with two passes
     of Gram-Schmidt orthogonalization against all vectors in ``V``, keeping ``V`` orthonormal to machine precision.
     """
 
-    def __init__(self, V, lanczos, H=None, **kwargs):
+    def __init__(self, V, lanczos, H=None, scale=0., **kwargs):
         self.V, self.H = V, {} if H is None else H
         self.m, self.happy = len(V) - 1, False
+        self.beta, self.scale = None, scale
         self.lanczos, self.kwargs = lanczos, kwargs
 
-    def add(self, w, threshold):
-        """ Expand the space using w = f(V[-1]); it is invariant if the norm of the next vector is not above threshold. """
+    def add(self, w):
+        """ Expand the space using w = f(V[-1]). """
         V, H, j = self.V, self.H, self.m
+        self.scale = max(self.scale, w.norm().item())
         if self.lanczos:
             H[(j, j)] = V[j].vdot(w)
             if j == 0:
@@ -372,7 +381,8 @@ class _KrylovSpace:
         if not normw < float('inf'):  # also True for nan
             raise YastnError("Krylov space: initial vector v, or the result of f(v), contains nan or inf.")
         self.m += 1
-        if normw <= threshold:
+        self.beta = normw
+        if normw <= _lowest_tol(normw, V[0].config.backend) * self.scale:
             self.happy = True
         else:
             H[(j + 1, j)] = normw
@@ -406,15 +416,14 @@ def _ritz(T, which, hermitian, backend):
     return val[ind], vr[:, ind]
 
 
-def _residuals(val, vr, beta, kk, tol):
+def _residuals(vr, beta, kk, target):
     r"""
     Residuals :math:`\|f(y) - \theta y\|` of the first kk Ritz pairs, following from the Krylov decomposition
-    with beta the coupling to the next Krylov vector, and whether all of them are below ``tol`` relative to max(|theta|, 1).
+    with beta the norm of the residual vector of the Krylov space, and whether all of them are not above target.
     """
     m = vr.shape[0]
     residuals = [float(abs(beta * vr[m - 1, it])) for it in range(kk)]
-    converged = all(r <= tol * max(float(abs(val[it])), 1.) for it, r in enumerate(residuals))
-    return residuals, converged
+    return residuals, all(r <= target for r in residuals)
 
 
 def _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs):
@@ -488,12 +497,12 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
 
         tol: float
             Target residual :math:`\|f(x) - b\| \leq tol \|b\|`.
-            The Krylov space is also not expanded further if it becomes invariant under ``f`` within ``tol``
-            relative to the estimated norm of ``f``; the solution in that space is then exact up to ``pinv_tol``.
+            Values below 20 times the machine precision are replaced by it.
             The default is ``1e-13``.
 
         pinv_tol: float
             Cutoff for pseudoinverse. Sets lower bound on inverted Schmidt values.
+            Values below 20 times the machine precision are replaced by it.
             The default is ``1e-13``.
 
         hermitian: bool
@@ -539,7 +548,9 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
         raise YastnError("lin_solver: stagnation should be in the range [0, 1).")
     backend = b.config.backend
     maxiter = 1 if maxiter is None else maxiter
-    target = tol * b.norm().item()
+    normb = b.norm()
+    lowest_tol = _lowest_tol(normb, backend)
+    target, pinv_tol = max(tol, lowest_tol) * normb.item(), max(pinv_tol, lowest_tol)
 
     def residual(x):
         """ Residual vector and its norm; x = None is a zero vector. """
@@ -552,28 +563,23 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
     x, steps, cycles, stagnated = v0, 0 if v0 is None else 1, 0, False
     r, normr = residual(x)
     residuals = [normr.item()]
-    normf = 0.  # estimate of the norm of f; the threshold for an invariant Krylov space is relative to it
+    scale = 0.  # estimate of the norm of f
     while normr > target and cycles < maxiter and not stagnated:
-        space = _KrylovSpace([r / normr], False, **kwargs)
+        space = _KrylovSpace([r / normr], False, scale=scale, **kwargs)
         # Estimate of the residual of the projected problem, normr / |u|, where u spans the left null space of
         # (m + 1) x m matrix H. It is updated with each column of H; u is kept normalized.
         u, estimate = [1.], residuals[-1]
         while space.m < ncv and not space.happy and estimate > target:
-            w = f(space.V[-1])
+            space.add(f(space.V[-1]))
             steps += 1
-            if normf == 0:
-                normf = w.norm().item()
-            space.add(w, threshold=tol * normf)
             m = space.m
             column = [space.H[(i, m - 1)].item() for i in range(m)]
-            normf = max(normf, *map(abs, column))
             if not space.happy:
-                beta = space.H[(m, m - 1)].item()
-                normf = max(normf, beta)
-                last = -sum(ui * hi for ui, hi in zip(u, column)) / beta
+                last = -sum(ui * hi for ui, hi in zip(u, column)) / space.beta.item()
                 normu = (1 + abs(last) ** 2) ** 0.5
                 u = [ui / normu for ui in u] + [last / normu]
                 estimate = estimate / normu
+        scale = space.scale
         # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
         rows = m if space.happy else m + 1
         T = backend.square_matrix_from_dict(space.H, rows)[:rows, :m]

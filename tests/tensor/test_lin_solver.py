@@ -282,6 +282,47 @@ def test_lin_solver_scale_invariance(config_kwargs):
         assert (a @ x - b / scale).norm() < 1e-12 * (b / scale).norm()
 
 
+@pytest.mark.parametrize("cond", [1e7, 1e10])
+def test_lin_solver_ill_conditioned(config_kwargs, cond, tol=1e-6):
+    """
+    Regression test: a residual vector below tol times the norm of f was taken as the end of the Krylov space.
+    The remaining vectors are needed to reach tol, if the condition number is large.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 40
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        U, V = (np.linalg.qr(rng.normal(size=(D, D)))[0] for _ in range(2))
+        a = yastn.Tensor(config=config, s=(-1, 1))
+        a.set_block(Ds=(D, D), val=U @ np.diag(np.geomspace(1, 1 / cond, D)) @ V)
+        b = yastn.Tensor(config=config, s=(-1,))
+        b.set_block(Ds=(D,), val=rng.normal(size=D))
+        x, res, info = yastn.lin_solver(lambda x: a @ x, b, ncv=D, tol=tol, return_info=True)
+        assert info['converged']
+        assert (a @ x - b).norm() < 1.1 * tol * b.norm()
+
+
+@pytest.mark.parametrize("dtype, tol", [('float64', 1e-10), ('float32', 1e-4)])
+def test_lin_solver_singular(config_kwargs, dtype, tol):
+    """ Symmetric singular operator: the residual is the part of b in its kernel, and the solution has no such part. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 8
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        U = np.linalg.qr(rng.normal(size=(D, D)))[0]
+        a = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
+        a.set_block(Ds=(D, D), val=U @ np.diag([0, 0, -2, -1, 1, 2, 3, 4]) @ U.T)
+        bn = rng.normal(size=D)
+        kernel = U[:, :2] @ (U[:, :2].T @ bn)
+        for val, ref in ((bn, np.linalg.norm(kernel)), (bn - kernel, 0)):
+            b = yastn.Tensor(config=config, s=(-1,), dtype=dtype)
+            b.set_block(Ds=(D,), val=val)
+            x, res, info = yastn.lin_solver(lambda x: a @ x, b, ncv=2 * D, tol=0.1 * tol, return_info=True)
+            assert abs(res.item() - ref) < tol
+            assert info['converged'] == (ref == 0)
+            assert x.norm() < 2 * b.norm()  # the smallest nonzero eigenvalue is 1
+
+
 @torch_test
 def test_lin_solver_autograd(config_kwargs):
     """ Gradient of the norm of the solution with respect to b and to the operator. """
