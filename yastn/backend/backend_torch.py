@@ -184,7 +184,9 @@ def insert(x, start, values):
 
 
 def expm(x):
-    return torch.matrix_exp(x)
+    # For a norm of x below 1, torch.matrix_exp truncates the Taylor series too early: small elements far from the diagonal
+    # are inaccurate or zero. A shift by the identity makes the norm larger.
+    return torch.matrix_exp(x + torch.eye(x.shape[-1], dtype=x.dtype, device=x.device)) / np.e
 
 
 def permute_dims(x, old_shape, axes):

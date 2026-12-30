@@ -105,8 +105,6 @@ def tdvp_(psi, H,
     opts_expmv: dict
         Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
         Unspecified options use default :meth:`yastn.expmv` settings.
-        If there is information from previous time-steps stored under the hood,
-        the initial guess of the size of krylov space opts_expmv['ncv'] is overriden.
 
     opts_svd: dict
         Options passed to :meth:`yastn.linalg.svd` used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``.
@@ -514,53 +512,42 @@ def _init_tdvp(psi, H, env, opts_expmv, precompute):
     opts = {} if opts_expmv is None else opts_expmv.copy()
     if env is None:
         env = Env(psi, [H, psi], precompute=precompute).setup_(to='first')
-        env._temp = {'expmv_ncv': {}}
     return env, opts
 
 
 def _update_A(env, n, du, opts, normalize=True, subtract_E=False, precompute=False):
     """ Updates env.bra[n] by exp(du Heff1). """
-    if n in env._temp['expmv_ncv']:
-        opts['ncv'] = env._temp['expmv_ncv'][n]
     A = env.bra.pre_1site(n, precompute=precompute)
     if subtract_E:
         E0 = vdot(A, env.Heff1(A, n))
         f = lambda x: env.Heff1(x, n) - E0 * x
     else:
         f = lambda x: env.Heff1(x, n)
-    A, info = expmv(f, A, du, **opts, normalize=normalize, return_info=True)
+    A = expmv(f, A, du, **opts, normalize=normalize)
     env.bra.post_1site_(A, n)
-    env._temp['expmv_ncv'][n] = info['ncv']
 
 
 def _update_C(env, du, opts, normalize=True, subtract_E=False):
     """ Updates env.bra[bd] by exp(du Heff0). """
     bd = env.bra.pC
     if bd[0] != -1 and bd[1] != env.N:  # do not update central block outsite of the chain
-        if bd in env._temp['expmv_ncv']:
-            opts['ncv'] = env._temp['expmv_ncv'][bd]
         if subtract_E:
             E0 = vdot(env.bra[bd], env.Heff0(env.bra[bd], bd))
             f = lambda x: env.Heff0(x, bd) - E0 * x
         else:
             f = lambda x: env.Heff0(x, bd)
-        env.bra.A[bd], info = expmv(f, env.bra[bd], du, **opts, normalize=normalize, return_info=True)
-        env._temp['expmv_ncv'][bd] = info['ncv']
+        env.bra.A[bd] = expmv(f, env.bra[bd], du, **opts, normalize=normalize)
 
 
 def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, precompute=False):
     """ Merge two sites given in bd into AA, updates AA by exp(du Heff2) and unmerge the sites. """
-    ibd = bd[::-1]
-    if ibd in env._temp['expmv_ncv']:
-        opts['ncv'] = env._temp['expmv_ncv'][ibd]
     AA = env.bra.pre_2site(bd, precompute=precompute)
     if subtract_E:
         E0 = vdot(AA, env.Heff2(AA, bd))
         f = lambda x: env.Heff2(x, bd) - E0 * x
     else:
         f = lambda x: env.Heff2(x, bd)
-    AA, info = expmv(f, AA, du, **opts, normalize=normalize, return_info=True)
-    env._temp['expmv_ncv'][ibd] = info['ncv']
+    AA = expmv(f, AA, du, **opts, normalize=normalize)
     env.bra.post_2site_(AA, bd, opts_svd)
 
 
@@ -608,8 +595,6 @@ def tdvp_Kraus_(psi, H, K,
     opts_expmv: dict
         Options passed to :meth:`yastn.expmv`, in particular whether `H` is hermitian.
         Unspecified options use default :meth:`yastn.expmv` settings.
-        If there is information from previous time-steps stored under the hood,
-        the initial guess of the size of krylov space opts_expmv['ncv'] is overriden.
 
     opts_svd: dict
         Options passed to :meth:`yastn.linalg.svd` used to truncate virtual MPS spaces.

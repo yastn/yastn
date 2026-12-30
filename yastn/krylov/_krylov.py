@@ -28,14 +28,23 @@ __all__ = ['expmv', 'eigs', 'lin_solver']
 Vector = TypeVar('Vector', bound=KrylovVector)
 
 
+EXPMV_TESTS = 3  # number of consecutive dimensions of the Krylov space that have to pass the test of convergence in expmv
+
+
 # Krylov based methods, handled by anonymous function decribing action of matrix on a vector
-def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, return_info=False,
-          **kwargs) -> Vector | tuple[Vector, dict]:
+def expmv(f, v, t=1., tol=1e-12, ncv=None, hermitian=False, normalize=False, return_info=False, *,
+          ncv_max=None, **kwargs) -> Vector | tuple[Vector, dict]:
     r"""
     Calculate :math:`e^{(tF)}v`, where :math:`v` is a vector, and :math:`F(v)` is linear operator acting on :math:`v`.
 
-    The algorithm of: J. Niesen, W. M. Wright, ACM Trans. Math. Softw. 38, 22 (2012),
-    Algorithm 919: A Krylov subspace algorithm for evaluating the phi-functions appearing in exponential integrators.
+    The evolution is divided into time steps, each calculated in a Krylov space built from the current vector.
+    From dimension ``ncv``, the error is estimated after each new vector. The space is expanded until the error for the whole
+    remaining time is within the tolerance in three consecutive dimensions, as a single estimate can vanish accidentally,
+    e.g., for a periodic evolution. If this does not happen up to dimension ``ncv_max``, the time step is shortened.
+
+    The estimate of the error and the correction added to the result follow: J. Niesen, W. M. Wright,
+    ACM Trans. Math. Softw. 38, 22 (2012), Algorithm 919: A Krylov subspace algorithm for evaluating the phi-functions
+    appearing in exponential integrators.
 
     Parameters
     ----------
@@ -49,14 +58,16 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             exponent amplitude.
 
         tol: number
-           targeted tolerance, relative to the norm of the result; it is used to update the time-step
-           and size of Krylov space. The returned result should have better tolerance, as correction is included.
-           Values below 20 times the machine precision are replaced by it.
-           The error takes into account a possible growth of the part neglected in a time step, estimated from
-           the Krylov space; a component of ``v`` growing much faster than the rest is found only if ``ncv`` is large enough.
+            Target error, relative to the norm of the result; each time step gets a share proportional to its length.
+            Values below 20 times the machine precision are replaced by it.
+            The default is ``1e-12``.
 
-        ncv: int
-            Initial guess for the size of the Krylov space; it is adapted during the evolution, up to 30.
+        ncv: int | None
+            Dimension of the Krylov space from which convergence is tested, after each new vector.
+            The default is ``None``, i.e., 5, or ``ncv_max`` if it is smaller. As three consecutive dimensions have to pass,
+            at least ``ncv + 2`` vectors are used, unless the space is exhausted, or ``ncv_max`` is reached.
+            A part of the space that is very weakly coupled to ``v``, and grows much faster than the rest, can be missed
+            if it is not reached by the Krylov space; a larger ``ncv`` makes this less likely.
 
         hermitian: bool
             Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
@@ -68,11 +79,18 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
         return_info: bool
             if ``True``, returns ``(vector, info)``, where ``info`` is a dict with fields
 
-            * ``'ncv'`` : guess of the Krylov-space size for the next call,
-            * ``'error'`` : estimate of the error relative to the norm of the result
-              (sum of the estimates of the time steps; likely an over-estimate),
-            * ``'krylov_steps'`` : number of execution of ``f(x)``,
-            * ``'steps'`` : number of time steps to reach ``t``.
+            * ``'error'`` : estimate of the error relative to the norm of the result. It includes the growth of
+              errors of the previous time steps, and of rounding errors, so it can be above ``tol``,
+            * ``'converged'`` : whether ``'error'`` is not above ``tol``,
+            * ``'krylov_steps'`` : number of executions of ``f``,
+            * ``'steps'`` : number of time steps to reach ``t``,
+            * ``'ncv'`` : the largest dimension of the Krylov space,
+            * ``'tol'`` : the one used.
+
+        ncv_max: int | None
+            The largest dimension of the Krylov space, at least 2. The default is ``None``, i.e., 30, or ``ncv``
+            if it is larger. A smaller value limits the memory, but requires more executions of ``f`` in total. Values
+            below about 10 are not recommended, as the number of time steps grows very fast, in particular for small ``tol``.
 
         kwargs: any
             Further parameters that are passed to :meth:`yastn.KrylovVector.add`.
@@ -83,120 +101,105 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
             :math:`e^{(tF)}v` (normalized if ``normalize``), and ``info`` if ``return_info``.
     """
     _check_vector('expmv', v)
-    backend = v.config.backend
-    # Krylov space parameters; ncv_max is not limited by v.size, as f(v) can have blocks absent in v.
-    # The Krylov space exhausting the reachable subspace is detected as a happy breakdown.
-    ncv, ncv_max = max(1, ncv), 30
-    t_now, t_out = 0, abs(t)
+    ncv, ncv_max = _check_ncv('expmv', ncv, ncv_max, default=5, default_max=30)
+    if ncv_max < 2:
+        raise YastnError("expmv: ncv_max should be at least 2.")
+    t_now, t_out = 0., abs(t)
     if not t_out < float('inf'):  # also True for nan
         raise YastnError("expmv: t should be a finite number.")
-    sgn = t / t_out if t_out > 0 else 0
-    tau = t_out  # initial quess for a time-step
-    gamma, delta = 0.8, 1.2  # Safety factors
-    space = None  # reset Krylov space
-    ncv_old, tau_old, omega = None, None, None
-    reject, order_computed, ncv_computed = False, False, False
-    info = {'ncv': ncv, 'error': 0., 'krylov_steps': 0, 'steps': 0}
-
+    backend = v.config.backend
     normv = v.norm()
-    tol = max(tol, _lowest_tol(normv, backend))
+    lowest_tol = _lowest_tol(normv, backend)
+    tol = max(tol, lowest_tol)
     log_scale = 0 * normv  # the result is multiplied by exp(log_scale)
     if normv == 0:
         if normalize:
             raise YastnError('expmv() got zero vector that cannot be normalized')
-        t_out = 0
+        t_out = 0.
     else:
         v = v / normv
+    sgn = t / t_out if t_out > 0 else 0
+    error, krylov_steps, steps, largest = 0., 0, 0, 0
 
     while t_now < t_out:
-        if space is None:
-            space = _KrylovSpace([v], hermitian, **kwargs)
-        while space.m < ncv and not space.happy:
+        space = _KrylovSpace([v], hermitian, **kwargs)
+        tau = t_out - t_now
+        errs, accepted = [], False
+        while not (accepted or space.happy or space.m >= ncv_max):
             space.add(f(space.V[-1]))
-            info['krylov_steps'] += 1
-        H, happy, m = space.H, space.happy, space.m
-        if happy:
-            tau = t_out - t_now
-            h = 0
-        else:
-            h = H.pop((m, m - 1))
-        # Projected matrix, extended by two dimensions. Column m gives the correction from the next Krylov vector V[m].
-        # Row m + 1 gives the norm of the neglected part; it is generated by h, and grows not slower than the solution.
-        T = sgn * backend.square_matrix_from_dict(H, m + 2)
-        T[0, m] = sgn
-        T[m + 1, m - 1] = h
-        # Shift T by <v|T|v>, taking the overall growth, decay, and phase out of the exponent.
-        # For a Hermitian f, the norm of the shifted result is not smaller than 1.
-        shift = sgn * H[(0, 0)]
-        for i in range(m):
-            T[i, i] -= shift
-        if not happy:
-            T[m + 1, m + 1] = max(0., _growth_rate(T[:m, :m], h, sgn, hermitian, backend))
-        while True:
-            F = backend.expm(tau * T)
-            normF, err = backend.norm_matrix(F[:m, 0]).item(), abs(F[m + 1, 0]).item()
-            if 0 < normF < float('inf') and err < 1e100 * normF:
-                break
-            tau = tau / 2  # overflow or underflow; tau is too large
-        err = err / normF  # relative to the norm of the result
+            krylov_steps += 1
+            m = space.m
+            if m >= ncv or space.happy:
+                T, rate = _expmv_matrix(space, m, sgn, hermitian, backend)
+                F, err = _expmv_projected(T, m, tau, backend)
+                errs.append(err)
+                err = max(errs[-EXPMV_TESTS:])
+                accepted = len(errs) >= EXPMV_TESTS and err <= tol * tau / t_out
+        if not accepted:
+            # Shorten the time step for the same space, until its largest dimensions pass the test, with a margin for
+            # the growth of errors in the next steps. Dimension 1 is not used: its estimate is linear in tau, as is the target.
+            # For an invariant space, the error is zero, but the exponent can be out of the range of floating-point numbers.
+            dims = [m] if space.happy else range(max(2, m + 1 - EXPMV_TESTS), m + 1)
+            Ts = [_expmv_matrix(space, n, sgn, hermitian, backend)[0] for n in dims]
+            while True:
+                Fs, errs = zip(*(_expmv_projected(T, n, tau, backend) for T, n in zip(Ts, dims)))
+                F, err, target = Fs[-1], max(errs), 0.1 * tol * tau / t_out
+                if err <= target:
+                    break
+                tau = tau * max(0.5, min(0.9, (target / err) ** (1 / m)))  # approach the solution from above
+                if tau < lowest_tol * t_out:
+                    raise YastnError("expmv: time step is negligible compared with t; use larger ncv_max or tol.")
+        v = _combine(space.V, F[:m, 0] if space.happy else [*F[:m, 0], F[m - 1, m] * space.beta], **kwargs)
+        normt = v.norm()  # not the norm of F[:m, 0], as Lanczos vectors can lose orthogonality
+        v = v / normt
+        normv = normv * normt
+        log_scale = log_scale + tau * sgn * space.H[(0, 0)]
+        # Errors of the previous steps can grow with the largest rate, while the norm of the solution grows by normt.
+        # The same applies to rounding errors: in the initial vector, and in f during the step, integrated over its time.
+        x = min(tau * rate, 700.)
+        growth, integral = np.exp(x).item(), tau * (np.expm1(x).item() / x if x > 0 else 1)
+        rounding = (growth + space.scale * integral) * lowest_tol / 20
+        error = (error * growth + rounding) / normt.item() + err
+        t_now = t_now + tau if tau < t_out - t_now else t_out
+        steps, largest = steps + 1, max(largest, m)
 
-        # renormalized error per unit step
-        omega_old, omega = omega, (t_out / tau) * (err / tol)
-
-        # Estimate order
-        if ncv == ncv_old and tau != tau_old and reject and omega > 0:
-            order = max([1., np.log(omega / omega_old) / np.log(tau / tau_old)])
-            order_computed = True
-        elif reject and order_computed:
-            order_computed = False
-        else:
-            order_computed = False
-            order = 0.25 * m
-
-        # Estimate ncv
-        if ncv != ncv_old and tau == tau_old and reject:
-            ncv_est = max([1.1, (omega / omega_old) ** (1. / (ncv_old - ncv))]) if omega > 0 else 1.1
-            ncv_computed = True
-        elif reject and ncv_computed:
-            ncv_computed = False
-        else:
-            ncv_computed = False
-            ncv_est = 2
-
-        tau_old, ncv_old = tau, ncv
-        if happy:
-            omega = 0
-            tau_new, ncv_new = tau, ncv
-        elif m == ncv_max and omega > delta:
-            tau_new, ncv_new = tau * (omega / gamma) ** (-1. / order), ncv_max
-        else:
-            tau_opt = tau * (omega / gamma) ** (-1. / order) if omega > 0 else t_out - t_now
-            ncv_opt = int(max([1, np.ceil(m + np.log(omega / gamma) / np.log(ncv_est))])) if omega > 0 else 1
-            C1 = ncv * int(np.ceil((t_out - t_now) / tau_opt))
-            C2 = ncv_opt * int(np.ceil((t_out - t_now) / tau))
-            tau_new, ncv_new = (tau_opt, m) if C1 < C2 else (tau, ncv_opt)
-
-        if omega <= delta:  # Check error against target
-            coeffs = F[:m, 0] if happy else [*F[:m, 0], F[m - 1, m] * h]
-            v = _combine(space.V, coeffs, **kwargs)
-            normt = v.norm()  # not normF, as Lanczos vectors can lose orthogonality
-            normv = normv * normt
-            log_scale = log_scale + tau * shift
-            v = v / normt
-            t_now += tau
-            info['steps'] += 1
-            info['error'] += err
-            space, reject = None, False
-        else:
-            reject = True
-            H[(m, m - 1)] = h
-        tau = min(max(0.2 * tau, tau_new), t_out - t_now, 2 * tau)
-        ncv = int(max(1, min(ncv_max, np.ceil(1.3333 * m), max(np.floor(0.75 * m), ncv_new))))
-    info['ncv'] = ncv
     if normalize:  # keep only the phase
         normv, log_scale = 1., log_scale - log_scale.real
     v = v * (normv * backend.exp(log_scale, 1))
-    return (v, info) if return_info else v
+    if not return_info:
+        return v
+    info = {'error': error, 'converged': error <= tol, 'krylov_steps': krylov_steps, 'steps': steps,
+            'ncv': largest, 'tol': tol}
+    return v, info
+
+
+def _expmv_matrix(space, m, sgn, hermitian, backend):
+    r"""
+    Projected matrix sgn * H for the first m Krylov vectors, extended by two dimensions; and the largest rate of growth.
+    Both are shifted by <V[0]|sgn * f|V[0]>, taking the overall growth, decay, and phase out of the exponent.
+    For a Hermitian f, the norm of the shifted result is not smaller than 1.
+
+    Column m gives the correction from the next Krylov vector V[m]. Row m + 1 gives the norm of the neglected part;
+    it is generated by the coupling h to V[m], and grows not slower than the solution.
+    """
+    H = {(i, j): x for (i, j), x in space.H.items() if i < m and j < m}
+    T = sgn * backend.square_matrix_from_dict(H, m + 2)
+    shift = sgn * H[(0, 0)]
+    for i in range(m):
+        T[i, i] -= shift
+    h = space.H.get((m, m - 1), 0.)  # absent for happy breakdown
+    rate, rate_neglected = _growth_rates(T[:m, :m], h, sgn, hermitian, backend)
+    T[0, m] = sgn
+    T[m + 1, m - 1] = h
+    T[m + 1, m + 1] = rate_neglected
+    return T, rate
+
+
+def _expmv_projected(T, m, tau, backend):
+    """ Exponent of tau * T, and the estimate of the error relative to the norm of the result; inf if it is out of range. """
+    F = backend.expm(tau * T)
+    normF, err = backend.norm_matrix(F[:m, 0]).item(), abs(F[m + 1, 0]).item()
+    return F, err / normF if 0 < normF < float('inf') and err < 1e100 * normF else float('inf')
 
 
 EIGS_WHICH = ('LM', 'SM', 'LR', 'SR')
@@ -358,7 +361,7 @@ def _check_vector(name, v):
 
 def _lowest_tol(norm, backend):
     """ The lowest meaningful relative tolerance, a small multiple of machine precision for the data type of norm. """
-    return 20 * np.finfo(backend.get_yastn_dtype(norm)).eps
+    return 20 * float(np.finfo(backend.get_yastn_dtype(norm)).eps)  # numpy scalars do not multiply torch tensors correctly
 
 
 class _KrylovSpace:
@@ -418,19 +421,20 @@ def _combine(V, coeffs, **kwargs):
     return V[0].add(*V[1:len(coeffs)], amplitudes=coeffs, **kwargs)
 
 
-def _growth_rate(T, h, sgn, hermitian, backend):
+def _growth_rates(T, h, sgn, hermitian, backend):
     r"""
-    Estimate of the largest rate of growth in the evolution generated by sgn * f, where T = sgn * H is the projected matrix,
-    and h is the coupling to the next Krylov vector: the real part of Ritz values, increased by the norms of their residuals.
-    For a Hermitian f, there is an eigenvalue at a distance from the Ritz value not larger than the norm of its residual.
+    Estimates of the largest rate of growth in the evolution generated by sgn * f, where T = sgn * H is the projected matrix,
+    and h is the coupling to the next Krylov vector; not smaller than zero.
+    The first one is the real part of Ritz values. In the second one, they are increased by the norms of their residuals:
+    for a Hermitian f, there is an eigenvalue at a distance from the Ritz value not larger than the norm of its residual.
     """
     if hermitian:
         val, vr = backend.eigh(T / sgn)
-        rates = backend.real(sgn * val) + abs(sgn.real) * h * abs(vr[-1, :])
+        rates, residuals = backend.real(sgn * val), abs(sgn.real) * h * abs(vr[-1, :])
     else:
         val, vr = backend.eig(T)
-        rates = backend.real(val) + h * abs(vr[-1, :])
-    return rates.max().item()
+        rates, residuals = backend.real(val), h * abs(vr[-1, :])
+    return max(0., rates.max().item()), max(0., (rates + residuals).max().item())
 
 
 def _ritz(T, which, hermitian, backend):

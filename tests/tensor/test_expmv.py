@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Test function yastn.linalg.expmw() """
+import math
 import numpy as np
 import pytest
 import scipy.linalg
@@ -164,7 +165,138 @@ def test_expmv_weak_coupling(config_kwargs, t, coupling, hermitian, tol=1e-6):
         wn = scipy.linalg.expm(t * Hn)[:, 0]
         error = np.linalg.norm(out.to_numpy() - wn) / np.linalg.norm(wn)
         assert error < 3 * tol  # tol is a target, with the error estimated from the Krylov space
-        assert info['error'] < 2 * tol
+        assert error < 1.1 * info['error'] < 30 * tol
+
+
+def tridiagonal(config, diagonal, offdiagonal, dtype='float64'):
+    """ Symmetric tridiagonal matrix, the first basis vector, and the matrix as numpy array. """
+    An = np.diag(diagonal) + np.diag(offdiagonal, 1) + np.diag(offdiagonal, -1)
+    D = len(An)
+    A = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
+    A.set_block(Ds=(D, D), val=An)
+    v = yastn.Tensor(config=config, s=(-1,), dtype=dtype)
+    v.set_block(Ds=(D,), val=np.eye(D)[0])
+    return A, v, An
+
+
+@pytest.mark.parametrize("opts", [{}, {'ncv': 1}, {'ncv': 1, 'ncv_max': 14}])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_accidental_convergence(config_kwargs, opts, hermitian, tol=1e-10):
+    """
+    A single estimate of the error can be small, although the Krylov space is not sufficient.
+    Regression test: such results were accepted, with an error up to the norm of the result.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    #
+    # Spin of dimension d, coupled to a chain by its last state. The spin alone returns to the initial state after time 2 pi,
+    # and its probability to be in the last state, integrated with the phase, vanishes.
+    for d in (4, 10, 14):
+        spin = np.sqrt(np.arange(1, d) * np.arange(d - 1, 0, -1)) / 2
+        A, v, An = tridiagonal(config, np.zeros(d + 20), np.concatenate([spin, np.ones(20)]))
+        for t in (2j * np.pi, 4j * np.pi):
+            out, info = yastn.expmv(lambda x: A @ x, v, t, tol=tol, hermitian=hermitian, return_info=True, **opts)
+            assert np.linalg.norm(out.to_numpy() - scipy.linalg.expm(t * An)[:, 0]) < tol
+            assert info['converged'] and info['ncv'] <= opts.get('ncv_max', 30)
+    if 'ncv_max' in opts:
+        return
+    #
+    # chain with a weak link after p sites; the part behind the link grows faster
+    for p in range(3, 13):
+        for weak in (1e-3, 1e-5):
+            A, v, An = tridiagonal(config, [0] * p + [2] * 20, [0.5] * (p - 1) + [weak] + [0.5] * 19)
+            out, info = yastn.expmv(lambda x: A @ x, v, 5., tol=tol, hermitian=hermitian, return_info=True, **opts)
+            wn = scipy.linalg.expm(5. * An)[:, 0]
+            error = np.linalg.norm(out.to_numpy() - wn) / np.linalg.norm(wn)
+            assert error < tol and error < info['error']
+
+
+@pytest.mark.parametrize("dtype, tols", [('float64', (1e-6, 1e-10, 1e-16)), ('float32', (1e-3, 1e-8))])
+@pytest.mark.parametrize("ncv_max", [None, 16])
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_error_estimate(config_kwargs, dtype, tols, ncv_max, hermitian):
+    """
+    info['error'] is not below the true error, also for tol below rounding errors, and for errors growing during the evolution.
+    Regression test: for a small overlap of v with the dominant eigenvectors, the true error was up to 1e6 times larger.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D = 50
+    S = np.linspace(-1, 1, D)
+    for seed, overlap in enumerate((1, 1e-3, 1e-6)):
+        rng = np.random.default_rng(seed)
+        U, _ = np.linalg.qr(rng.normal(size=(D, D)))
+        A = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
+        A.set_block(Ds=(D, D), val=U @ np.diag(S) @ U.T)
+        v = yastn.Tensor(config=config, s=(-1,), dtype=dtype)
+        v.set_block(Ds=(D,), val=U @ (rng.normal(size=D) * np.where(S > 0.3, overlap, 1)))
+        # the reference is for the matrix and vector rounded to dtype
+        An, vn = A.to_numpy().astype('float64'), v.to_numpy().astype('float64')
+        for t in (5., 40., 10j):
+            wn = scipy.linalg.expm(t * An) @ vn
+            for tol in tols:
+                out, info = yastn.expmv(lambda x: A @ x, v, t, tol=tol, ncv_max=ncv_max, hermitian=hermitian, return_info=True)
+                error = np.linalg.norm(out.to_numpy() - wn) / np.linalg.norm(wn)
+                assert error < 2 * info['error'] + 50 * np.finfo(dtype).eps  # rounding errors in the projected problem
+                assert info['converged'] == (info['error'] <= info['tol'])
+                assert info['tol'] == max(tol, 20 * np.finfo(dtype).eps)
+                if overlap == 1 and tol > 1e-12 and not (dtype == 'float32' and tol < 1e-6):
+                    assert info['converged']
+
+
+def test_backend_expm(config_kwargs):
+    """
+    Exponent of a tridiagonal matrix; its smallest elements are used to estimate the error in expmv.
+    Regression test: they were too small or zero for torch, as the Taylor series was truncated for a small norm of the matrix.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    for m in (6, 10):
+        for x in (0.01, 0.03, 0.1):
+            A = yastn.zeros(config=config, s=(1, -1), D=(m + 1, m + 1))
+            A[()][range(1, m + 1), range(m)] = x
+            F = config.backend.to_numpy(config.backend.expm(A[()]))
+            ref = np.array([x ** n / math.factorial(n) for n in range(m + 1)])
+            assert all(F[:, 0] > 0.9 * ref)
+            assert np.allclose(F[:, 0], ref, rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_expmv_ncv_max(config_kwargs, hermitian, tol=1e-10):
+    """ Convergence is tested from dimension ncv up to ncv_max, where the time step is shortened. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    A, v, An = tridiagonal(config, np.zeros(60), np.ones(59))
+    calls = []
+
+    def f(x):
+        calls.append(1)
+        return A @ x
+
+    def run(t, **opts):
+        calls.clear()
+        out, info = yastn.expmv(f, v, t, tol=tol, hermitian=hermitian, return_info=True, **opts)
+        assert np.linalg.norm(out.to_numpy() - scipy.linalg.expm(t * An)[:, 0]) < tol
+        assert info['krylov_steps'] == len(calls) and info['converged'] and info['tol'] == tol
+        return info
+
+    info = run(3j)
+    ncv = info['ncv']
+    assert info['steps'] == 1 and len(calls) == ncv < 30
+    # test of convergence has to pass in three consecutive dimensions
+    assert run(3j, ncv=ncv - 2)['ncv'] == ncv
+    assert run(3j, ncv=ncv - 1)['ncv'] == ncv + 1
+    assert run(3j, ncv=35)['ncv'] == 35  # ncv_max is equal to ncv
+    assert run(3j, ncv=35, ncv_max=40)['ncv'] == 37
+    assert run(1e-3j)['ncv'] == 7  # the default ncv is 5
+    # shorter time steps
+    for ncv_max in (8, 12, ncv - 1):
+        info = run(3j, ncv_max=ncv_max)
+        assert info['ncv'] == ncv_max and info['steps'] > 1 and len(calls) <= ncv_max * info['steps']
+    #
+    for opts, match in (({'ncv': 0}, "ncv and ncv_max should be"), ({'ncv_max': 0}, "ncv and ncv_max should be"),
+                        ({'ncv': 12, 'ncv_max': 11}, "ncv_max should not be smaller than ncv"),
+                        ({'ncv_max': 1}, "ncv_max should be at least 2")):
+        with pytest.raises(yastn.YastnError, match="expmv: " + match):
+            yastn.expmv(f, v, 1j, **opts)
+    with pytest.raises(yastn.YastnError, match="expmv: time step is negligible"):
+        yastn.expmv(f, v, 1e18j, hermitian=hermitian)
 
 
 @pytest.mark.parametrize("hermitian", [True, False])
