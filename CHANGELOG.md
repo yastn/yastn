@@ -1,7 +1,10 @@
 30-12-2026
-- `yastn.lin_solver` stops expanding the Krylov space when the estimated residual is below `tol`, and executes `f` fewer times.
-  The initial guess is optional (`v0=None`, a zero vector). New argument `stagnation` stops restarts that do not reduce the residual enough.
-  `info` has new fields `residuals` and `stagnated`.
+- `yastn.eigs` and `yastn.lin_solver` have a common setup of the Krylov space: convergence is tested after each new vector from dimension `ncv`,
+  up to dimension `ncv_max` (a new keyword argument). By default, `eigs` has `ncv_max` equal to `ncv`, i.e., it builds the same space as before.
+  In `lin_solver`, `ncv` was the largest dimension; use `ncv_max` instead. `info` has new fields `ncv` and `tol`.
+- `yastn.eigs`: `tol` is relative to the norm of `f`, instead of the eigenvalue.
+- `yastn.lin_solver`: the initial guess is optional (`v0=None`, a zero vector). New argument `stagnation` stops restarts that do not reduce
+  the residual enough. `info` has new fields `residuals` and `stagnated`.
 
 
 29-12-2026

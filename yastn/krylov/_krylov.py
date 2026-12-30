@@ -202,19 +202,22 @@ def expmv(f, v, t=1., tol=1e-12, ncv=10, hermitian=False, normalize=False, retur
 EIGS_WHICH = ('LM', 'SM', 'LR', 'SR')
 
 
-def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=False, return_info=False,
-         **kwargs) -> tuple[Any, list[Vector]] | tuple[Any, list[Vector], dict]:
+def eigs(f, v0, k=1, which='SR', ncv=None, maxiter=None, tol=1e-13, hermitian=False, return_info=False, *,
+         ncv_max=None, **kwargs) -> tuple[Any, list[Vector]] | tuple[Any, list[Vector], dict]:
     r"""
     Search for dominant eigenvalues of linear operator ``f`` using Krylov methods.
 
-    By default (``maxiter=None``), a single Krylov space of dimension ``ncv`` is built from ``v0``,
-    and the Ritz pairs are returned, without restarts. This is sufficient, e.g., in :meth:`yastn.tn.mps.dmrg_`,
+    The Krylov space is built from ``v0`` by Arnoldi iterations with reorthogonalization.
+    From dimension ``ncv``, convergence is tested after each new vector, up to dimension ``ncv_max``.
+    By default, ``ncv_max`` is equal to ``ncv`` and ``maxiter=None``, i.e., the Ritz pairs in a single Krylov space
+    of dimension ``ncv`` are returned, also if they are not converged. This is sufficient, e.g., in :meth:`yastn.tn.mps.dmrg_`,
     where ``v0`` is already a good approximation.
-    With ``maxiter`` larger than 1, the Krylov space is restarted with a thick restart: the wanted Ritz vectors are kept,
-    orthonormalized, together with the next Krylov vector. For hermitian ``f``, this is thick-restart Lanczos
-    (K. Wu and H. Simon, SIAM J. Matrix Anal. Appl. 22, 602 (2000)). For non-hermitian ``f``, it spans the same subspace as
-    the Krylov-Schur method (G. W. Stewart, SIAM J. Matrix Anal. Appl. 23, 601 (2001)), but with Ritz vectors instead of
-    Schur vectors, which is less robust for nearly defective spectra. All operations are done by the backend.
+    With ``maxiter`` larger than 1, a Krylov space of dimension ``ncv_max`` is restarted with a thick restart:
+    the wanted Ritz vectors are kept, orthonormalized, together with the next Krylov vector.
+    For hermitian ``f``, this is thick-restart Lanczos (K. Wu and H. Simon, SIAM J. Matrix Anal. Appl. 22, 602 (2000)).
+    For non-hermitian ``f``, it spans the same subspace as the Krylov-Schur method (G. W. Stewart, SIAM J. Matrix Anal. Appl.
+    23, 601 (2001)), but with Ritz vectors instead of Schur vectors, which is less robust for nearly defective spectra.
+    All operations are done by the backend.
 
     Parameters
     ----------
@@ -237,34 +240,40 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
             ``'SR'`` : smallest real part.
             Note that ``'SM'`` typically targets interior eigenvalues, for which Krylov methods (without shift-and-invert) converge slowly.
 
-        ncv: int
-            Dimension of the employed Krylov space. The default is 10.
-            Must be greater than ``k``, and greater than ``k + 1`` for ``maxiter > 1``.
-            Convergence is checked only for the Ritz pairs in the Krylov space, so for a clustered spectrum
-            (a small gap between the wanted eigenvalues and the rest), restarts can converge to an eigenpair
-            that is not among the wanted ones; a larger ``ncv`` makes this less likely.
+        ncv: int | None
+            Dimension of the Krylov space from which convergence is tested, after each new vector.
+            The default is ``None``, i.e., 10, or ``ncv_max`` if it is smaller.
+            Convergence is tested only for the Ritz pairs in the Krylov space, so it is possible to converge to an eigenpair
+            that is not among the wanted ones: if the overlap of ``v0`` with the wanted eigenvector is below about ``tol``,
+            or for a clustered spectrum (a small gap between the wanted eigenvalues and the rest).
+            A larger ``ncv`` makes this less likely.
 
         maxiter: int | None
             Maximal number of Krylov spaces built, i.e., of restarts plus one.
             The default is ``None``, i.e., a single Krylov space without restarts.
 
         tol: float
-            Convergence criterion for restarts: the ``k`` eigenpairs are converged if the residual
+            Convergence criterion: the ``k`` eigenpairs are converged if the residual
             :math:`\|f(y) - \theta y\| \leq tol \|f\|`, where the norm of ``f`` is estimated by the largest norm of ``f(v)``
             for normalized vectors ``v`` in the Krylov space.
             Values below 20 times the machine precision are replaced by it.
             The default is ``1e-13``.
 
         hermitian: bool
-            Assume that ``f`` is a Hermitian operator.
-            For ``k=1`` without restarts, Lanczos iterations are used; otherwise, Arnoldi iterations
-            with reorthogonalization, as Lanczos iterations can give copies of converged eigenvalues.
+            Assume that ``f`` is a Hermitian operator: eigenvalues are real, and eigenvectors are orthogonal.
+            Arnoldi iterations are used also in this case, as Lanczos vectors lose orthogonality when an eigenvalue converges,
+            which gives copies of eigenvalues and inaccurate eigenvectors.
 
         return_info: bool
             If ``True``, returns ``(vals, vecs, info)``, where ``info`` is a dict with fields
             ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``),
             ``residuals`` (residual norms of the returned eigenpairs, estimated from the Krylov decomposition),
-            and ``converged`` (whether all residuals satisfy the criterion given by ``tol``).
+            ``converged`` (whether all residuals satisfy the criterion given by ``tol``),
+            ``ncv`` (the largest dimension of the Krylov space), and ``tol`` (the one used).
+
+        ncv_max: int | None
+            The largest dimension of the Krylov space. The default is ``None``, i.e., the same as ``ncv``.
+            Must be greater than ``k``, and greater than ``k + 1`` for ``maxiter > 1``.
 
     Returns
     -------
@@ -278,45 +287,44 @@ def eigs(f, v0, k=1, which='SR', ncv=10, maxiter=None, tol=1e-13, hermitian=Fals
     if which not in EIGS_WHICH:
         raise YastnError(f"eigs: which should be one of {EIGS_WHICH}.")
     _check_maxiter('eigs', maxiter)
-    restarted = maxiter is not None and maxiter > 1
-    if ncv < k + 1 or (restarted and ncv < k + 2):
-        raise YastnError("eigs: ncv should be larger than k, and larger than k + 1 with restarts.")
+    maxiter = 1 if maxiter is None else maxiter
+    ncv, ncv_max = _check_ncv('eigs', ncv, ncv_max, default=10, default_max=1)
+    if ncv_max < k + (1 if maxiter == 1 else 2):
+        raise YastnError("eigs: ncv_max (by default, equal to ncv) should be larger than k, and than k + 1 with restarts.")
     normv = v0.norm()
     if normv == 0:
         raise YastnError('Initial vector v0 of eigs should be nonzero.')
 
     backend = v0.config.backend
     tol = max(tol, _lowest_tol(normv, backend))
-    # Lanczos vectors lose orthogonality when an eigenvalue converges, which gives its copies among further eigenvalues.
-    # For k = 1 it affects mostly the norm of the eigenvector, corrected below, and Lanczos iterations are faster.
-    lanczos = hermitian and not restarted and k == 1
-    space = _KrylovSpace([v0 / normv], lanczos, **kwargs)
+    space = _KrylovSpace([v0 / normv], False, **kwargs)
     steps, restarts = 0, 0
     while True:
-        while space.m < ncv and not space.happy:
-            space.add(f(space.V[-1]))
-            steps += 1
+        space.add(f(space.V[-1]))
+        steps += 1
         m = space.m
+        if m < max(ncv, k) and not space.happy:
+            continue
         T = backend.square_matrix_from_dict(space.H, m)
-        if hermitian and not lanczos:
+        if hermitian:
             T = (T + backend.conj(T).T) / 2
         val, vr = _ritz(T, which, hermitian, backend)
         kk = min(k, m)
-        if not (restarted or return_info):
-            break
         residuals, converged = _residuals(vr, space.beta, kk, tol * space.scale)
-        if not restarted or converged or space.happy or restarts + 1 >= maxiter:
+        if converged or space.happy:
             break
-        V, H = _thick_restart(space.V, T, space.beta, val, vr, k, hermitian, backend, **kwargs)
-        space = _KrylovSpace(V, lanczos, H, space.scale, **kwargs)
-        restarts += 1
+        if m >= ncv_max:
+            if restarts + 1 >= maxiter:
+                break
+            V, H = _thick_restart(space.V, T, space.beta, val, vr, k, hermitian, backend, **kwargs)
+            space = _KrylovSpace(V, False, H, space.scale, **kwargs)
+            restarts += 1
 
     Y = [_combine(space.V, vr[:, it], **kwargs) for it in range(kk)]
-    if lanczos:
-        Y = [y / y.norm() for y in Y]
     if not return_info:
         return val[:kk], Y
-    info = {'restarts': restarts, 'krylov_steps': steps, 'residuals': residuals, 'converged': converged}
+    info = {'restarts': restarts, 'krylov_steps': steps, 'residuals': residuals, 'converged': converged,
+            'ncv': ncv_max if restarts else m, 'tol': tol}
     return val[:kk], Y, info
 
 
@@ -324,6 +332,22 @@ def _check_maxiter(name, maxiter):
     """ Validate the argument maxiter of Krylov methods. """
     if maxiter is not None and maxiter < 1:
         raise YastnError(f"{name}: maxiter should be None or a positive integer.")
+
+
+def _check_ncv(name, ncv, ncv_max, default, default_max):
+    """
+    Dimension of the Krylov space from which convergence is tested, and its largest dimension.
+    A missing one (None) is given by its default, adjusted to the one that is provided, so that ncv <= ncv_max.
+    """
+    if (ncv is not None and ncv < 1) or (ncv_max is not None and ncv_max < 1):
+        raise YastnError(f"{name}: ncv and ncv_max should be None or positive integers.")
+    if ncv is None:
+        ncv = default if ncv_max is None else min(default, ncv_max)
+    if ncv_max is None:
+        ncv_max = max(default_max, ncv)
+    if ncv_max < ncv:
+        raise YastnError(f"{name}: ncv_max should not be smaller than ncv.")
+    return ncv, ncv_max
 
 
 def _check_vector(name, v):
@@ -466,17 +490,20 @@ def _thick_restart(V, T, beta, val, vr, k, hermitian, backend, **kwargs):
     return [_combine(V, Q[:, i], **kwargs) for i in range(p)] + [V[m]], H
 
 
-def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False, maxiter=None, return_info=False,
-               stagnation=0., **kwargs) -> tuple[Vector, Number] | tuple[Vector, Number, dict]:
+def lin_solver(f, b, v0=None, ncv=None, tol=1e-13, pinv_tol=1e-13, hermitian=False, maxiter=None, return_info=False,
+               stagnation=0., *, ncv_max=None, **kwargs) -> tuple[Vector, Number] | tuple[Vector, Number, dict]:
     r"""
     Search for solution of the linear equation ``f(x) = b``, where ``x`` is estimated vector and ``f(x)`` is matrix-vector operation.
 
     The residual is minimized in the Krylov space spanned by the residual of the initial guess (GMRES),
     with the projected least-squares problem solved by pseudoinverse [1].
-    The Krylov space is expanded until the estimated residual is below ``tol`` relative to the norm of ``b``,
-    or up to ``ncv`` vectors. In the latter case, for ``maxiter`` larger than 1, a new Krylov space is started
-    from the current residual (restarted GMRES).
-    There are at most ``maxiter * (ncv + 1)`` executions of ``f``, plus one if ``v0`` is given.
+    From dimension ``ncv``, convergence is tested after each new vector: the Krylov space is expanded until the residual
+    is below ``tol`` relative to the norm of ``b``, up to dimension ``ncv_max``. If this is not sufficient,
+    for ``maxiter`` larger than 1, a new Krylov space is started from the current residual (restarted GMRES).
+    The residual is estimated from the projected problem, and then calculated for the solution, which executes ``f`` once.
+    If only the estimate is below the target, the same Krylov space is expanded further, as long as it reduces the residual.
+    There are at most ``maxiter * (ncv_max + 1)`` executions of ``f``, plus one if ``v0`` is given,
+    and plus one each time when the estimate was too low.
 
     Ref.[1] https://www.math.iit.edu/~fass/577_ch4_app.pdf
 
@@ -492,8 +519,9 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
         v0: vector | None
             Initial guess. The default is ``None``, i.e., a zero vector, for which ``f`` is not executed.
 
-        ncv: int
-            Maximal dimension of the employed Krylov space. The default is 10.
+        ncv: int | None
+            Dimension of the Krylov space from which convergence is tested, after each new vector.
+            The default is ``None``, i.e., 1.
 
         tol: float
             Target residual :math:`\|f(x) - b\| \leq tol \|b\|`.
@@ -519,11 +547,15 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
             ``restarts`` (number of restarts), ``krylov_steps`` (number of executions of ``f``),
             ``residuals`` (list of norms of the residual vector: for the initial guess, and after each Krylov space,
             also if its solution is rejected), ``converged`` (whether the residual is below the target given by ``tol``),
-            and ``stagnated`` (whether it is not, and the last Krylov space did not reduce it enough, see ``stagnation``).
+            ``stagnated`` (whether it is not, and the last Krylov space did not reduce it enough, see ``stagnation``),
+            ``ncv`` (the largest dimension of the Krylov space), and ``tol`` (the one used).
 
         stagnation: float
             Restarts stop also if a Krylov space reduces the norm of the residual by no more than this fraction,
             a number in the range [0, 1). For the default ``0.``, they stop if the residual does not decrease.
+
+        ncv_max: int | None
+            The largest dimension of the Krylov space. The default is ``None``, i.e., 10, or ``ncv`` if it is larger.
 
     Returns
     -------
@@ -542,15 +574,15 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
     if v0 is not None:
         _check_vector('lin_solver', v0)
     _check_maxiter('lin_solver', maxiter)
-    if ncv < 1:
-        raise YastnError("lin_solver: ncv should be a positive integer.")
+    ncv, ncv_max = _check_ncv('lin_solver', ncv, ncv_max, default=1, default_max=10)
     if not 0 <= stagnation < 1:
         raise YastnError("lin_solver: stagnation should be in the range [0, 1).")
     backend = b.config.backend
     maxiter = 1 if maxiter is None else maxiter
     normb = b.norm()
     lowest_tol = _lowest_tol(normb, backend)
-    target, pinv_tol = max(tol, lowest_tol) * normb.item(), max(pinv_tol, lowest_tol)
+    tol, pinv_tol = max(tol, lowest_tol), max(pinv_tol, lowest_tol)
+    target = tol * normb.item()
 
     def residual(x):
         """ Residual vector and its norm; x = None is a zero vector. """
@@ -563,30 +595,39 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
     x, steps, cycles, stagnated = v0, 0 if v0 is None else 1, 0, False
     r, normr = residual(x)
     residuals = [normr.item()]
-    scale = 0.  # estimate of the norm of f
+    scale, largest = 0., 0  # estimate of the norm of f; the largest dimension of the Krylov space
     while normr > target and cycles < maxiter and not stagnated:
         space = _KrylovSpace([r / normr], False, scale=scale, **kwargs)
         # Estimate of the residual of the projected problem, normr / |u|, where u spans the left null space of
         # (m + 1) x m matrix H. It is updated with each column of H; u is kept normalized.
         u, estimate = [1.], residuals[-1]
-        while space.m < ncv and not space.happy and estimate > target:
-            space.add(f(space.V[-1]))
+        goal, normr_new = target, float('inf')
+        while True:
+            while space.m < ncv_max and not space.happy and (space.m < ncv or estimate > goal):
+                space.add(f(space.V[-1]))
+                steps += 1
+                m = space.m
+                column = [space.H[(i, m - 1)].item() for i in range(m)]
+                if not space.happy:
+                    last = -sum(ui * hi for ui, hi in zip(u, column)) / space.beta.item()
+                    normu = (1 + abs(last) ** 2) ** 0.5
+                    u = [ui / normu for ui in u] + [last / normu]
+                    estimate = estimate / normu
+            # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
+            rows = m if space.happy else m + 1
+            T = backend.square_matrix_from_dict(space.H, rows)[:rows, :m]
+            y = backend.pinv(T, rcond=pinv_tol)[:, 0] * normr  # normr keeps the dependence on b for autograd
+            x_try = _combine(space.V, y, **kwargs) if x is None else _combine([x, *space.V], [1, *y], **kwargs)
+            r_try, normr_try = residual(x_try)
             steps += 1
-            m = space.m
-            column = [space.H[(i, m - 1)].item() for i in range(m)]
-            if not space.happy:
-                last = -sum(ui * hi for ui, hi in zip(u, column)) / space.beta.item()
-                normu = (1 + abs(last) ** 2) ** 0.5
-                u = [ui / normu for ui in u] + [last / normu]
-                estimate = estimate / normu
-        scale = space.scale
-        # projected problem: (m + 1) x m least squares, or m x m for an invariant Krylov space
-        rows = m if space.happy else m + 1
-        T = backend.square_matrix_from_dict(space.H, rows)[:rows, :m]
-        y = backend.pinv(T, rcond=pinv_tol)[:, 0] * normr  # normr keeps the dependence on b for autograd
-        x_new = _combine(space.V, y, **kwargs) if x is None else _combine([x, *space.V], [1, *y], **kwargs)
-        r_new, normr_new = residual(x_new)
-        steps += 1
+            improved = normr_try < normr_new
+            if improved:
+                x_new, r_new, normr_new = x_try, r_try, normr_try
+            if normr_new <= target or space.happy or m >= ncv_max or not improved:
+                break
+            # the estimate is too low due to rounding errors; expand the same space until it is lower
+            goal = estimate * min(target / normr_new.item(), 0.1)
+        scale, largest = space.scale, max(largest, m)
         cycles += 1
         residuals.append(normr_new.item())
         stagnated = residuals[-1] > target and residuals[-1] >= (1 - stagnation) * normr.item()
@@ -597,5 +638,5 @@ def lin_solver(f, b, v0=None, ncv=10, tol=1e-13, pinv_tol=1e-13, hermitian=False
     if not return_info:
         return x, normr
     info = {'restarts': max(cycles - 1, 0), 'krylov_steps': steps, 'residuals': residuals,
-            'converged': normr.item() <= target, 'stagnated': stagnated}
+            'converged': normr.item() <= target, 'stagnated': stagnated, 'ncv': largest, 'tol': tol}
     return x, normr, info

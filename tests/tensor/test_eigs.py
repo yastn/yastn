@@ -165,14 +165,10 @@ def test_eigs_exhausted_space(config_kwargs, dtype, tol, scale):
             for maxiter in (None, 20):
                 (val,), (vec,), info = yastn.eigs(lambda x: A @ x, v0, k=1, which='LM', ncv=2 * D, maxiter=maxiter,
                                                   hermitian=hermitian, return_info=True)
-                # for hermitian and no restarts, Lanczos vectors lose orthogonality; only the eigenvalue is accurate
-                if not hermitian or maxiter:
-                    assert (A @ vec - val.item() * vec).norm() < tol * norm
-                    assert info['converged']
+                assert (A @ vec - val.item() * vec).norm() < tol * norm
+                assert info['converged'] and info['krylov_steps'] <= D
                 if hermitian:
                     assert abs(abs(val.item()) - norm) < tol * norm
-                else:
-                    assert info['krylov_steps'] <= D
 
 
 @pytest.mark.parametrize("maxiter", [None, 3])
@@ -219,15 +215,65 @@ def test_eigs_converged(config_kwargs, hermitian, maxiter, tol=1e-10):
     v0.set_block(Ds=(D,), val=rng.normal(size=D))
     for ncv in (30, 60, 90):
         for k in (1, 3):
-            lanczos = hermitian and maxiter is None and k == 1
             vals, vecs = yastn.eigs(lambda x: A @ x, v0, k=k, which='SR', ncv=ncv, maxiter=maxiter, hermitian=hermitian)
             assert np.allclose(vals.tolist(), ev[:k], rtol=0, atol=tol)
             for th, y in zip(vals.tolist(), vecs):
-                assert (A @ y - th * y).norm() < (1e-6 if lanczos else tol)  # Lanczos vectors are not orthogonal
+                assert (A @ y - th * y).norm() < tol
                 assert abs(y.norm() - 1) < tol
             if hermitian:  # orthogonality of eigenvectors is imposed only for hermitian=True
                 G = np.array([[yastn.vdot(x, y).item() for y in vecs] for x in vecs])
                 assert np.allclose(G, np.eye(k), rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("hermitian", [True, False])
+@pytest.mark.parametrize("k", [1, 3])
+def test_eigs_ncv_max(config_kwargs, k, hermitian, tol=1e-8):
+    """ Krylov space is expanded from ncv until all k eigenpairs converge, up to ncv_max; then it is restarted. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 100
+    U = np.linalg.qr(rng.normal(size=(D, D)))[0]
+    if not hermitian:
+        U = U + 0.02 * rng.normal(size=(D, D))
+    ev = np.concatenate([[-5, -4, -3], np.linspace(-1, 1, D - 3)])
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=U @ np.diag(ev) @ np.linalg.inv(U))
+    v0 = yastn.Tensor(config=config, s=(-1,))
+    v0.set_block(Ds=(D,), val=rng.normal(size=D))
+    calls = []
+
+    def f(x):
+        calls.append(1)
+        return A @ x
+
+    def run(**opts):
+        calls.clear()
+        vals, vecs, info = yastn.eigs(f, v0, k=k, which='SR', tol=tol, hermitian=hermitian, return_info=True, **opts)
+        assert info['krylov_steps'] == len(calls) and info['tol'] == tol
+        for th, y, res in zip(vals.tolist(), vecs, info['residuals']):
+            assert abs((A @ y - th * y).norm() - res) < 1e-12
+        if info['converged']:
+            assert np.allclose(vals.tolist(), ev[:k], rtol=0, atol=100 * tol)
+        return info
+
+    info = run(ncv=5, ncv_max=60)
+    steps = info['krylov_steps']
+    assert info['converged'] and info['restarts'] == 0 and 5 < steps == info['ncv'] < 40
+    # one vector less is not sufficient; also if the space is not tested earlier
+    for ncv in (5, steps - 1):
+        info = run(ncv=ncv, ncv_max=steps - 1)
+        assert not info['converged'] and info['krylov_steps'] == info['ncv'] == steps - 1
+    # the space has at least ncv vectors, and exactly ncv if ncv_max is not given; the default is 10
+    for opts, ncv in (({'ncv': steps + 5, 'ncv_max': 60}, steps + 5), ({'ncv': 7}, 7), ({'ncv_max': 7}, 7), ({}, 10)):
+        info = run(**opts)
+        assert info['krylov_steps'] == info['ncv'] == ncv and info['restarts'] == 0
+    # restarts
+    info = run(ncv=5, ncv_max=10, maxiter=50)
+    assert info['converged'] and 0 < info['restarts'] < 49 and info['ncv'] == 10
+    # the last Krylov space is not expanded to ncv_max, if it is not needed
+    assert info['krylov_steps'] <= run(ncv=10, maxiter=50)['krylov_steps']
+    info = run(ncv=5, ncv_max=6, maxiter=2)
+    assert not info['converged'] and info['restarts'] == 1 and info['ncv'] == 6
 
 
 def test_eigs_raise(config_kwargs):
@@ -238,10 +284,17 @@ def test_eigs_raise(config_kwargs):
     f = lambda x: A @ x
     with pytest.raises(yastn.YastnError, match="which should be one of"):
         yastn.eigs(f, v0, which='XX')
-    with pytest.raises(yastn.YastnError, match="ncv should be larger than k"):
+    with pytest.raises(yastn.YastnError, match="ncv_max .* should be larger than k"):
         yastn.eigs(f, v0, k=3, ncv=3)
-    with pytest.raises(yastn.YastnError, match="ncv should be larger than k"):
+    with pytest.raises(yastn.YastnError, match="ncv_max .* should be larger than k"):
         yastn.eigs(f, v0, k=2, ncv=3, maxiter=10)
+    with pytest.raises(yastn.YastnError, match="ncv_max .* should be larger than k"):
+        yastn.eigs(f, v0, k=3, ncv_max=3)
+    with pytest.raises(yastn.YastnError, match="eigs: ncv_max should not be smaller than ncv"):
+        yastn.eigs(f, v0, ncv=5, ncv_max=4)
+    for opts in ({'ncv': 0}, {'ncv_max': 0}):
+        with pytest.raises(yastn.YastnError, match="eigs: ncv and ncv_max should be"):
+            yastn.eigs(f, v0, **opts)
     with pytest.raises(yastn.YastnError, match="maxiter should be"):
         yastn.eigs(f, v0, maxiter=0)
     with pytest.raises(yastn.YastnError, match="should be nonzero"):
