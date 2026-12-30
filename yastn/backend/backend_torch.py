@@ -663,12 +663,15 @@ def allclose(Adata, Bdata, rtol, atol):
     return torch.allclose(Adata.to(dtype=dtype), Bdata.to(dtype=dtype), rtol=rtol, atol=atol)
 
 
-def add(datas, metas, Dsize):
-    dtype = reduce(torch.promote_types, (data.dtype for data in datas))
-    newdata = torch.zeros(Dsize, dtype=dtype, device=datas[0].device)
-    for data, meta in zip(datas, metas):
+def add(datas, metas, Dsize, amplitudes=None):
+    """ Linear combination of datas; amplitude can be None. Scaled block by block, to limit memory for temporary arrays. """
+    if amplitudes is None:
+        amplitudes = [None] * len(datas)
+    dtypes = (data.dtype if amp is None else (data[:0] * amp).dtype for data, amp in zip(datas, amplitudes))
+    newdata = torch.zeros(Dsize, dtype=reduce(torch.promote_types, dtypes), device=datas[0].device)
+    for data, meta, amp in zip(datas, metas, amplitudes):
         for sl_c, sl_a in meta:
-            newdata[sl_c] = newdata[sl_c] + data[sl_a]
+            newdata[sl_c].add_(data[sl_a] if amp is None else data[sl_a] * amp)
     return newdata
 
 

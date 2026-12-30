@@ -616,12 +616,15 @@ def allclose(Adata, Bdata, rtol, atol):
     return np.allclose(Adata, Bdata, rtol=rtol, atol=atol)
 
 
-def add(datas, metas, Dsize):
-    dtype = reduce(np.promote_types, (data.dtype for data in datas))
-    newdata = np.zeros(Dsize, dtype=dtype)
-    for data, meta in zip(datas, metas):
+def add(datas, metas, Dsize, amplitudes=None):
+    """ Linear combination of datas; amplitude can be None. Scaled block by block, to limit memory for temporary arrays. """
+    if amplitudes is None:
+        amplitudes = [None] * len(datas)
+    dtypes = (data.dtype if amp is None else (data[:0] * amp).dtype for data, amp in zip(datas, amplitudes))
+    newdata = np.zeros(Dsize, dtype=reduce(np.promote_types, dtypes))
+    for data, meta, amp in zip(datas, metas, amplitudes):
         for sln, slo in meta:
-            newdata[sln] += data[slo]
+            newdata[sln] += data[slo] if amp is None else data[slo] * amp
     return newdata
 
 

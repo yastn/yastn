@@ -14,6 +14,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ test algebraic expressions using magic methods, e.g.: a + 2. * b,  a / 2. - c * 3.,  a + b ** 2"""
+import tracemalloc
+
 import numpy as np
 import pytest
 import yastn
@@ -480,6 +482,37 @@ def test_add_lazy_threshold(config_kwargs):
         for r in (ac + bc, ac - (-bc), yastn.add(ac, bc)):
             assert len(r.get_blocks_charge()) == nblocks
             assert (r._replace(config=config_U1) - dense).norm() < tol * dense.norm()
+
+
+def test_add_amplitudes(config_kwargs):
+    """ Data type, and values of linear combinations of tensors with different blocks. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config, s=1, t=t, D=D) for t, D in (((-1, 0, 1), (2, 3, 4)), ((0, 1), (3, 4)), ((1, 2), (4, 5)))]
+    dtypes = ['float32', 'float64', 'complex64', 'float64']
+    tensors = [yastn.rand(config, legs=[leg, legs[0].conj()], dtype=dtype) for leg, dtype in zip(legs + legs[:1], dtypes)]
+    copies = [x.copy() for x in tensors]
+    ulegs = dict(enumerate(yastn.add(*tensors).get_legs()))
+    arrays = [x.to_numpy(legs=ulegs) for x in tensors]
+    #
+    for num, amplitudes, dtype in ((1, (2,), 'float32'),
+                                   (1, (2j,), 'complex64'),
+                                   (2, (None, None), 'float64'),
+                                   (2, (0.5, 1j), 'complex128'),
+                                   (3, (-1, None, 2), 'complex128'),
+                                   (4, (0, 0.5, None, -1 + 2j), 'complex128')):
+        c = yastn.add(*tensors[:num], amplitudes=amplitudes)
+        ref = sum(x if amp is None else amp * x for x, amp in zip(arrays, amplitudes))
+        assert c.is_consistent() and c.yastn_dtype == dtype
+        assert np.linalg.norm(c.to_numpy(legs=ulegs) - ref) < 1e-6 * np.linalg.norm(ref)
+        with yastn.trace_flops():  # shapes and data type, without data
+            assert yastn.add(*tensors[:num], amplitudes=amplitudes).yastn_dtype == dtype
+    #
+    # amplitudes as an array of the backend
+    c = yastn.add(tensors[1], tensors[3], amplitudes=config.backend.to_tensor([2, -1j], dtype='complex128',
+                                                                              device=tensors[1].device))
+    assert np.linalg.norm(c.to_numpy(legs=ulegs) - 2 * arrays[1] + 1j * arrays[3]) < tol
+    #
+    assert all((x - y).norm() == 0 for x, y in zip(tensors, copies))  # input is not modified
 
 
 if __name__ == '__main__':
