@@ -55,7 +55,7 @@ def test_eigs_lanczos(config_kwargs):
     A = yastn.rand(config_U1, legs=[leg.conj(), leg, leg, leg.conj()], dtype='complex128')
     A = (A + A.conj().transpose(axes=(2, 3, 0, 1))) / 2
     f = lambda x: yastn.tensordot(A, x, axes=((2, 3), (0, 1)))
-    ev = np.linalg.eigvalsh(A.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')[(0, 0)])  # v0 has charge 0
+    ev = np.linalg.eigvalsh(A.config.backend.to_numpy(A.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')[(0, 0)]))  # v0 has charge 0
     #
     for which in ('SR', 'LR', 'LM'):
         for k in (1, 3):
@@ -67,7 +67,7 @@ def test_eigs_lanczos(config_kwargs):
             assert np.allclose(sorted(np.real(vals.tolist())), sorted(ref), atol=1e-10)
             for th, y in zip(vals, vecs):
                 assert (f(y) - th.item() * y).norm() < 1e-10
-            G = np.array([[yastn.vdot(x, y) for y in vecs] for x in vecs])  # orthonormal eigenvectors
+            G = np.array([[yastn.vdot(x, y).item() for y in vecs] for x in vecs])  # orthonormal eigenvectors
             assert np.allclose(G, np.eye(k), atol=1e-10)
 
 
@@ -78,7 +78,7 @@ def test_eigs_real_nonhermitian(config_kwargs):
     leg = yastn.Leg(config, s=1, t=(0, 1), D=(6, 6))
     A = yastn.rand(config, legs=[leg.conj(), leg, leg, leg.conj()], dtype='float64')
     f = lambda x: yastn.tensordot(A, x, axes=((2, 3), (0, 1)))
-    ev = np.linalg.eigvals(A.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')[(0, 0)])
+    ev = np.linalg.eigvals(A.config.backend.to_numpy(A.fuse_legs(axes=((0, 1), (2, 3)), mode='hard')[(0, 0)]))
     for which in ('LM', 'LR'):
         v0 = yastn.rand(config, legs=[leg.conj(), leg], n=0, dtype='float64')
         vals, vecs, info = yastn.eigs(f, v0, k=2, which=which, ncv=14, maxiter=200, tol=1e-10, return_info=True)
@@ -125,7 +125,7 @@ def test_eigs_default_and_small_space(config_kwargs):
     for hermitian in (True, False):
         vals, vecs, info = yastn.eigs(f, v0, k=1, ncv=5, hermitian=hermitian, return_info=True)
         assert info['restarts'] == 0 and info['krylov_steps'] == 5
-        assert info['residuals'][0] == pytest.approx((f(vecs[0]) - vals[0].item() * vecs[0]).norm(), rel=1e-6, abs=1e-12)
+        assert info['residuals'][0] == pytest.approx((f(vecs[0]) - vals[0].item() * vecs[0]).norm().item(), rel=1e-6, abs=1e-12)
     #
     # operator diag(1, 2) on a 2-dimensional space reachable from v0
     leg2 = yastn.Leg(config, s=1, t=(0,), D=(2,))
