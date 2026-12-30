@@ -1,10 +1,11 @@
 30-12-2026
-- `yastn.expmv`, `yastn.eigs` and `yastn.lin_solver` have a common setup of the Krylov space: convergence is tested after each new vector from dimension `ncv`,
+- `yastn.expmv`, `yastn.eigs`, `yastn.lin_solver`, and `yastn.svds` have a common setup of the Krylov space: convergence is tested after each new vector from dimension `ncv`,
   up to dimension `ncv_max` (a new keyword argument). By default, `eigs` has `ncv_max` equal to `ncv`, i.e., it builds the same space as before.
   In `lin_solver`, `ncv` was the largest dimension; use `ncv_max` instead. `info` has new fields `ncv` and `tol`.
 - `yastn.expmv`: `ncv` was the initial guess of the size of the Krylov space; the default is now 5, with `ncv_max` equal to 30.
   `info['ncv']` is the largest dimension used, and not a guess for the next call. `info['error']` includes the growth of errors during the evolution
   and rounding errors; `info` has a new field `converged`.
+- `yastn.svds`: `ncv` was the dimension of the Krylov space for a restart; use `ncv_max` instead. A diagonal tensor raises `YastnError`.
 - `yastn.eigs`: `tol` is relative to the norm of `f`, instead of the eigenvalue.
 - `yastn.lin_solver`: the initial guess is optional (`v0=None`, a zero vector). New argument `stagnation` stops restarts that do not reduce
   the residual enough. `info` has new fields `residuals` and `stagnated`.

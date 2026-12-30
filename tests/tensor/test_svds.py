@@ -423,6 +423,72 @@ def test_svds_exact_low_rank(config_kwargs):
         assert np.allclose(S1[t].tolist(), S0[t].tolist(), atol=tol)
 
 
+def test_svds_ncv_max(config_kwargs):
+    """ Krylov space is expanded from ncv until all triples converge, up to ncv_max; then it is restarted. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 200
+    U, V = (np.linalg.qr(rng.normal(size=(D, D)))[0] for _ in range(2))
+    sv = 0.5 ** np.arange(D)
+    a = yastn.Tensor(config=config, s=(-1, 1))
+    a.set_block(Ds=(D, D), val=U @ np.diag(sv) @ V)
+
+    def run(k, **opts):
+        _, S, _, info = yastn.svds(a, k=k, return_info=True, **opts)
+        assert info['converged'] and np.allclose(np.sort(S.to_numpy().diagonal())[::-1], sv[:k], rtol=0, atol=tol)
+        return info
+
+    for k in (1, 4):
+        info = run(k)
+        ncv = info['ncv']
+        assert k < ncv < 20 and info['krylov_steps'] == 2 * ncv and info['restarts'] == 0  # the default ncv_max is 20
+        assert run(k, ncv=15)['ncv'] == 15  # at least ncv vectors
+        info = run(k, ncv_max=ncv - 2)
+        assert info['ncv'] == ncv - 2 and info['restarts'] > 0
+        info = yastn.svds(a, k=k, ncv_max=ncv - 2, maxiter=1, return_info=True)[-1]
+        assert not info['converged'] and info['restarts'] == 0
+    assert run(1, tol=0)['tol'] == 20 * np.finfo('float64').eps
+
+
+@pytest.mark.parametrize("dtype", ['float32', 'complex64'])
+@pytest.mark.parametrize("scale", [1e-6, 1., 1e6])
+def test_svds_single_precision(config_kwargs, dtype, scale):
+    """
+    Exact low rank in single precision, where the end of the Krylov space has to be detected.
+    Regression test: the threshold was below rounding errors, which gave restarts up to maxiter.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    D, rank = 120, 5
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        x, y = (np.linalg.qr(rng.normal(size=(D, rank)))[0] for _ in range(2))
+        sv = scale * np.arange(rank, 0, -1)
+        a = yastn.Tensor(config=config, s=(-1, 1), dtype=dtype)
+        a.set_block(Ds=(D, D), val=x @ np.diag(sv) @ y.T)
+        U, S, V, info = yastn.svds(a, k=8, return_info=True)
+        assert info['converged'] and info['restarts'] == 0 and info['krylov_steps'] < 30
+        assert U.yastn_dtype == V.yastn_dtype == dtype and S.yastn_dtype == 'float32'
+        assert (U @ S @ V - a).norm() < 1e-5 * a.norm()
+        assert np.allclose(np.sort(S.to_numpy().diagonal())[::-1][:rank], sv, rtol=1e-5)
+
+
+@torch_test
+@pytest.mark.parametrize("ncv_max", [None, 8])
+def test_svds_autograd(config_kwargs, ncv_max):
+    """ Gradient of the sum of leading singular values with respect to the matrix, also with restarts. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D, k = 60, 2
+    U, V = (np.linalg.qr(rng.normal(size=(D, D)))[0] for _ in range(2))
+    a = yastn.Tensor(config=config, s=(-1, 1))
+    a.set_block(Ds=(D, D), val=U @ np.diag(0.6 ** np.arange(D)) @ V)
+    a.requires_grad_(True)
+    _, S, _, info = yastn.svds(a, k=k, tol=1e-10, ncv_max=ncv_max, return_info=True)
+    assert info['converged'] and (info['restarts'] > 0) == (ncv_max is not None)
+    S.trace().to_number().backward()
+    assert np.allclose(a.grad().to_numpy(), U[:, :k] @ V[:k, :], rtol=0, atol=1e-6)
+
+
 @pytest.mark.parametrize('sU, nU', [(1, True), (1, False), (-1, True), (-1, False)])
 def test_svds_k_block_dict(config_kwargs, sU, nU):
     """ k_block given as a dict, and info['k_per_sector'], are indexed by charges of S. """
@@ -462,6 +528,13 @@ def test_svds_raise(config_kwargs):
         yastn.svds(a, D_total=2, which='SM')
     with pytest.raises(yastn.YastnError, match="maxiter should be"):
         yastn.svds(a, D_total=2, maxiter=0)
+    with pytest.raises(yastn.YastnError, match="svds: ncv_max should not be smaller than ncv"):
+        yastn.svds(a, D_total=2, ncv=5, ncv_max=4)
+    for opts in ({'ncv': 0}, {'ncv_max': 0}):
+        with pytest.raises(yastn.YastnError, match="svds: ncv and ncv_max should be"):
+            yastn.svds(a, D_total=2, **opts)
+    with pytest.raises(yastn.YastnError, match="svds does not support diagonal tensors"):
+        yastn.svds(yastn.eye(config_U1, legs=[leg.conj(), leg]))
     with pytest.warns(DeprecationWarning, match="solver is no longer used"):
         yastn.svds(a, D_total=2, solver='arpack')
     leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 60))  # sectors solved by dense svd, and by Krylov iterations

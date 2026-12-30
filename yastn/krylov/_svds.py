@@ -21,18 +21,20 @@ from __future__ import annotations
 from math import ceil
 import warnings
 
+import numpy as np
+
 from ..tensor import YastnError, Tensor, truncation_mask
 from ..tensor._auxiliary import _clear_axes, _unpack_axes, get_blocks
 from ..tensor._merging import _Fusion, _fuse_blocks, _unfuse_blocks
 from ..tensor._tests import _test_axes_all
 from ..tensor.linalg import _meta_svd
-from ._krylov import _check_maxiter
+from ._krylov import _check_maxiter, _check_ncv, _lowest_tol
 
 __all__ = ['svds']
 
 
-def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, maxiter=None,
-         return_singular_vectors=True, return_info=False, **kwargs) -> tuple[Tensor, Tensor, Tensor]:
+def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, maxiter=100,
+         return_singular_vectors=True, return_info=False, *, ncv_max=None, **kwargs) -> tuple[Tensor, Tensor, Tensor]:
     r"""
     Leading singular triples of tensor ``A``, viewed as a matrix between two groups of legs.
 
@@ -67,13 +69,17 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
             Number of singular triples to compute; the default is 1. ``D_total``, if given and larger, takes precedence.
 
         ncv: int | None
-            Dimension of the Krylov space in a sector; the default is ``max(2 * k_t + 1, 20)``
-            for ``k_t`` triples requested in that sector, limited by the dimensions of the sector.
+            Dimension of the Krylov space in a sector from which convergence is tested, after each new vector.
+            For dimensions of 20 or more, it is tested only after each expansion by a tenth,
+            as the cost of a test grows fast with the dimension.
+            The default is ``None``, i.e., ``k_t`` for ``k_t`` triples requested in that sector;
+            a smaller value is replaced by it.
 
         tol: float
             Convergence criterion: the residual :math:`\|A^\dagger u - \sigma v\|` of each computed triple
-            is at most ``tol`` times the largest singular value in its sector. The default is ``1e-12``.
-            ``tol <= 0`` stands for ``1e-14``, about the precision of the residual estimate.
+            is at most ``tol`` times the largest singular value in its sector.
+            Values below 20 times the machine precision are replaced by it.
+            The default is ``1e-12``.
 
         which: str
             Only ``'LM'`` (largest singular values) is supported.
@@ -83,7 +89,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
 
         maxiter: int | None
             Maximal number of Krylov spaces built in a sector, i.e., of restarts plus one, counted over all
-            continuations of the run of the sector. The default is ``None``, i.e., at most 100.
+            continuations of the run of the sector. The default is 100; ``None`` has the same meaning.
 
         return_singular_vectors: bool
             If ``False``, return only the singular values `S`. The default is ``True``.
@@ -92,7 +98,13 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
             If ``True``, return also a dict with fields ``restarts`` (summed over sectors),
             ``krylov_steps`` (number of products with the blocks of ``A`` and their conjugate transposes),
             ``k_per_sector`` (number of computed triples per sector, before the global truncation),
-            and ``converged`` (whether all sectors converged).
+            ``converged`` (whether all sectors converged), ``ncv`` (the largest dimension of the Krylov space in all sectors;
+            0 if only dense SVD was used), and ``tol`` (the one used).
+
+        ncv_max: int | None
+            The largest dimension of the Krylov space in a sector, for which the space is restarted.
+            The default is ``None``, i.e., ``max(2 * k_t + 1, 20)``, or ``ncv`` if it is larger.
+            It is not smaller than ``k_t + 2``, and is limited by the dimensions of the sector.
 
         Additional kwargs:
 
@@ -149,6 +161,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     if v0 is not None:
         raise YastnError("svds: initial guess v0 is not supported.")
     _check_maxiter('svds', maxiter)
+    _check_ncv('svds', ncv, ncv_max, default=1, default_max=1)  # resolved in each sector
     for name in ('solver', 'options', 'rng'):
         if name in kwargs:
             warnings.warn(f"svds: argument {name} is no longer used.", DeprecationWarning, stacklevel=2)
@@ -163,6 +176,8 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     k_block = kwargs.get('k_block', None)
 
     _test_axes_all(A, axes)
+    if A.isdiag:
+        raise YastnError('svds does not support diagonal tensors. Use .diag() first.')
     config, backend, sym = A.config, A.config.backend, A.config.sym
     out_ml, out_mr = _clear_axes(*axes)
     out_hl, out_hr = _unpack_axes(A.mfs, out_ml, out_mr)
@@ -184,7 +199,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
         k_block_t = inf if k_block is None else (k_block.get(key, inf) if isinstance(k_block, dict) else k_block)
         kmax_t = min(k_compute, min(D), D_block_max, k_block_t)
         if kmax_t >= 1:
-            sectors[key] = _SectorSVD(data[slice(*slc)].reshape(tuple(D)), ncv, tol, maxiter, backend, A.yastn_dtype)
+            sectors[key] = _SectorSVD(data[slice(*slc)].reshape(tuple(D)), ncv, ncv_max, tol, maxiter, backend, A.yastn_dtype)
             kmax[key] = int(kmax_t)
 
     # number of triples to compute in each sector; truncations depending on the whole computed spectrum
@@ -220,7 +235,9 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     info = {'restarts': sum(sec.restarts for sec in sectors.values()),
             'krylov_steps': sum(sec.steps for sec in sectors.values()),
             'k_per_sector': {key: res[1].shape[0] for key, res in results.items()},
-            'converged': all(sec.converged for sec in sectors.values())}
+            'converged': all(sec.converged for sec in sectors.values()),
+            'ncv': max((sec.largest for sec in sectors.values()), default=0),
+            'tol': max(tol, _lowest_tol(data, backend))}
 
     k_found = {key: results[key][1].shape[0] if key in results else 0 for key in key_of_block.values()}
     meta, sizes, struct_Um, struct_S, struct_Vm = _meta_svd(sym, struct_am, sU, nU, k_found if k_found else 0)
@@ -281,30 +298,35 @@ class _SectorSVD:
     Golub-Kahan-Lanczos bidiagonalization with full reorthogonalization builds orthonormal bases U and V with
     :math:`M V = U B` and :math:`M^\dagger U = V B^\dagger + \beta v e^T`. Without restarts, B is upper bidiagonal;
     after a thick restart, it is the diagonal of kept singular values with a full column coupling them to the next vector.
+    Convergence is tested using a copy of B on CPU; the final B has scalars of the backend, which keeps autograd.
     The decomposition is kept between calls of :meth:`solve`, so that a run can be continued to more triples.
     Small blocks, or blocks where many triples are requested, use a dense SVD.
     """
 
-    def __init__(self, M, ncv, tol, maxiter, backend, dtype):
-        self.M, self.ncv, self.backend, self.dtype = M, ncv, backend, dtype
-        self.tol = tol if tol > 0 else 1e-14  # tol <= 0: about the precision of the residual estimate
+    def __init__(self, M, ncv, ncv_max, tol, maxiter, backend, dtype):
+        self.M, self.ncv, self.ncv_max, self.backend, self.dtype = M, ncv, ncv_max, backend, dtype
+        lowest_tol = _lowest_tol(M, backend)
+        self.tol = max(tol, lowest_tol)
         self.maxit = 100 if maxiter is None else maxiter
         self.r, self.c = M.shape
         self.mn = min(self.r, self.c)
         self.nM = float(backend.norm_matrix(M))
         if not self.nM < float('inf'):  # also True for nan
             raise YastnError("svds: tensor contains nan or inf.")
-        self.tiny = 1e-14 * self.nM  # vectors below that after orthogonalization: the Krylov space is invariant
+        self.tiny = lowest_tol * self.nM  # vectors not above that after orthogonalization: the Krylov space is invariant
         self.dense, self.MH, self.Ub, self.Vb, self.B = None, None, None, None, {}
-        self.happy, self.beta = None, None
-        self.restarts, self.steps, self.converged = 0, 0, True
+        self.array = np.zeros((0, 0), dtype=dtype)  # NumPy copy of B in the memory of CPU, to test convergence
+        self.nu, self.happy, self.beta = 0, None, None
+        self.restarts, self.steps, self.largest, self.converged = 0, 0, 0, True
 
     def solve(self, kt):
         """ Up to kt leading singular triples as (U, S, Vh); None if M has no nonzero singular values. """
         if self.nM == 0:
             return None
         backend = self.backend
-        m = min(self.mn, max(2 * kt + 1, 20) if self.ncv is None else max(self.ncv, kt + 2))
+        ncv, m = _check_ncv('svds', self.ncv, self.ncv_max, default=kt, default_max=max(2 * kt + 1, 20))
+        ncv, m = max(ncv, kt), min(self.mn, max(m, kt + 2))
+        target = ncv  # dimension of the next test of convergence
         if self.dense is not None or 2 * kt >= self.mn or 2 * m >= self.mn:  # dense SVD
             if self.dense is None:
                 self.dense = backend.svd(self.M)
@@ -314,21 +336,26 @@ class _SectorSVD:
             self.MH = backend.conj(self.M).T
             v = backend.rand(self.c, dtype=self.dtype, distribution=(-1, 1), device=backend.get_device(self.M))
             self.Vb = (v / backend.norm_matrix(v)).reshape((self.c, 1))
+        if m > len(self.array):
+            pad = m - len(self.array)
+            self.array = np.pad(self.array, ((0, pad), (0, pad)))
         while True:
-            if not self.happy:
-                self._expand(0 if self.Ub is None else self.Ub.shape[1], m)
-            nu = 0 if self.Ub is None else self.Ub.shape[1]
+            while not self.happy and self.nu < target:
+                self._add()
+            nu = self.nu
             if nu == 0:
                 return None
-            nv = self.Vb.shape[1] if self.happy == 'left' else nu
-            Bm = backend.square_matrix_from_dict(self.B, max(nu, nv), device=backend.get_device(self.M))[:nu, :nv]
+            nv = nu + 1 if self.happy == 'left' else nu
+            P, sig, _ = np.linalg.svd(self.array[:nu, :nv])
+            n = min(kt, nu)
+            thr = self.tol * max(float(sig[0]), self.tiny)
+            converged = bool(self.happy) or all(abs(self.beta * P[nu - 1, :n]) <= thr)
+            if not converged and nu < m:
+                target = min(m, nu + max(1, nu // 10))  # an interval, as the cost of a test is cubic in nu
+                continue
+            # the same with scalars of the backend, which keeps autograd
+            Bm = backend.square_matrix_from_dict(self.B, nv, device=backend.get_device(self.M))[:nu, :nv]
             P, sig, Qh = backend.svd(Bm)
-            n = min(kt, sig.shape[0])
-            if self.happy:
-                converged = True
-            else:
-                thr = self.tol * max(float(sig[0]), self.tiny)
-                converged = all(float(abs(self.beta * P[nu - 1, i])) <= thr for i in range(n))
             if converged or self.restarts + 1 >= self.maxit:
                 break
             # thick restart: keep p leading Ritz triples and the next vector of V
@@ -336,31 +363,38 @@ class _SectorSVD:
             self.Vb = backend.concatenate([self.Vb[:, :nu] @ backend.conj(Qh[:p, :]).T, self.Vb[:, nu:nu + 1]], axis=1)
             self.Ub = self.Ub @ P[:, :p]
             self.B = {(i, i): sig[i] for i in range(p)}
+            self.array[:] = 0
+            self.array[range(p), range(p)] = backend.to_numpy(sig[:p])
+            self.nu, target = p, max(ncv, p + 1)
             self.restarts += 1
         self.converged = converged
         return self.Ub @ P[:, :n], sig[:n], Qh[:n, :] @ backend.conj(self.Vb[:, :nv]).T
 
-    def _expand(self, j0, m):
-        """ Expand the bases from dimension j0 to m, unless the Krylov space becomes invariant. """
-        backend, M, r, c = self.backend, self.M, self.r, self.c
-        for j in range(j0, m):
-            w = M @ self.Vb[:, j]
-            self.steps += 1
-            if self.Ub is not None:
-                w, h = _orthogonalize(w, self.Ub, backend)
-                for i in range(j):
-                    self.B[(i, j)] = h[i]
-            alpha = backend.norm_matrix(w)
-            if float(alpha) <= self.tiny:
-                self.happy = 'left'  # M v_j lies in span(U): exact decomposition with an extra column of B
-                return
-            self.B[(j, j)] = alpha
-            u = (w / alpha).reshape((r, 1))
-            self.Ub = u if self.Ub is None else backend.concatenate([self.Ub, u], axis=1)
-            z, _ = _orthogonalize(self.MH @ u[:, 0], self.Vb, backend)
-            self.steps += 1
-            self.beta = backend.norm_matrix(z)
-            if float(self.beta) <= self.tiny:
-                self.happy = 'right'  # M^dag u_j lies in span(V): exact decomposition
-                return
-            self.Vb = backend.concatenate([self.Vb, (z / self.beta).reshape((c, 1))], axis=1)
+    def _add(self):
+        """ Expand the bases by one vector each, unless the Krylov space is invariant. """
+        backend, j = self.backend, self.nu
+        w = self.M @ self.Vb[:, j]
+        self.steps += 1
+        if self.Ub is not None:
+            w, h = _orthogonalize(w, self.Ub, backend)
+            for i in range(j):
+                self.B[(i, j)] = h[i]
+            self.array[:j, j] = backend.to_numpy(h)
+        alpha = backend.norm_matrix(w)
+        if float(alpha) <= self.tiny:
+            self.happy = 'left'  # M v_j lies in span(U): exact decomposition with an extra column of B
+            return
+        self.B[(j, j)] = alpha
+        self.array[j, j] = float(alpha)
+        u = (w / alpha).reshape((self.r, 1))
+        self.Ub = u if self.Ub is None else backend.concatenate([self.Ub, u], axis=1)
+        self.nu = j + 1
+        self.largest = max(self.largest, self.nu)
+        z, _ = _orthogonalize(self.MH @ u[:, 0], self.Vb, backend)
+        self.steps += 1
+        beta = backend.norm_matrix(z)
+        self.beta = float(beta)
+        if self.beta <= self.tiny:
+            self.happy = 'right'  # M^dag u_j lies in span(V): exact decomposition
+            return
+        self.Vb = backend.concatenate([self.Vb, (z / beta).reshape((self.c, 1))], axis=1)
