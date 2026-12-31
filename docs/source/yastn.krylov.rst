@@ -1,10 +1,13 @@
+##############
 Krylov methods
-==============
+##############
 
+********************
 Implemented in YASTN
---------------------
+********************
 
-We provide a high-level, backend-agnostic implementation of some Krylov-based algorithms used in :class:`yastn.tn.mps`.
+We provide a high-level, backend-agnostic implementation of some Krylov-based algorithms,
+to be used in :class:`yastn.tn.mps` and :class:`yastn.tn.fpeps`.
 They assume a linear operation acting on a generalized vector, i.e., an instance of any class
 that has the members of :class:`yastn.KrylovVector`. An example is :class:`yastn.Tensor`.
 The exception is :meth:`yastn.svds`, which decomposes a :class:`yastn.Tensor`.
@@ -26,11 +29,12 @@ The exception is :meth:`yastn.svds`, which decomposes a :class:`yastn.Tensor`.
 A vector of another kind can be wrapped as a :class:`yastn.Tensor` with :meth:`yastn.Tensor.from_raw_tensor`.
 In the following example, a complex array is mapped to a real vector, as the operator is linear only for real coefficients.
 
-.. literalinclude:: /../../tests/tensor/test_lin_solver.py
+.. literalinclude:: /../../tests/krylov/test_lin_solver.py
     :pyobject: test_lin_solver_real_linear
 
+***************
 Other libraries
----------------
+***************
 With *NumPy* backend, it is possible to link to algorithms in
 `sparse.sparse.linalg <https://docs.scipy.org/doc/scipy/reference/sparse.linalg.html>`_,
 employing :meth:`yastn.Tensor.to_dict` and :meth:`yastn.Tensor.from_dict`, combined
