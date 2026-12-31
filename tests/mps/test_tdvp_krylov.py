@@ -242,7 +242,7 @@ def test_krylov_eigenstate(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     _, _, H = heisenberg_long_range(ops, N=6)
     psi = mps.product_mps(ops.vec_z(val=1), N=6)
-    E = mps.measure_mpo(psi, H, psi)
+    E = mps.measure_mpo(psi, H, psi).item()
     phi = psi.copy()
     out = list(mps.tdvp_(phi, H, times=(0, 0.3), dt=0.1, method='krylov', opts_svd=opts_exact, normalize=False))[-1]
     assert all(info['ncv'] == [1] and info['err'] == [0.] for info in out.info)
