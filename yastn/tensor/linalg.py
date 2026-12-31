@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from numbers import Number
+from numbers import Integral, Number
 from typing import TYPE_CHECKING
 from warnings import warn
 
@@ -99,8 +99,11 @@ def svd_with_truncation(a, axes=(0, 1),
         these are the last leg of `U` and the first leg of `V`.
 
     policy: str
-        ``"fullrank"`` or ``"lowrank"`` are allowed. For ``"fullrank"`` use a standard full (but reduced) SVD,
-        while ``"lowrank"`` uses a randomized or truncated SVD and requires ``D_block`` or ``k_block`` in ``kwargs``.
+        Strategy for computing the SVD, see :meth:`yastn.linalg.svd`. The default ``"fullrank"`` is a standard (reduced) SVD.
+        The other ones, ``"lowrank"``, ``"randomized"``, ``"block_arnoldi"``, ``"block_propack"``, and ``"krylov"``,
+        compute only some singular triples in each block. They require ``D_block``, or ``k_block`` in ``kwargs``,
+        to set their number; ``D_total`` is not sufficient. If both are given, ``k_block`` triples are computed,
+        and ``D_block`` is used only in the truncation.
 
     tol: float
         Relative tolerance with respect to the largest absolute value element of ``S``.
@@ -206,8 +209,12 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
             * ``"block_arnoldi"`` partial SVD using scipy's svds arnoldi method. Requires providing ``k_block`` in ``kwargs``.
             * ``"block_propack"`` partial SVD using scipy's svds propack method. Requires providing ``k_block`` in ``kwargs``.
             * ``"krylov"`` partial SVD using :meth:`yastn.svds` to compute ``k_block`` singular triples in each block.
-                Requires providing ``k_block`` in ``kwargs``. It works directly on the backend, and supports autograd
-                and ``compute_uv=False``.
+                Requires providing ``k_block`` in ``kwargs``. It works directly on the backend, and supports ``compute_uv=False``.
+                Parameters of the solver (``tol``, ``ncv``, ``maxiter``) have their default values, and there is no information
+                if it converged; use :meth:`yastn.svds` directly to control them. If a singular value is degenerate within a block,
+                some of its copies can be missed. It supports ``torch.autograd``, but not ``torch.func``.
+                For the gradient of a CTMRG fixed point, use ``"fullrank"`` in the fixed-point step, as the gradient
+                obtained with ``"krylov"`` is less accurate there.
 
     thresh: float
         For ``policy='block_arnoldi'`` or ``policy='block_propack'``, this sets the
@@ -230,9 +237,10 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
         The default is ``False``.
 
     k_block: None (default) | int | dict
-        When ``policy='lowrank'``, number of singular values to compute in each block.
-        If ``D_block`` is provided, it is used instead to determine number of singular values to compute.
+        Number of singular values to compute in each block, for all policies other than ``'fullrank'``.
+        If it is not provided, ``D_block`` is used instead; one of them is required.
         Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
+        For symmetries with a single charge, they can be given as integers instead of tuples.
         For charges missing in the dictionary, the smallest of its values is used.
 
     Returns
@@ -359,6 +367,18 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     return U, S, V
 
 
+def _charges_as_tuples(sym, x):
+    """
+    If x is a dict indexed by charges, change integer keys to tuples, which are used in blocks; anything else is returned as it is.
+    """
+    if not isinstance(x, dict):
+        return x
+    out = {(t,) if isinstance(t, Integral) else tuple(t): v for t, v in x.items()}
+    if any(len(t) != sym.NSYM for t in out):
+        raise YastnError(f"Keys of a dictionary should be charges of the symmetry; got {list(x)}.")
+    return out
+
+
 def _meta_svd(sym, struct, sU, nU, k_block):
     """
     Return metadata and structures for an SVD.
@@ -372,6 +392,7 @@ def _meta_svd(sym, struct, sU, nU, k_block):
         tuple[tuple[slice, shape, slice in U, shape in U, slice in S, slice in V, shape in V ]]
     """
     bl_a = get_blocks(sym, struct)
+    k_block = _charges_as_tuples(sym, k_block)
 
     ax0 = 1 if nU else 0
     ss = struct.legs[1].s if nU else -struct.legs[0].s
@@ -689,6 +710,7 @@ def truncation_mask(S, which='LR',
     Smask = abs(S.detach()) > float('-inf')  # all True
 
     if tol_block != float('-inf') or D_block != float('inf'):
+        tol_block, D_block = (_charges_as_tuples(S.config.sym, x) for x in (tol_block, D_block))
         tol_null = float('inf') if isinstance(tol_block, dict) else tol_block
         D_null = 0 if isinstance(D_block, dict) else D_block
 

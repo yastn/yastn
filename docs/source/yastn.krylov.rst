@@ -36,7 +36,7 @@ In the following example, a complex array is mapped to a real vector, as the ope
 Other libraries
 ***************
 With *NumPy* backend, it is possible to link to algorithms in
-`sparse.sparse.linalg <https://docs.scipy.org/doc/scipy/reference/sparse.linalg.html>`_,
+`scipy.sparse.linalg <https://docs.scipy.org/doc/scipy/reference/sparse.linalg.html>`_,
 employing :meth:`yastn.Tensor.to_dict` and :meth:`yastn.Tensor.from_dict`, combined
 with :meth:`yastn.split_data_and_meta` and :meth:`yastn.combine_data_and_meta`.
 See an :ref:`example<examples/tensor/decomposition:combining with scipy.sparse.linalg.eigs>`.

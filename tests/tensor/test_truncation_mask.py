@@ -252,6 +252,8 @@ def test_truncation_mask_zero_spectrum(config_kwargs):
     assert kept(yastn.truncation_mask(S)) == {0: 3, 1: 2}
     assert sum(kept(yastn.truncation_mask(S, D_total=4)).values()) == 4
     assert kept(yastn.truncation_mask(S, D_block=1)) == {0: 1, 1: 1}
+    for D_block in ({(0,): 1}, {0: 1}):  # charges can be given as integers; missing blocks are removed
+        assert kept(yastn.truncation_mask(S, D_block=D_block)) == {0: 1, 1: 0}
     #
     # with explicit tol, zero values are not above tol * max(S) and are truncated
     assert kept(yastn.truncation_mask(S, tol=1e-12)) == {0: 0, 1: 0}

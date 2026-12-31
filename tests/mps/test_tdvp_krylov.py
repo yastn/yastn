@@ -280,6 +280,27 @@ def test_krylov_default_tol(config_kwargs):
     assert ncv['default'] < ncv['strict']
 
 
+def test_krylov_non_hermitian(config_kwargs):
+    """
+    By default, H is not assumed to be hermitian, as in the other methods; opts_expmv['hermitian'] is respected.
+    Regression test: 'krylov' assumed a hermitian H, giving a wrong result for a non-hermitian one.
+    """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N, T = 6, 0.3
+    terms = [mps.Hterm(1., [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in (i - 1, i + 1) if 0 <= j < N]
+    terms += [mps.Hterm(-0.5j * (i + 1), [i], [ops.n()]) for i in range(N)]  # losses
+    H = mps.generate_mpo(mps.product_mpo(ops.I(), N), terms)
+    psi0 = mps.product_mps([ops.vec_n(val=i % 2) for i in range(N)])
+    Hd, leg = dense_H(H)
+    ref = scipy.linalg.expm(-1j * T * Hd) @ dense_state(psi0, leg)
+    for opts, exact in (({}, True), ({'opts_expmv': {'tol': 1e-12}}, True), ({'opts_expmv': {'hermitian': False}}, True),
+                        ({'opts_expmv': {'hermitian': True}, 'opts_krylov': {'hermitian': False}}, True),
+                        ({'opts_expmv': {'hermitian': True}}, False)):
+        psi = psi0.copy()
+        list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact, normalize=False, **opts))
+        assert (np.linalg.norm(dense_state(psi, leg) - ref) < 1e-8) == exact
+
+
 def test_krylov_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
     _, _, H = heisenberg_nn(ops, N=4)

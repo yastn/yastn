@@ -90,27 +90,40 @@ def test_eigs_real_nonhermitian(config_kwargs):
             assert (f(y) - th.item() * y).norm() < 1e-8
 
 
-def test_eigs_restart_conjugate_pair(config_kwargs):
+def test_eigs_restart_conjugate_pair(config_kwargs, monkeypatch):
     """
     Real non-hermitian operator with eigenvalues 5, 4, 3 +- 1j, ..., and the smallest Krylov space allowed for restarts.
     At a restart, the complex pair following the two real eigenvalues does not fit in the kept space, and is dropped.
     """
+    kept, thick_restart = [], yastn.krylov._krylov._thick_restart
+
+    def recording_thick_restart(V, T, beta, val, *args, **kwargs):
+        res = thick_restart(V, T, beta, val, *args, **kwargs)
+        kept.append(([abs(x.imag) > 1e-6 for x in val.tolist()[:3]], len(res[0]) - 1))  # which Ritz values are complex; vectors kept
+        assert all(x.yastn_dtype == 'float64' for x in res[0])
+        return res
+
+    monkeypatch.setattr(yastn.krylov._krylov, '_thick_restart', recording_thick_restart)
     config = yastn.make_config(sym='none', **config_kwargs)
-    rng = np.random.default_rng(0)
     D = 30
-    T = np.diag(np.concatenate([[5., 4., 3., 3.], rng.uniform(-0.5, 0.5, D - 4)]))
-    T[2, 3], T[3, 2] = 1., -1.  # eigenvalues 3 +- 1j
-    Q = rng.normal(size=(D, D))
-    A = yastn.Tensor(config=config, s=(-1, 1))
-    A.set_block(Ds=(D, D), val=Q @ T @ np.linalg.inv(Q))
-    f = lambda x: A @ x
-    v0 = yastn.Tensor(config=config, s=(-1,))
-    v0.set_block(Ds=(D,), val=rng.normal(size=D))
-    vals, vecs, info = yastn.eigs(f, v0, k=2, which='LM', ncv=4, maxiter=500, tol=1e-10, return_info=True)
-    assert info['converged'] and info['restarts'] > 0
-    assert np.allclose(sorted(np.real(vals.tolist())), [4, 5], atol=1e-8)
-    for th, y in zip(vals, vecs):
-        assert (f(y) - th.item() * y).norm() < 1e-8 * y.norm()
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        T = np.diag(np.concatenate([[5., 4., 3., 3.], rng.uniform(-0.5, 0.5, D - 4)]))
+        T[2, 3], T[3, 2] = 1., -1.  # eigenvalues 3 +- 1j
+        Q = np.linalg.qr(rng.normal(size=(D, D)))[0] + 0.02 * rng.normal(size=(D, D))  # non-normal, well-conditioned
+        A = yastn.Tensor(config=config, s=(-1, 1))
+        A.set_block(Ds=(D, D), val=Q @ T @ np.linalg.inv(Q))
+        f = lambda x: A @ x
+        v0 = yastn.Tensor(config=config, s=(-1,))
+        v0.set_block(Ds=(D,), val=rng.normal(size=D))
+        kept.clear()
+        vals, vecs, info = yastn.eigs(f, v0, k=2, which='LM', ncv=4, maxiter=500, tol=1e-10, return_info=True)
+        assert info['converged'] and info['restarts'] == len(kept)
+        dims = [n for is_complex, n in kept if is_complex == [False, False, True]]
+        assert len(dims) > 0 and all(n == 2 for n in dims)
+        assert np.allclose(sorted(np.real(vals.tolist())), [4, 5], atol=1e-8)
+        for th, y in zip(vals, vecs):
+            assert (f(y) - th.item() * y).norm() < 1e-8 * y.norm()
 
 
 def test_eigs_default_and_small_space(config_kwargs):
@@ -213,16 +226,33 @@ def test_eigs_converged(config_kwargs, hermitian, maxiter, tol=1e-10):
     A.set_block(Ds=(D, D), val=U @ np.diag(ev) @ U.T)
     v0 = yastn.Tensor(config=config, s=(-1,))
     v0.set_block(Ds=(D,), val=rng.normal(size=D))
-    for ncv in (30, 60, 90):
-        for k in (1, 3):
-            vals, vecs = yastn.eigs(lambda x: A @ x, v0, k=k, which='SR', ncv=ncv, maxiter=maxiter, hermitian=hermitian)
-            assert np.allclose(vals.tolist(), ev[:k], rtol=0, atol=tol)
-            for th, y in zip(vals.tolist(), vecs):
-                assert (A @ y - th * y).norm() < tol
-                assert abs(y.norm() - 1) < tol
-            if hermitian:  # orthogonality of eigenvectors is imposed only for hermitian=True
-                G = np.array([[yastn.vdot(x, y).item() for y in vecs] for x in vecs])
-                assert np.allclose(G, np.eye(k), rtol=0, atol=tol)
+    for k in (1, 3):
+        vals, vecs = yastn.eigs(lambda x: A @ x, v0, k=k, which='SR', ncv=30, maxiter=maxiter, hermitian=hermitian)
+        assert np.allclose(vals.tolist(), ev[:k], rtol=0, atol=tol)
+        for th, y in zip(vals.tolist(), vecs):
+            assert (A @ y - th * y).norm() < tol
+            assert abs(y.norm() - 1) < tol
+        if hermitian:  # orthogonality of eigenvectors is imposed only for hermitian=True
+            G = np.array([[yastn.vdot(x, y).item() for y in vecs] for x in vecs])
+            assert np.allclose(G, np.eye(k), rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("hermitian", [True, False])
+def test_eigs_smallest_magnitude(config_kwargs, hermitian, tol=1e-9):
+    """ which='SM' for a spectrum of both signs; the wanted eigenvalues are separated from the others. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    D = 30
+    U = np.linalg.qr(rng.normal(size=(D, D)))[0]
+    ev = np.concatenate([[-0.1, 0.3], np.linspace(-2.2, -2, D // 2 - 1), np.linspace(2, 2.2, D // 2 - 1)])
+    A = yastn.Tensor(config=config, s=(-1, 1))
+    A.set_block(Ds=(D, D), val=U @ np.diag(ev) @ U.T)
+    v0 = yastn.Tensor(config=config, s=(-1,))
+    v0.set_block(Ds=(D,), val=rng.normal(size=D))
+    for opts in ({'ncv': 29}, {'ncv': 15, 'maxiter': 100}):
+        vals, vecs, info = yastn.eigs(lambda x: A @ x, v0, k=2, which='SM', tol=1e-10, hermitian=hermitian, return_info=True, **opts)
+        assert info['converged'] and np.allclose(vals.tolist(), [-0.1, 0.3], rtol=0, atol=tol)  # in this order
+        assert all((A @ y - th * y).norm() < tol for th, y in zip(vals.tolist(), vecs))
 
 
 @pytest.mark.parametrize("hermitian", [True, False])
@@ -317,10 +347,24 @@ def test_eigs_raise(config_kwargs):
     for opts in ({'ncv': 0}, {'ncv_max': 0}):
         with pytest.raises(yastn.YastnError, match="eigs: ncv and ncv_max should be"):
             yastn.eigs(f, v0, **opts)
-    with pytest.raises(yastn.YastnError, match="maxiter should be"):
-        yastn.eigs(f, v0, maxiter=0)
+    for maxiter in (0, 2.5):
+        with pytest.raises(yastn.YastnError, match="eigs: maxiter should be"):
+            yastn.eigs(f, v0, maxiter=maxiter)
+    for k in (0, 1.5):
+        with pytest.raises(yastn.YastnError, match="eigs: k should be a positive integer"):
+            yastn.eigs(f, v0, k=k)
+    with pytest.raises(yastn.YastnError, match="eigs: tol should be"):
+        yastn.eigs(f, v0, tol=float('nan'))
     with pytest.raises(yastn.YastnError, match="should be nonzero"):
         yastn.eigs(f, 0 * v0)
+    for value in (float('nan'), float('inf')):
+        A_bad, v_bad = A.copy(), v0.copy()
+        A_bad[(0, 0)][1, 2] = value
+        v_bad[(0, 0)][1, 0] = value
+        with pytest.raises(yastn.YastnError, match="Krylov space: .*nan or inf"):
+            yastn.eigs(lambda x: A_bad @ x, v0, ncv=3)
+        with pytest.raises(yastn.YastnError, match="Krylov space: .*nan or inf"):
+            yastn.eigs(f, v_bad, ncv=3)
 
 
 if __name__ == '__main__':

@@ -27,10 +27,10 @@ from ._mps_obc import add
 from ...tensor import YastnError
 
 KRYLOV_DEFAULTS = {'ncv_max': 8, 'tol_krylov': None, 'thresh_G': 1e-12, 'opts_svd_k': None,
-                   'max_sweeps_k': 2, 'hermitian': True, 'max_halvings': 4}
+                   'max_sweeps_k': 2, 'hermitian': None, 'max_halvings': 4}
 
 
-def _parse_opts_krylov(opts_krylov, opts_svd):
+def _parse_opts_krylov(opts_krylov, opts_svd, opts_expmv=None):
     """ Fill defaults of opts_krylov and validate the keys. """
     opts = dict(KRYLOV_DEFAULTS)
     if opts_krylov is not None:
@@ -38,6 +38,8 @@ def _parse_opts_krylov(opts_krylov, opts_svd):
         if unknown:
             raise YastnError(f"TDVP: unknown keys in opts_krylov: {sorted(unknown)}.")
         opts.update(opts_krylov)
+    if opts['hermitian'] is None:  # the same as in the other methods, where it is passed to yastn.expmv
+        opts['hermitian'] = False if opts_expmv is None else opts_expmv.get('hermitian', False)
     if opts['opts_svd_k'] is None:
         opts['opts_svd_k'] = opts_svd
     if opts['tol_krylov'] is None:

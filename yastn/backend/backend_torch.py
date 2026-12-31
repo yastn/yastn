@@ -128,7 +128,16 @@ def copy(x):
 
 
 def to_numpy(x):
-    return x if isinstance(x, (int, float, complex)) else x.numpy(force=True).copy()
+    if isinstance(x, (int, float, complex)):
+        return x
+    try:
+        return x.numpy(force=True).copy()
+    except RuntimeError as err:
+        if torch._C._functorch.is_functorch_wrapped_tensor(x):
+            raise RuntimeError("Data cannot be converted to NumPy inside torch.func transforms, e.g., torch.func.vjp. "
+                               "In particular, Krylov methods, including policy='krylov' in svd, "
+                               "support only torch.autograd.") from err
+        raise
 
 
 def get_shape(x):
@@ -414,7 +423,8 @@ def svd(data, meta=None, sizes=None, fullrank_uv=False, ad_decomp_reg=1.0e-12, d
         if data.device.type == 'mps':
             U, S, Vh = torch.linalg.svd(data.cpu(), full_matrices=False)
             return U.to(data.device), S.to(data.device), Vh.to(data.device)
-        return torch.linalg.svd(data, full_matrices=False)
+        # as in kernel_svd; gesvdj, the default on cuda, is slower for small matrices, and less accurate
+        return torch.linalg.svd(data, full_matrices=False, driver='gesvd' if data.is_cuda else None)
     return kernel_svd.apply(data, meta, sizes, fullrank_uv, ad_decomp_reg, driver, diagnostics)
 
 

@@ -67,6 +67,7 @@ def test_hermitian_and_restarts(config_kwargs):
     assert info0['ncv'] == 6 and info0['tol'] == 1e-13
     x, res, info = yastn.lin_solver(f, b, 0 * b, ncv_max=6, maxiter=20, tol=1e-13, return_info=True)
     assert info['converged'] and info['restarts'] > 0 and res < 1e-13 * b.norm() < res0
+    assert info['ncv'] == 6  # the largest dimension, also if the last Krylov space is smaller
     assert (f(x) - b).norm() < 1e-12 * b.norm()
     assert len(info['residuals']) == info['restarts'] + 2 and not info['stagnated']
     assert abs(info['residuals'][0] - b.norm()) < 1e-12 * b.norm() and info['residuals'][-1] == res
@@ -78,6 +79,8 @@ def test_hermitian_and_restarts(config_kwargs):
             yastn.lin_solver(f, b, 0 * b, **opts)
     with pytest.raises(yastn.YastnError, match="lin_solver: ncv_max should not be smaller than ncv"):
         yastn.lin_solver(f, b, 0 * b, ncv=12, ncv_max=11)
+    with pytest.raises(yastn.YastnError, match="lin_solver: tol should be"):
+        yastn.lin_solver(f, b, tol=float('nan'))
     for stagnation in (-0.1, 1., float('nan')):
         with pytest.raises(yastn.YastnError, match="lin_solver: stagnation should be"):
             yastn.lin_solver(f, b, 0 * b, stagnation=stagnation)
@@ -125,6 +128,10 @@ def test_lin_solver_early_stopping(config_kwargs):
         calls.clear()
         _, _, info = yastn.lin_solver(f, b, maxiter=2, tol=1e-15, return_info=True, **opts)
         assert len(calls) == 2 * (ncv + 1) and info['ncv'] == ncv
+    #
+    # tol=0 is replaced by the lowest one
+    _, res, info = yastn.lin_solver(f, b, ncv_max=60, maxiter=5, tol=0, return_info=True)
+    assert info['tol'] == 20 * np.finfo('float64').eps and info['converged'] and res <= info['tol'] * b.norm()
     #
     # b = 0; f is not executed
     calls.clear()

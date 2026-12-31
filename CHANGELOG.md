@@ -2,6 +2,19 @@
 - `yastn.linalg.svd` with `policy='krylov'` respects `Uaxis`, `Vaxis`, `fix_signs`, and `svd_on_cpu`; they were ignored, and signs were always fixed.
 - `yastn.svds` and `yastn.linalg.svd` with `policy='krylov'`: for charges missing in a dict `k_block`, the smallest of its values is used,
   as for other partial solvers in `yastn.linalg.svd`; previously, there was no limit.
+- `yastn.svds`: new defaults are `tol=1e-12` (previously 0, i.e., machine precision) and `maxiter=100` (previously `None`).
+  Unknown keyword arguments, and `k` that is not a positive integer, raise `YastnError`; previously they were silently ignored or gave an empty result.
+- `yastn.linalg.svd` with `policy='krylov'` and `yastn.svds`: gradients of blocks decomposed with a dense SVD are regularized, as for `policy='fullrank'`;
+  previously, they were nan for low-rank or degenerate blocks.
+- `yastn.expmv`: the error is estimated with a safer bound on the growth rate; previously, it could be underestimated for a vector weakly coupled
+  to a quickly growing part of the space. `YastnError` is raised if `ncv_max` is so small that it would take thousands of very short time steps.
+- `yastn.tn.mps.tdvp_` with `method='krylov'` does not assume a hermitian `H` by default. The default of `opts_krylov['hermitian']`
+  is the value in `opts_expmv`, or `False`; it was `True`. Set it to `True` for a hermitian `H`, as it is faster.
+- Dictionaries `D_block`, `k_block`, and `tol_block` in truncated decompositions can have integer keys for symmetries with a single charge;
+  previously, such keys were silently not matched. Keys of a wrong length raise `YastnError`.
+- `yastn.expmv`, `yastn.eigs`, `yastn.lin_solver`, and `yastn.svds` raise `YastnError` if `tol` is negative or nan, or if `ncv`, `ncv_max`, or `maxiter` are not integers.
+- `yastn.add` raises `TypeError` for unknown keyword arguments, and so do `yastn.expmv`, `yastn.eigs`, and `yastn.lin_solver`, which pass them to `add`;
+  previously they were silently ignored.
 
 
 30-12-2026

@@ -62,7 +62,7 @@ def __sub__(a, b) -> 'Tensor':
     return out
 
 
-def add(*tensors, amplitudes=None, lazy_threshold=None, **kwargs) -> 'Tensor':
+def add(*tensors, amplitudes=None, lazy_threshold=None) -> 'Tensor':
     r"""
     Linear combination of tensors with given amplitudes, :math:`\sum_i amplitudes[i] tensors[i]`.
 

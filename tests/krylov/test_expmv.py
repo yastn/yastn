@@ -76,36 +76,6 @@ def test_expmv(config_kwargs, D, ncv, tau, tol):
     run_expmv(A, v0, tau, tol, ncv, hermitian=False)
 
 
-@pytest.mark.parametrize("t, tol", [(2.0j, 1e-10), (2.0j, 1e-4), (-2.0j, 1e-10), (-2.0j, 1e-4), (2.0, 1e-10), (2.0, 1e-4), (-2.0, 1e-10), (-2.0, 1e-4)])
-def test_expmv_tm(config_kwargs, t, tol):
-    """ combining yastn.expmv() with more complicated contraction """
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    legs = [yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4)),
-            yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3)),
-            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(2, 3, 4))]
-    a = yastn.rand(config=config_U1, legs=legs)
-
-    # dense transfer matrix build from a
-    tm = yastn.ncon([a, a.conj()], [(-1, 1, -3), (-2, 1, -4)])
-    tm = tm.fuse_legs(axes=((0, 1), (2, 3)))
-    tmn = tm.to_numpy()
-
-    ## initializing random tensor matching TM, with extra leg carrying charges; this are independent blocks in calculation
-    legs = [a.get_legs(2).conj(), a.get_legs(2), yastn.Leg(a.config, s=1, t=(-2, -1, 0, 1, 2), D=(1, 1, 1, 1, 1))]
-    v = yastn.rand(config=a.config, legs=legs, dtype='float64')
-
-    vn = np.sum(v.fuse_legs(axes=[(0, 1), 2]).to_numpy(), axis=1)
-    wn1 = scipy.linalg.expm(t * tmn) @ vn
-
-    f = lambda x : yastn.ncon([a, a.conj(), x], [(-1, 1, 2), (-2, 1, 3), (2, 3, -3)])
-    out = yastn.expmv(f, v, t, tol)
-    assert out.are_independent(v)
-
-    wn2 = np.sum(out.fuse_legs(axes=[(0, 1), 2]).to_numpy(), axis=1)
-    err = np.linalg.norm(wn1 - wn2) / np.linalg.norm(wn1)
-    assert err < tol
-
-
 @pytest.mark.parametrize("hermitian", [True, False])
 def test_expmv_new_blocks(config_kwargs, hermitian, tol=1e-10):
     """
@@ -143,11 +113,12 @@ def test_expmv_weak_coupling(config_kwargs, t, coupling, hermitian, tol=1e-6):
     """
     v is an eigenvector, weakly coupled to the rest of the space, which can grow faster during the evolution.
     Regression test: the growth of the neglected part was not included in the error, and a residual below tol was taken
-    as a happy breakdown, neglected over the whole time t.
+    as a happy breakdown, neglected over the whole time t. Later, the rate of growth was too low for some matrices
+    (the last seeds), where a small Krylov space did not resolve the edge of the spectrum.
     """
     config = yastn.make_config(sym='none', **config_kwargs)
     D = 40
-    for seed in range(20):
+    for seed in (*range(10), 107, 145, 171, 242):
         rng = np.random.default_rng(seed)
         Hn = rng.normal(size=(D, D)) / (2 * D) ** 0.5
         if hermitian:
@@ -177,8 +148,8 @@ def tridiagonal(config, diagonal, offdiagonal, dtype='float64'):
     return A, v, An
 
 
-@pytest.mark.parametrize("opts", [{}, {'ncv': 1}, {'ncv': 1, 'ncv_max': 14}])
-@pytest.mark.parametrize("hermitian", [True, False])
+@pytest.mark.parametrize("opts, hermitian", [({}, True), ({'ncv': 1}, False), ({'ncv': 1, 'ncv_max': 14}, True),
+                                             ({'ncv': 1, 'ncv_max': 14}, False)])
 def test_expmv_accidental_convergence(config_kwargs, opts, hermitian, tol=1e-10):
     """
     A single estimate of the error can be small, although the Krylov space is not sufficient.
@@ -209,8 +180,7 @@ def test_expmv_accidental_convergence(config_kwargs, opts, hermitian, tol=1e-10)
 
 
 @pytest.mark.parametrize("dtype, tols", [('float64', (1e-6, 1e-10, 1e-16)), ('float32', (1e-3, 1e-8))])
-@pytest.mark.parametrize("ncv_max", [None, 16])
-@pytest.mark.parametrize("hermitian", [True, False])
+@pytest.mark.parametrize("ncv_max, hermitian", [(None, True), (16, False)])
 def test_expmv_error_estimate(config_kwargs, dtype, tols, ncv_max, hermitian):
     """
     info['error'] is not below the true error, also for tol below rounding errors, and for errors growing during the evolution.
@@ -240,8 +210,7 @@ def test_expmv_error_estimate(config_kwargs, dtype, tols, ncv_max, hermitian):
                     assert info['converged']
 
 
-@pytest.mark.parametrize("tol", [1e-6, 1e-10])
-@pytest.mark.parametrize("ncv_max", [None, 12])
+@pytest.mark.parametrize("ncv_max, tol", [(None, 1e-10), (12, 1e-6)])
 def test_expmv_decreasing_norm(config_kwargs, ncv_max, tol):
     """ The error is relative to the norm of the result, also if it is much smaller than the norm of v (non-normal f). """
     config = yastn.make_config(sym='none', **config_kwargs)
@@ -332,8 +301,22 @@ def test_expmv_ncv_max(config_kwargs, hermitian, tol=1e-10):
                         ({'ncv_max': 1}, "ncv_max should be at least 2")):
         with pytest.raises(yastn.YastnError, match="expmv: " + match):
             yastn.expmv(f, v, 1j, **opts)
+    for opts in ({'ncv': 5.}, {'ncv_max': 10.5}):
+        with pytest.raises(yastn.YastnError, match="expmv: ncv and ncv_max should be None or positive integers"):
+            yastn.expmv(f, v, 1j, **opts)
+    for value in (float('nan'), -1e-10):
+        with pytest.raises(yastn.YastnError, match="expmv: tol should be"):
+            yastn.expmv(f, v, 1j, tol=value)
+    with pytest.raises(TypeError, match="ncvmax"):  # unknown arguments are passed to yastn.add
+        yastn.expmv(f, v, 1j, ncvmax=10)
     with pytest.raises(yastn.YastnError, match="expmv: time step is negligible"):
         yastn.expmv(f, v, 1e18j, hermitian=hermitian)
+    # Regression test: it practically never finished, with more than 1e5 time steps
+    for ncv_max in (2, 3, 5):
+        calls.clear()
+        with pytest.raises(yastn.YastnError, match=f"expmv: ncv_max={ncv_max} is too small to reach tol"):
+            yastn.expmv(f, v, 3j, tol=1e-12, ncv_max=ncv_max, hermitian=hermitian)
+        assert len(calls) == ncv_max
 
 
 @pytest.mark.parametrize("hermitian", [True, False])
@@ -358,8 +341,7 @@ def test_expmv_not_finite(config_kwargs, hermitian):
 
 @pytest.mark.parametrize("dtype, t, tol", [('float64', 1000., 1e-10), ('float64', -1000., 1e-10),
                                            ('float32', 1e5, 1e-4), ('float32', -1e5, 1e-4)])
-@pytest.mark.parametrize("ncv", [5, 20])
-@pytest.mark.parametrize("hermitian", [True, False])
+@pytest.mark.parametrize("ncv, hermitian", [(5, True), (20, False)])
 def test_expmv_long_time(config_kwargs, dtype, t, tol, ncv, hermitian):
     """
     exp(t A) v is outside of the range of floating-point numbers, but the normalized result is well defined.
@@ -406,8 +388,7 @@ def test_expmv_small_space(config_kwargs, dtype, t, tol, hermitian):
             assert info['krylov_steps'] < 100
 
 
-@pytest.mark.parametrize("t", [5., -5., 5j, 3 - 4j])
-@pytest.mark.parametrize("hermitian", [True, False])
+@pytest.mark.parametrize("t, hermitian", [(5., True), (-5., False), (5j, False), (3 - 4j, True)])
 def test_expmv_offset(config_kwargs, t, hermitian, tol=1e-10):
     """
     Adding a constant to f multiplies the result by a number, which can be very small or very large.

@@ -19,6 +19,7 @@ with thick restarts, done separately in each charge sector, with all operations 
 """
 from __future__ import annotations
 from math import ceil
+from numbers import Integral
 import warnings
 
 import numpy as np
@@ -27,10 +28,13 @@ from ..tensor import YastnError, Tensor, truncation_mask
 from ..tensor._auxiliary import _clear_axes, _unpack_axes, get_blocks
 from ..tensor._merging import _Fusion, _fuse_blocks, _unfuse_blocks
 from ..tensor._tests import _test_axes_all
-from ..tensor.linalg import _meta_svd
-from ._krylov import _check_maxiter, _check_ncv, _lowest_tol
+from ..tensor.linalg import _charges_as_tuples, _meta_svd
+from ._krylov import _check_maxiter, _check_ncv, _check_tol, _lowest_tol
 
 __all__ = ['svds']
+
+SVDS_KWARGS = {'sU', 'nU', 'Uaxis', 'Vaxis', 'compute_uv', 'fix_signs', 'adaptive', 'k_block', 'D_total', 'D_block',
+               'reltol', 'reltol_block', 'largest_gap', 'eps_multiplet', 'hermitian', 'mask_f'}
 
 
 def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, maxiter=100,
@@ -39,7 +43,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     Leading singular triples of tensor ``A``, viewed as a matrix between two groups of legs.
 
     As ``A`` is block-diagonal in charge sectors, the singular triples are computed separately in each sector,
-    so that their charges are exact and singular values degenerate between sectors are all found.
+    so that their charges are exact, and singular values degenerate between sectors are all found.
     In a sector, Golub-Kahan-Lanczos bidiagonalization with full reorthogonalization is used,
     with thick restarts (J. Baglama and L. Reichel, SIAM J. Sci. Comput. 27, 19 (2005)).
     It works with ``A`` and its conjugate transpose directly, not with :math:`A^\dagger A`,
@@ -53,8 +57,15 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     below the ``max(k, D_total)``-th largest computed one overall (or ``reltol`` times the largest, if larger);
     the Krylov run of the sector is continued, not started over. The computed triples are then truncated globally
     as in :meth:`yastn.linalg.svd_with_truncation`, so that the result has the same structure.
-    A singular value degenerate within a single sector is found only once (a limitation of Krylov methods with a single
-    starting vector).
+
+    .. note::
+        If a singular value is degenerate within a single sector, some of its copies can be missed, and smaller singular
+        values are returned in their place, or fewer than requested, also with ``converged`` equal to ``True``.
+        It is a limitation of Krylov methods with a single starting vector. The sectors decomposed with a dense SVD
+        are not affected. Use :meth:`yastn.linalg.svd_with_truncation` with ``policy='fullrank'`` if all copies are needed.
+
+    With *PyTorch* backends, the decomposition supports ``torch.autograd``, but not ``torch.func`` transforms.
+    If gradients are required, sectors of a low rank, for which the Krylov space becomes invariant, are decomposed with a dense SVD.
 
     Parameters
     ----------
@@ -136,6 +147,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
             k_block: int | dict
                 Largest number of singular triples to compute in a sector; a dict is indexed by charges
                 of ``S``, as in :meth:`yastn.linalg.svd`; for missing charges, the smallest of its values is used.
+                For symmetries with a single charge, it can be given as an integer instead of a tuple.
 
             The following parameters govern the truncation of the computed singular triples,
             see :meth:`yastn.linalg.truncation_mask`.
@@ -148,6 +160,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
 
             D_block: int | dict
                 Largest number of singular triples to keep in a single block; an int also limits the number computed.
+                A dict is indexed by charges of ``S``; blocks with missing charges are removed.
 
             largest_gap, eps_multiplet, hermitian, mask_f:
                 Passed to :meth:`yastn.linalg.truncation_mask`.
@@ -160,20 +173,26 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
         raise YastnError("svds: only which='LM' is supported.")
     if v0 is not None:
         raise YastnError("svds: initial guess v0 is not supported.")
+    if not isinstance(k, Integral) or k < 1:
+        raise YastnError("svds: k should be a positive integer.")
+    _check_tol('svds', tol)
     _check_maxiter('svds', maxiter)
     _check_ncv('svds', ncv, ncv_max, default=1, default_max=1)  # resolved in each sector
     for name in ('solver', 'options', 'rng'):
         if name in kwargs:
             warnings.warn(f"svds: argument {name} is no longer used.", DeprecationWarning, stacklevel=2)
             kwargs.pop(name)
+    unknown = set(kwargs) - SVDS_KWARGS
+    if unknown:
+        raise YastnError(f"svds: unknown arguments: {', '.join(sorted(unknown))}.")
     compute_uv = kwargs.get('compute_uv', return_singular_vectors)
     sU, nU = kwargs.get('sU', 1), kwargs.get('nU', True)
     Uaxis, Vaxis = kwargs.get('Uaxis', -1), kwargs.get('Vaxis', 0)
     fix_signs = kwargs.get('fix_signs', True)
     D_total = kwargs.get('D_total', k)
     k_compute = max(D_total, k)
-    D_block = kwargs.get('D_block', float('inf'))
-    k_block = kwargs.get('k_block', None)
+    D_block = _charges_as_tuples(A.config.sym, kwargs.get('D_block', float('inf')))
+    k_block = _charges_as_tuples(A.config.sym, kwargs.get('k_block', None))
 
     _test_axes_all(A, axes)
     if A.isdiag:
@@ -301,7 +320,8 @@ class _SectorSVD:
     after a thick restart, it is the diagonal of kept singular values with a full column coupling them to the next vector.
     Convergence is tested using a copy of B on CPU; the final B has scalars of the backend, which keeps autograd.
     The decomposition is kept between calls of :meth:`solve`, so that a run can be continued to more triples.
-    Small blocks, or blocks where many triples are requested, use a dense SVD.
+    Small blocks, or blocks where many triples are requested, use a dense SVD. It is used also if the Krylov space becomes
+    invariant, e.g., for a low-rank M, and M requires grad.
     """
 
     def __init__(self, M, ncv, ncv_max, tol, maxiter, backend, dtype):
@@ -328,11 +348,8 @@ class _SectorSVD:
         ncv, m = _check_ncv('svds', self.ncv, self.ncv_max, default=kt, default_max=max(2 * kt + 1, 20))
         ncv, m = max(ncv, kt), min(self.mn, max(m, kt + 2))
         target = ncv  # dimension of the next test of convergence
-        if self.dense is not None or 2 * kt >= self.mn or 2 * m >= self.mn:  # dense SVD
-            if self.dense is None:
-                self.dense = backend.svd(self.M)
-            U, S, Vh = self.dense
-            return U[:, :kt], S[:kt], Vh[:kt, :]
+        if self.dense is not None or 2 * kt >= self.mn or 2 * m >= self.mn:
+            return self._solve_dense(kt)
         if self.Vb is None:
             self.MH = backend.conj(self.M).T
             v = backend.rand(self.c, dtype=self.dtype, distribution=(-1, 1), device=backend.get_device(self.M))
@@ -369,7 +386,21 @@ class _SectorSVD:
             self.nu, target = p, max(ncv, p + 1)
             self.restarts += 1
         self.converged = converged
+        if self.happy and backend.requires_grad(self.M):
+            # The residual vector neglected here is zero, but its derivative is not, which would give a wrong gradient.
+            return self._solve_dense(kt)
         return self.Ub @ P[:, :n], sig[:n], Qh[:n, :] @ backend.conj(self.Vb[:, :nv]).T
+
+    def _solve_dense(self, kt):
+        """ Dense SVD as in yastn.linalg.svd, with gradients regularized for a degenerate or low-rank M. """
+        if self.dense is None:
+            DU, DV = (self.r, self.mn), (self.mn, self.c)
+            sizes = (self.r * self.mn, self.mn, self.mn * self.c)
+            meta = ((slice(0, self.r * self.c), (self.r, self.c), slice(0, sizes[0]), DU, slice(0, sizes[1]), slice(0, sizes[2]), DV),)
+            U, S, Vh = self.backend.svd(self.M.reshape(-1), meta, sizes)
+            self.dense = U.reshape(DU), S, Vh.reshape(DV)
+        U, S, Vh = self.dense
+        return U[:, :kt], S[:kt], Vh[:kt, :]
 
     def _add(self):
         """ Expand the bases by one vector each, unless the Krylov space is invariant. """

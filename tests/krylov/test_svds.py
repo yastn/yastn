@@ -23,15 +23,15 @@ torch_test = pytest.mark.skipif("'torch' not in config.getoption('--backend')",
                                 reason="Uses torch.autograd.gradcheck().")
 
 
-def test_svds_zero_block(config_kwargs):
+@pytest.mark.parametrize('policy', ['block_arnoldi', 'krylov'])
+def test_svds_zero_block(config_kwargs, policy):
     """Partial SVD excludes a structurally present but zero-valued sector."""
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 3))
     a = yastn.rand(config=config_U1, legs=[leg.conj(), leg])
     a.set_block(ts=(0, 0), val='zeros')
 
-    U, S, V = yastn.svd(a, policy='block_arnoldi', D_block=1,
-                        svds_thresh=1)
+    U, S, V = yastn.svd(a, policy=policy, D_block=1, svds_thresh=1)
 
     assert S.get_blocks_charge() == ((1, 1),)
     assert all(x.is_consistent() for x in (U, S, V))
@@ -172,6 +172,12 @@ def test_svds_edge_cases(config_kwargs):
         U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_total=4, nU=nU)
         assert (S1 - S0).norm() < tol and (S2 - S0).norm() < tol and (U1 @ S2 @ V1 - U0 @ S0 @ V0).norm() < tol
     #
+    # legs transposed without moving data
+    at = a.transpose(axes=(1, 0))
+    U1, S1, V1 = yastn.svds(at, D_total=4)
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(at.consume_transpose(), D_total=4)
+    assert (S1 - S0).norm() < tol and (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
+    #
     U1, S1, V1 = yastn.svds(a, D_total=100)  # all singular triples
     assert S1.get_shape(axes=0) == yastn.linalg.svd(a)[1].get_shape(axes=0) and (U1 @ S1 @ V1 - a).norm() < tol
     #
@@ -212,6 +218,11 @@ def test_svds_adaptive(config_kwargs):
         assert S1.get_legs(axes=0) == S2.get_legs(axes=0) == S0.get_legs(axes=0)
         assert (S1 - S0).norm() < tol and (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
         assert sum(info1['k_per_sector'].values()) < sum(info2['k_per_sector'].values())
+    #
+    # tolerance in each block
+    S1 = yastn.svds(a, D_total=30, reltol_block=0.95)[1]
+    S0 = yastn.linalg.svd_with_truncation(a, D_total=30, tol_block=0.95)[1]
+    assert S1.get_legs(axes=0) == S0.get_legs(axes=0) and 0 < S1.get_shape(axes=0) < 30 and (S1 - S0).norm() < tol
     #
     # custom mask, which keeps fewer than 30 singular values in each sector
     mask_f = lambda x: x > 0.8 * x.norm(p='inf')
@@ -289,7 +300,19 @@ def test_svds_ncv_max(config_kwargs):
         assert info['ncv'] == ncv - 2 and info['restarts'] > 0
         info = yastn.svds(a, k=k, ncv_max=ncv - 2, maxiter=1, return_info=True)[-1]
         assert not info['converged'] and info['restarts'] == 0
+        # the largest dimension is at least k + 2; maxiter=None allows for restarts
+        info = run(k, ncv_max=k, maxiter=None)
+        assert info['ncv'] == k + 2 and info['restarts'] > 0
     assert run(1, tol=0)['tol'] == 20 * np.finfo('float64').eps
+    #
+    # the result and the number of steps do not depend on the scale of the tensor
+    infos = []
+    for scale in (1., 1e-20, 1e20):
+        config.backend.random_seed(seed=0)  # the initial vector is random
+        _, S, _, info = yastn.svds(scale * a, k=4, ncv_max=8, return_info=True)
+        assert np.allclose(np.sort(S.to_numpy().diagonal())[::-1] / scale, sv[:4], rtol=0, atol=tol)
+        infos.append(info)
+    assert infos[0]['converged'] and infos[0] == infos[1] == infos[2]
 
 
 @pytest.mark.parametrize("dtype", ['float32', 'complex64'])
@@ -329,6 +352,41 @@ def test_svds_autograd(config_kwargs, ncv_max):
     assert info['converged'] and (info['restarts'] > 0) == (ncv_max is not None)
     S.trace().to_number().backward()
     assert np.allclose(a.grad().to_numpy(), U[:, :k] @ V[:k, :], rtol=0, atol=1e-6)
+
+
+@torch_test
+@pytest.mark.parametrize('D, rank', [(40, 5), (200, 2), (200, 5)])
+def test_svds_autograd_low_rank(config_kwargs, D, rank):
+    """
+    Gradient for a matrix of rank smaller than the number of requested triples, in blocks solved by dense SVD (D=40)
+    and by Krylov iterations. Regression test: in the first case, the gradient was nan; in the second one, it was wrong,
+    as the derivative of the vanishing residual was neglected when the Krylov space became invariant.
+    """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    rng = np.random.default_rng(0)
+    U, V = (np.linalg.qr(rng.normal(size=(D, rank)))[0] for _ in range(2))
+    data = U @ np.diag(np.linspace(1, 0.7, rank)) @ V.T
+    grads = {}
+    for policy in ('fullrank', 'krylov'):
+        a = yastn.Tensor(config=config, s=(-1, 1))
+        a.set_block(Ds=(D, D), val=data)
+        a.requires_grad_(True)
+        U, S, V = yastn.linalg.svd_with_truncation(a, policy=policy, D_block=10, tol=1e-10)
+        assert S.get_shape(axes=0) == rank
+        (U @ S @ V).to_dense()[:3, :3].sum().backward()
+        grads[policy] = a.grad().to_numpy()
+    assert np.isfinite(grads['krylov']).all()
+    assert np.linalg.norm(grads['krylov'] - grads['fullrank']) < 1e-8 * np.linalg.norm(grads['fullrank'])
+
+
+@torch_test
+def test_svds_torch_func(config_kwargs):
+    """ Transforms from torch.func are not supported, and raise an exception that explains it. """
+    import torch
+    config = yastn.make_config(sym='none', **config_kwargs)
+    a = yastn.rand(config, s=(-1, 1), D=(100, 100))
+    with pytest.raises(RuntimeError, match="inside torch.func transforms"):
+        torch.func.vjp(lambda x: yastn.svds(a._replace(data=x), k=3, compute_uv=False)._data.sum(), a._data)
 
 
 @pytest.mark.parametrize('sU, nU', [(1, True), (1, False), (-1, True), (-1, False)])
@@ -374,18 +432,6 @@ def test_svds_info_without_vectors(config_kwargs):
         assert info1.keys() == info0.keys() and info1['converged'] and info1['krylov_steps'] > 0
 
 
-def test_svd_policy_krylov(config_kwargs):
-    """ yastn.linalg.svd with policy='krylov' computes k_block leading singular triples in each sector. """
-    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    config_U1.backend.random_seed(seed=0)
-    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(30, 60, 30))
-    a = yastn.rand(config_U1, legs=[leg.conj(), leg])
-    U1, S1, V1 = yastn.linalg.svd(a, policy='krylov', k_block=5)
-    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_block=5)
-    assert S1.get_shape(axes=0) == 15 and (S1 - S0).norm() < tol
-    assert (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
-
-
 @pytest.mark.parametrize('dtype', ['float64', 'complex128'])
 def test_svd_policy_krylov_options(config_kwargs, dtype):
     """ yastn.linalg.svd with policy='krylov' respects the same options as the default policy. """
@@ -394,6 +440,10 @@ def test_svd_policy_krylov_options(config_kwargs, dtype):
     a = yastn.rand(config_U1, legs=[leg.conj(), leg], dtype=dtype)
     opts = {'policy': 'krylov', 'k_block': 5}
     U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_block=5, fix_signs=True)
+    #
+    U1, S1, V1 = yastn.linalg.svd(a, **opts)
+    assert S1.get_legs(axes=1).D == (5, 5, 5) and (S1 - S0).norm() < tol
+    assert (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
     #
     # position of the new legs, and moving data to cpu
     for kwargs in ({}, {'svd_on_cpu': True}):
@@ -433,12 +483,15 @@ def test_svds_k_block_missing_charge(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(60, 50, 60))
     a = yastn.rand(config_U1, legs=[leg.conj(), leg])
-    k_block = {(0,): 4, (1,): 2}
-    for S in (yastn.linalg.svd(a, policy='lowrank', k_block=k_block)[1],
-              yastn.linalg.svd(a, policy='krylov', k_block=k_block)[1],
-              yastn.linalg.svd(a, policy='krylov', D_block=k_block)[1],
-              yastn.svds(a, D_total=100, k_block=k_block)[1]):
-        assert S.get_legs(axes=1).tD == {(-1,): 2, (0,): 4, (1,): 2}
+    for k_block in ({(0,): 4, (1,): 2}, {0: 4, 1: 2}):  # charges can be given as integers; they used to be ignored
+        for S in (yastn.linalg.svd(a, policy='lowrank', k_block=k_block)[1],
+                  yastn.linalg.svd(a, policy='krylov', k_block=k_block)[1],
+                  yastn.linalg.svd(a, policy='krylov', D_block=k_block)[1],
+                  yastn.svds(a, D_total=100, k_block=k_block)[1]):
+            assert S.get_legs(axes=1).tD == {(-1,): 2, (0,): 4, (1,): 2}
+        # blocks missing in D_block are truncated
+        for S in (yastn.linalg.svd_with_truncation(a, D_block=k_block)[1], yastn.svds(a, D_total=100, D_block=k_block)[1]):
+            assert S.get_legs(axes=1).tD == {(0,): 4, (1,): 2}
 
 
 def test_svds_raise(config_kwargs):
@@ -451,6 +504,15 @@ def test_svds_raise(config_kwargs):
         yastn.svds(a, D_total=2, which='SM')
     with pytest.raises(yastn.YastnError, match="maxiter should be"):
         yastn.svds(a, D_total=2, maxiter=0)
+    for k in (0, 2.5):
+        with pytest.raises(yastn.YastnError, match="svds: k should be a positive integer"):
+            yastn.svds(a, k=k)
+    with pytest.raises(yastn.YastnError, match="svds: tol should be"):
+        yastn.svds(a, D_total=2, tol=float('nan'))
+    with pytest.raises(yastn.YastnError, match="svds: unknown arguments: D_blok, ncvmax"):
+        yastn.svds(a, D_total=2, ncvmax=10, D_blok=2)
+    with pytest.raises(yastn.YastnError, match="Keys of a dictionary should be charges"):
+        yastn.svds(a, D_total=2, k_block={(0, 0): 2})
     with pytest.raises(yastn.YastnError, match="svds: ncv_max should not be smaller than ncv"):
         yastn.svds(a, D_total=2, ncv=5, ncv_max=4)
     for opts in ({'ncv': 0}, {'ncv_max': 0}):

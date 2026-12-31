@@ -88,7 +88,8 @@ def tdvp_(psi, H,
         Overlaps and matrix elements of :math:`H` between the vectors are calculated explicitly,
         and the time step is solved exactly in their span, so that orthogonality of the vectors is not assumed.
         It is not limited by the projection on the tangent space of the MPS manifold, see :meth:`yastn.tn.mps.projection_error`,
-        and has no time-step splitting error for time-independent :math:`H`; ``order`` and ``opts_expmv`` are then ignored.
+        and has no time-step splitting error for time-independent :math:`H`; ``order`` is then ignored,
+        and so is ``opts_expmv`` except for ``hermitian``.
         For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
         The size of the Krylov space is adapted to reach ``tol_krylov``.
         If this is not possible with ``ncv_max`` vectors, the step is split into substeps (a warning is emitted once per call).
@@ -176,7 +177,8 @@ def tdvp_(psi, H,
             * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
             * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
             * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
-              and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
+              and the symmetry of the Gram and :math:`H` matrices. The default is the value in ``opts_expmv``,
+              and ``False`` if it is not there. For a hermitian :math:`H`, ``True`` is faster.
             * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max`` vectors,
               i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
 
@@ -214,7 +216,7 @@ def tdvp_(psi, H,
         raise YastnError('TDVP: times should be an ascending tuple.')
     if order not in ('2nd', '4th'):
         raise YastnError("TDVP: order should be in ('2nd', '4th')")
-    opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
+    opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd, opts_expmv)
     expander, opts_expand = parse_opts_expand(opts_expand, opts_svd)
     if expander is not None and isinstance(method, str):  # fixed method that would never use opts_expand
         if method in ('2site', '12site'):

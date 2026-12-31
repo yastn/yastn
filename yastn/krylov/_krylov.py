@@ -16,7 +16,7 @@
 """ Building Krylov space. """
 from __future__ import annotations
 from itertools import islice
-from numbers import Number
+from numbers import Integral, Number
 from typing import Any, TypeVar
 
 import numpy as np
@@ -31,6 +31,7 @@ Vector = TypeVar('Vector', bound=KrylovVector)
 
 
 EXPMV_TESTS = 3  # number of consecutive dimensions of the Krylov space that have to pass the test of convergence in expmv
+EXPMV_MAX_SHORT_STEPS = 1000  # expmv does not start a longer sequence of time steps much shorter than 1 / (norm of f)
 
 
 # Krylov based methods, handled by anonymous function decribing action of matrix on a vector
@@ -57,7 +58,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=None, hermitian=False, normalize=False, ret
             input vector to apply exponential map onto.
 
         t: number
-            exponent amplitude.
+            exponent amplitude; a Python or NumPy scalar.
 
         tol: number
             Target error, relative to the norm of the result; each time step gets a share proportional to its length.
@@ -69,7 +70,8 @@ def expmv(f, v, t=1., tol=1e-12, ncv=None, hermitian=False, normalize=False, ret
             The default is ``None``, i.e., 5, or ``ncv_max`` if it is smaller. As three consecutive dimensions have to pass,
             at least ``ncv + 2`` vectors are used, unless the space is exhausted, or ``ncv_max`` is reached.
             A part of the space that is very weakly coupled to ``v``, and grows much faster than the rest, can be missed
-            if it is not reached by the Krylov space; a larger ``ncv`` makes this less likely.
+            if it is not reached by the Krylov space; the error is then underestimated. It is rare, and a larger ``ncv``
+            makes it less likely.
 
         hermitian: bool
             Assume that ``f`` is a Hermitian operator, in which case Lanczos iterations are used.
@@ -93,6 +95,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=None, hermitian=False, normalize=False, ret
             The largest dimension of the Krylov space, at least 2. The default is ``None``, i.e., 30, or ``ncv``
             if it is larger. A smaller value limits the memory, but requires more executions of ``f`` in total. Values
             below about 10 are not recommended, as the number of time steps grows very fast, in particular for small ``tol``.
+            :class:`yastn.YastnError` is raised if reaching ``tol`` would take thousands of very short time steps.
 
         kwargs: any
             Further parameters that are passed to :meth:`yastn.KrylovVector.add`.
@@ -103,6 +106,7 @@ def expmv(f, v, t=1., tol=1e-12, ncv=None, hermitian=False, normalize=False, ret
             :math:`e^{(tF)}v` (normalized if ``normalize``), and ``info`` if ``return_info``.
     """
     _check_vector('expmv', v)
+    _check_tol('expmv', tol)
     ncv, ncv_max = _check_ncv('expmv', ncv, ncv_max, default=5, default_max=30)
     if ncv_max < 2:
         raise YastnError("expmv: ncv_max should be at least 2.")
@@ -149,6 +153,10 @@ def expmv(f, v, t=1., tol=1e-12, ncv=None, hermitian=False, normalize=False, ret
                 tau = tau * max(0.5, min(0.9, (target / err) ** (1 / m)))  # approach the solution from above
                 if tau < lowest_tol * t_out:
                     raise YastnError("expmv: time step is negligible compared with t; use larger ncv_max or tol.")
+            # a long evolution can need many steps, but each of them should then cover a time of at least 0.01 / (norm of f)
+            if not space.happy and (t_out - t_now) / tau > EXPMV_MAX_SHORT_STEPS and tau * np.linalg.norm(Ts[-1][:m, :m]) < 0.01:
+                raise YastnError(f"expmv: ncv_max={ncv_max} is too small to reach tol={tol:.1e}; it would take about "
+                                 f"{(t_out - t_now) / tau:.0e} time steps. Use larger ncv_max or tol.")
         H = backend.square_matrix_from_dict(space.H, m)
         F = backend.expm(tau * _expmv_matrix(H, 0. if space.happy else space.beta, rate, sgn, backend))
         v = _combine(space.V, F[:m, 0] if space.happy else [*F[:m, 0], F[m - 1, m] * space.beta], **kwargs)
@@ -244,6 +252,7 @@ def eigs(f, v0, k=1, which='SR', ncv=None, maxiter=None, tol=1e-13, hermitian=Fa
         k: int
             Number of desired eigenvalues and eigenvectors. The default is 1.
             If ``v0`` spans an invariant subspace of ``f`` of dimension smaller than ``k``, all its eigenpairs are returned.
+            As the Krylov space is built from a single vector, copies of a degenerate eigenvalue can be missed.
 
         which: str
             One of [``'LM'``, ``'LR'``, ``'SM'``, ``'SR'``] specifying which `k` eigenvectors and eigenvalues to find:
@@ -288,6 +297,9 @@ def eigs(f, v0, k=1, which='SR', ncv=None, maxiter=None, tol=1e-13, hermitian=Fa
             The largest dimension of the Krylov space. The default is ``None``, i.e., the same as ``ncv``.
             Must be greater than ``k``, and greater than ``k + 1`` for ``maxiter > 1``.
 
+        kwargs: any
+            Further parameters that are passed to :meth:`yastn.KrylovVector.add`.
+
     Returns
     -------
         vals, vecs
@@ -299,6 +311,9 @@ def eigs(f, v0, k=1, which='SR', ncv=None, maxiter=None, tol=1e-13, hermitian=Fa
     _check_vector('eigs', v0)
     if which not in EIGS_WHICH:
         raise YastnError(f"eigs: which should be one of {EIGS_WHICH}.")
+    if not isinstance(k, Integral) or k < 1:
+        raise YastnError("eigs: k should be a positive integer.")
+    _check_tol('eigs', tol)
     _check_maxiter('eigs', maxiter)
     maxiter = 1 if maxiter is None else maxiter
     ncv, ncv_max = _check_ncv('eigs', ncv, ncv_max, default=10, default_max=1)
@@ -341,7 +356,7 @@ def eigs(f, v0, k=1, which='SR', ncv=None, maxiter=None, tol=1e-13, hermitian=Fa
 
 def _check_maxiter(name, maxiter):
     """ Validate the argument maxiter of Krylov methods. """
-    if maxiter is not None and maxiter < 1:
+    if maxiter is not None and (not isinstance(maxiter, Integral) or maxiter < 1):
         raise YastnError(f"{name}: maxiter should be None or a positive integer.")
 
 
@@ -350,7 +365,7 @@ def _check_ncv(name, ncv, ncv_max, default, default_max):
     Dimension of the Krylov space from which convergence is tested, and its largest dimension.
     A missing one (None) is given by its default, adjusted to the one that is provided, so that ncv <= ncv_max.
     """
-    if (ncv is not None and ncv < 1) or (ncv_max is not None and ncv_max < 1):
+    if any(n is not None and (not isinstance(n, Integral) or n < 1) for n in (ncv, ncv_max)):
         raise YastnError(f"{name}: ncv and ncv_max should be None or positive integers.")
     if ncv is None:
         ncv = default if ncv_max is None else min(default, ncv_max)
@@ -359,6 +374,12 @@ def _check_ncv(name, ncv, ncv_max, default, default_max):
     if ncv_max < ncv:
         raise YastnError(f"{name}: ncv_max should not be smaller than ncv.")
     return ncv, ncv_max
+
+
+def _check_tol(name, tol):
+    """ Validate the argument tol of Krylov methods. """
+    if not tol >= 0:  # also True for nan
+        raise YastnError(f"{name}: tol should be a nonnegative number.")
 
 
 def _check_vector(name, v):
@@ -448,16 +469,20 @@ def _growth_rates(T, h, sgn, hermitian):
     r"""
     Estimates of the largest rate of growth in the evolution generated by sgn * f, where T = sgn * H is the projected matrix,
     and h is the coupling to the next Krylov vector; not smaller than zero.
-    The first one is the real part of Ritz values. In the second one, they are increased by the norms of their residuals:
-    for a Hermitian f, there is an eigenvalue at a distance from the Ritz value not larger than the norm of its residual.
+    The first one is the real part of Ritz values. The second one is an upper bound used to estimate errors.
+    For a Hermitian f, there is an eigenvalue at a distance from the Ritz value not larger than the norm of its residual, h * s,
+    with s the last element of the Ritz vector. It does not have to be the largest eigenvalue, which can be much further
+    if a small Krylov space did not resolve the edge of the spectrum. Ritz values are thus increased by h * s ** (1 / 4),
+    which is between the residual and its largest value h, and still vanishes for converged Ritz values. The power is empirical:
+    for random weakly coupled matrices, errors were underestimated in about 1% of cases with h * s, and below 0.1% here.
     """
     if hermitian:
         val, vr = np.linalg.eigh(T / sgn)
-        rates, residuals = (sgn * val).real, abs(sgn.real) * h * abs(vr[-1, :])
+        rates, margins = (sgn * val).real, abs(sgn.real) * h * abs(vr[-1, :]) ** 0.25
     else:
         val, vr = np.linalg.eig(T)
-        rates, residuals = val.real, h * abs(vr[-1, :])
-    return max(0., rates.max().item()), max(0., (rates + residuals).max().item())
+        rates, margins = val.real, h * abs(vr[-1, :]) ** 0.25
+    return max(0., rates.max().item()), max(0., (rates + margins).max().item())
 
 
 def _ritz(T, which, hermitian, backend):
@@ -586,6 +611,9 @@ def lin_solver(f, b, v0=None, ncv=None, tol=1e-13, pinv_tol=1e-13, hermitian=Fal
         ncv_max: int | None
             The largest dimension of the Krylov space. The default is ``None``, i.e., 10, or ``ncv`` if it is larger.
 
+        kwargs: any
+            Further parameters that are passed to :meth:`yastn.KrylovVector.add`.
+
     Returns
     -------
         vf: vector
@@ -602,6 +630,7 @@ def lin_solver(f, b, v0=None, ncv=None, tol=1e-13, pinv_tol=1e-13, hermitian=Fal
     _check_vector('lin_solver', b)
     if v0 is not None:
         _check_vector('lin_solver', v0)
+    _check_tol('lin_solver', tol)
     _check_maxiter('lin_solver', maxiter)
     ncv, ncv_max = _check_ncv('lin_solver', ncv, ncv_max, default=1, default_max=10)
     if not 0 <= stagnation < 1:
