@@ -32,12 +32,11 @@ def run_expmv(A, v, tau, tol, ncv, hermitian):
     vn = v.to_numpy().reshape(-1)
     wn = scipy.linalg.expm(tau * An) @ vn
 
-    out, info = yastn.expmv(f, v, tau, tol, ncv, hermitian=hermitian, normalize=False, return_info=True)
+    out = yastn.expmv(f, v, tau, tol, ncv, hermitian=hermitian, normalize=False)
     assert out.are_independent(v)
     w = out.to_numpy().reshape(-1)
     normwn = np.linalg.norm(wn)
     err = np.linalg.norm(w - wn) / normwn if normwn > 0 else np.linalg.norm(w - wn)
-    print(info, err)
     assert err <= tol
 
     if scipy.linalg.norm(vn) > 0:
@@ -47,8 +46,8 @@ def run_expmv(A, v, tau, tol, ncv, hermitian):
         w = out.to_numpy().reshape(-1)
         assert np.linalg.norm(w - wn) <= tol * np.linalg.norm(wn)
     else:
-        with pytest.raises(yastn.YastnError):
-            out = yastn.expmv(f, v, tau, tol, ncv, hermitian=hermitian, normalize=True)
+        with pytest.raises(yastn.YastnError, match="got zero vector that cannot be normalized"):
+            yastn.expmv(f, v, tau, tol, ncv, hermitian=hermitian, normalize=True)
 
 
 @pytest.mark.parametrize("D, ncv, tau, tol", [(8, 5, 2., 1e-10), (8, 5, 2j, 1e-10), (8, 5, -2., 1e-10), (8, 5, -2j, 1e-10), (8, 5, 0, 1e-10), (4, 20, 2, 1e-10)])
@@ -99,12 +98,11 @@ def test_expmv_tm(config_kwargs, t, tol):
     wn1 = scipy.linalg.expm(t * tmn) @ vn
 
     f = lambda x : yastn.ncon([a, a.conj(), x], [(-1, 1, 2), (-2, 1, 3), (2, 3, -3)])
-    out, info = yastn.expmv(f, v, t, tol, return_info=True)
+    out = yastn.expmv(f, v, t, tol)
     assert out.are_independent(v)
 
     wn2 = np.sum(out.fuse_legs(axes=[(0, 1), 2]).to_numpy(), axis=1)
     err = np.linalg.norm(wn1 - wn2) / np.linalg.norm(wn1)
-    print(info, err)
     assert err < tol
 
 
