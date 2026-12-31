@@ -142,11 +142,13 @@ def test_env_hole(config_kwargs, sym, tol=1e-12):
         env = mps.Env(bra, [H, ket]).setup_(to='first').setup_(to='last')
         assert type(env).__name__ == env_class
 
+        # overlaps of random states can be close to zero, so errors are compared with the norms of the states
+        errtol = tol * bra.norm() * ket.norm()
         ref = mps.vdot(bra, H, ket)
         for k in range(N):
             hole = env.hole(k)
             val = hole.tensordot(H[k], axes=((0, 1, 2, 3), (0, 1, 2, 3))).to_number() * env.factor()
-            assert abs(val - ref) < tol * abs(ref)
+            assert abs(val - ref) < errtol
             #
             # hole is a linear functional of the tensor at site k
             X = yastn.rand(H.config, legs=H[k].get_legs(), n=H[k].n)
@@ -154,7 +156,7 @@ def test_env_hole(config_kwargs, sym, tol=1e-12):
             H2[k] = X
             val = hole.tensordot(X, axes=((0, 1, 2, 3), (0, 1, 2, 3))).to_number() * env.factor()
             ref2 = mps.vdot(bra, H2, ket)
-            assert abs(val - ref2) < tol * abs(ref2)
+            assert abs(val - ref2) < errtol
 
 
 def test_env_raise(config_kwargs):
