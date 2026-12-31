@@ -260,7 +260,7 @@ def test_svd_truncate_lowrank(config_kwargs):
     assert yastn.norm(a1 - a2) < tol
 
 
-@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', pytest.param('randomized', marks=randomized_test)])
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', 'krylov', pytest.param('randomized', marks=randomized_test)])
 @pytest.mark.parametrize('sym, ts', [('U1', (-2, -1, 0, 1, 2)), ('Z3', (0, 1, 2))])
 def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
     """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""

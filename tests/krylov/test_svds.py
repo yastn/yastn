@@ -518,6 +518,57 @@ def test_svd_policy_krylov(config_kwargs):
     assert (U1 @ S1 @ V1 - U0 @ S0 @ V0).norm() < tol
 
 
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_svd_policy_krylov_options(config_kwargs, dtype):
+    """ yastn.linalg.svd with policy='krylov' respects the same options as the default policy. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(30, 60, 50))  # dense svd is used in the smallest sector
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg], dtype=dtype)
+    opts = {'policy': 'krylov', 'k_block': 5}
+    U0, S0, V0 = yastn.linalg.svd_with_truncation(a, D_block=5, fix_signs=True)
+    #
+    # position of the new legs, and moving data to cpu
+    for kwargs in ({}, {'svd_on_cpu': True}):
+        U1, S1, V1 = yastn.linalg.svd(a, Uaxis=0, Vaxis=-1, fix_signs=True, **opts, **kwargs)
+        assert U1.get_legs(axes=0) == S1.get_legs(axes=0).conj() and V1.get_legs(axes=1) == S1.get_legs(axes=1).conj()
+        assert all(x.device == a.device and x.config == a.config for x in (U1, S1, V1))
+        assert (S1 - S0).norm() < tol
+        assert (U1.transpose() - U0).norm() < 1e-6 and (V1.transpose() - V0).norm() < 1e-6
+        S2 = yastn.linalg.svd(a, compute_uv=False, **opts, **kwargs)
+        assert S2.device == a.device and (S2 - S0).norm() < tol
+
+
+def test_svd_policy_krylov_fix_signs(config_kwargs, monkeypatch):
+    """ Signs are fixed only if requested, also with policy='krylov'. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(50, 60))
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg])
+    calls, fix_svd_signs = [], config_U1.backend.fix_svd_signs
+
+    def recording_fix_svd_signs(*args):
+        calls.append(1)
+        return fix_svd_signs(*args)
+
+    monkeypatch.setattr(config_U1.backend, 'fix_svd_signs', recording_fix_svd_signs)
+    for kwargs, expected in (({}, 0), ({'fix_signs': False}, 0), ({'fix_signs': True}, 1)):
+        calls.clear()
+        yastn.linalg.svd(a, policy='krylov', k_block=5, **kwargs)
+        assert len(calls) == expected
+
+
+def test_svds_k_block_missing_charge(config_kwargs):
+    """ For charges missing in a dict k_block, all partial solvers use the smallest of its values. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(60, 50, 60))
+    a = yastn.rand(config_U1, legs=[leg.conj(), leg])
+    k_block = {(0,): 4, (1,): 2}
+    for S in (yastn.linalg.svd(a, policy='lowrank', k_block=k_block)[1],
+              yastn.linalg.svd(a, policy='krylov', k_block=k_block)[1],
+              yastn.linalg.svd(a, policy='krylov', D_block=k_block)[1],
+              yastn.svds(a, D_total=100, k_block=k_block)[1]):
+        assert S.get_legs(axes=1).tD == {(-1,): 2, (0,): 4, (1,): 2}
+
+
 def test_svds_raise(config_kwargs):
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 3))
@@ -535,6 +586,8 @@ def test_svds_raise(config_kwargs):
             yastn.svds(a, D_total=2, **opts)
     with pytest.raises(yastn.YastnError, match="svds does not support diagonal tensors"):
         yastn.svds(yastn.eye(config_U1, legs=[leg.conj(), leg]))
+    with pytest.raises(yastn.YastnError, match="krylov policy in svd requires passing argument D_block or k_block"):
+        yastn.linalg.svd(a, policy='krylov')
     with pytest.warns(DeprecationWarning, match="solver is no longer used"):
         yastn.svds(a, D_total=2, solver='arpack')
     leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 60))  # sectors solved by dense svd, and by Krylov iterations

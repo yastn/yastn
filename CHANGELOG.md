@@ -1,3 +1,9 @@
+31-12-2026
+- `yastn.linalg.svd` with `policy='krylov'` respects `Uaxis`, `Vaxis`, `fix_signs`, and `svd_on_cpu`; they were ignored, and signs were always fixed.
+- `yastn.svds` and `yastn.linalg.svd` with `policy='krylov'`: for charges missing in a dict `k_block`, the smallest of its values is used,
+  as for other partial solvers in `yastn.linalg.svd`; previously, there was no limit.
+
+
 30-12-2026
 - `yastn.expmv`, `yastn.eigs`, `yastn.lin_solver`, and `yastn.svds` have a common setup of the Krylov space: convergence is tested after each new vector from dimension `ncv`,
   up to dimension `ncv_max` (a new keyword argument). By default, `eigs` has `ncv_max` equal to `ncv`, i.e., it builds the same space as before.

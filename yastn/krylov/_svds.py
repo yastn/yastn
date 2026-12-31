@@ -135,7 +135,7 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
 
             k_block: int | dict
                 Largest number of singular triples to compute in a sector; a dict is indexed by charges
-                of ``S``, as in :meth:`yastn.linalg.svd`.
+                of ``S``, as in :meth:`yastn.linalg.svd`; for missing charges, the smallest of its values is used.
 
             The following parameters govern the truncation of the computed singular triples,
             see :meth:`yastn.linalg.truncation_mask`.
@@ -192,11 +192,12 @@ def svds(A: Tensor, axes=(0, 1), k=1, ncv=None, tol=1e-12, which='LM', v0=None, 
     inf = float('inf')
     D_block_max = inf if isinstance(D_block, dict) else D_block  # a dict of D_block is indexed by charges of S
     bl = get_blocks(sym, struct_am)
+    k_block_missing = min(k_block.values(), default=inf) if isinstance(k_block, dict) else None  # as in _meta_svd
     sectors, kmax, key_of_block = {}, {}, {}
     for t, D, slc in zip(bl.t.tolist(), bl.D.tolist(), bl.slc.tolist()):
         key = to_key(t[ax0])
         key_of_block[slc[0]] = key
-        k_block_t = inf if k_block is None else (k_block.get(key, inf) if isinstance(k_block, dict) else k_block)
+        k_block_t = inf if k_block is None else (k_block.get(key, k_block_missing) if isinstance(k_block, dict) else k_block)
         kmax_t = min(k_compute, min(D), D_block_max, k_block_t)
         if kmax_t >= 1:
             sectors[key] = _SectorSVD(data[slice(*slc)].reshape(tuple(D)), ncv, ncv_max, tol, maxiter, backend, A.yastn_dtype)

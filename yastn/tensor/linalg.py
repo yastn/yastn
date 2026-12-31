@@ -205,6 +205,9 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
                 by default, twice the number of requested singular values) and ``niter`` can be provided in ``kwargs``.
             * ``"block_arnoldi"`` partial SVD using scipy's svds arnoldi method. Requires providing ``k_block`` in ``kwargs``.
             * ``"block_propack"`` partial SVD using scipy's svds propack method. Requires providing ``k_block`` in ``kwargs``.
+            * ``"krylov"`` partial SVD using :meth:`yastn.svds` to compute ``k_block`` singular triples in each block.
+                Requires providing ``k_block`` in ``kwargs``. It works directly on the backend, and supports autograd
+                and ``compute_uv=False``.
 
     thresh: float
         For ``policy='block_arnoldi'`` or ``policy='block_propack'``, this sets the
@@ -230,6 +233,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
         When ``policy='lowrank'``, number of singular values to compute in each block.
         If ``D_block`` is provided, it is used instead to determine number of singular values to compute.
         Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
+        For charges missing in the dictionary, the smallest of its values is used.
 
     Returns
     -------
@@ -258,10 +262,17 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     if policy == "krylov":
         from ..krylov._svds import svds
         if 'k_block' not in kwargs:
-            raise YastnError(policy + " policy in svd requires passing argument k_block.")
+            raise YastnError(policy + " policy in svd requires passing argument D_block or k_block.")
         # The partial result is allowed to omit all-zero sectors.
         a = remove_zero_blocks(a)
-        return svds(a, axes=axes, sU=sU, nU=nU, k_block=kwargs['k_block'], D_total=float('inf'), compute_uv=compute_uv)
+        config, device = a.config, a.device
+        move = svd_on_cpu and device != 'cpu'
+        res = svds(a.to(device='cpu') if move else a, axes=axes, sU=sU, nU=nU, Uaxis=Uaxis, Vaxis=Vaxis,
+                   k_block=kwargs['k_block'], D_total=float('inf'), compute_uv=compute_uv, fix_signs=fix_signs)
+        if move:
+            back = lambda x: x._replace(data=config.backend.move_to(x._data, device=device), config=config)
+            res = tuple(back(x) for x in res) if compute_uv else back(res)
+        return res
 
     # 3. Continue with block-wise SVD
     out_ml, out_mr = _clear_axes(*axes)
