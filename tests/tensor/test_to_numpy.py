@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ yastn.to_nonsymmetric() yastn.to_dense() yastn.to_numpy() """
+import itertools
 import numpy as np
 import pytest
 import yastn
@@ -113,12 +114,100 @@ def test_to_raw_tensor(config_kwargs):
         assert raw.shape == (Ds[2], Ds[0], Ds[1])
         assert np.allclose(config_U1.backend.to_numpy(raw), b.to_numpy())
         assert np.allclose(config_U1.backend.to_numpy(raw), config_U1.backend.to_numpy(b[(1, 0, 1)]))
+        raw[0, 0, 0] = 7.  # raw tensor shares memory with a
+        assert a.to_numpy()[0, 0, 0] == 7.
 
     # diagonal tensor gives 1D array
     a = yastn.rand(config=config_U1, isdiag=True, legs=yastn.Leg(config_U1, s=1, t=(1,), D=(3,)))
     raw = a.to_raw_tensor()
     assert raw.shape == (3,)
     assert np.allclose(np.diag(config_U1.backend.to_numpy(raw)), a.to_numpy())
+
+
+@pytest.mark.parametrize("dtype", ['float64', 'complex128', 'float32', 'complex64'])
+def test_from_raw_tensor(config_kwargs, dtype):
+    """ from_raw_tensor and to_raw_tensor are inverse, and share memory also for permuted axes """
+    config_U1 = yastn.make_config(sym='U1', fermionic=True, **config_kwargs)
+    backend = config_U1.backend
+    legs = [yastn.Leg(config_U1, s=1, t=(0,), D=(D,)) for D in (2, 3, 4)]
+    for Ds in ((), (5,), (2, 3), (3, 3), (4, 1), (2, 3, 4), (3, 1, 2), (1, 1, 3), (2, 2, 2)):
+        x = backend.rand((int(np.prod(Ds)),), dtype=dtype, device=config_U1.default_device).reshape(Ds)
+        signature = (1, -1, 1)[:len(Ds)]
+        for axes in itertools.permutations(range(len(Ds))):
+            raw = backend.permute_dims(x, Ds, axes)
+            nraw = backend.to_numpy(raw)
+            a = yastn.Tensor.from_raw_tensor(raw, config_U1, s=signature)
+            assert a.is_consistent()
+            assert a.config.sym.SYM_ID == 'dense' and a.config.fermionic
+            assert a.get_shape() == tuple(raw.shape) and a.get_signature() == signature
+            assert a.yastn_dtype == dtype and a.device == backend.get_device(raw)
+            assert backend.is_contiguous(a.data)
+            assert (a.to_numpy() == nraw).all()
+            assert (a.consume_transpose().to_numpy() == nraw).all()
+            assert (backend.to_numpy(a.to_raw_tensor()) == nraw).all()
+            #
+            # transpose of the result
+            b = a.transpose(axes)
+            assert (b.to_numpy() == nraw.transpose(axes)).all()
+            assert (backend.to_numpy(b.to_raw_tensor()) == nraw.transpose(axes)).all()
+            #
+            # data is not copied in either direction
+            a.data[0] = 7
+            assert raw[(0,) * len(Ds)] == 7 and b.to_raw_tensor()[(0,) * len(Ds)] == 7
+    #
+    # contraction with the result of to_nonsymmetric
+    c = yastn.rand(config=config_U1, legs=[legs[0], legs[1].conj()], dtype=dtype)
+    v = yastn.Tensor.from_raw_tensor(backend.rand((3,), dtype=dtype, device=config_U1.default_device), config_U1, s=1)
+    cv = c.to_nonsymmetric() @ v
+    assert np.allclose(cv.to_numpy(), c.to_numpy() @ v.to_numpy(), rtol=1e-5, atol=1e-5)
+
+
+def test_from_raw_tensor_layouts(config_kwargs):
+    """ data which is not contiguous is copied; axes of dimension 1 do not give a lazy transpose. """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    x = config.backend.rand((24,), dtype='float64', device=config.default_device).reshape(4, 6)
+    row = x[:1, :3]
+    broadcasted = np.broadcast_to(row, (4, 3)) if isinstance(x, np.ndarray) else row.expand(4, 3)
+    for raw, copied in [(x[:, ::2], True), (x[::2], True), (x[:, 1:3], True), (x[:, 0], True), (broadcasted, True),
+                        (x[1:3], False), (x[2], False), (x[:, None], False), (x[None], False), (x[:, :, None], False)]:
+        a = yastn.Tensor.from_raw_tensor(raw, config)
+        ref = config.backend.to_numpy(raw).copy()
+        assert a.is_consistent()
+        assert a.get_signature() == (1,) * len(ref.shape)
+        assert a.trans == tuple(range(len(ref.shape)))
+        assert config.backend.is_contiguous(a.data)
+        assert (a.to_numpy() == ref).all()
+        a.data[0] = 7.
+        assert (config.backend.to_numpy(raw).ravel()[0] == 7.) == (not copied)
+
+
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')")
+def test_from_raw_tensor_autograd(config_kwargs):
+    """ gradient with respect to the raw tensor """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    x, w = config.backend.rand((24,), dtype='float64', device=config.default_device).reshape(2, 3, 4).unbind(0)
+    x = x.clone().requires_grad_(True)
+    a = yastn.Tensor.from_raw_tensor(x.T, config, s=(1, -1))
+    (a.transpose((1, 0)).to_raw_tensor() * w).sum().backward()
+    assert (x.grad - w).norm() < tol
+
+
+def test_from_raw_tensor_exceptions(config_kwargs):
+    """ exceptions raised by from_raw_tensor """
+    config = yastn.make_config(sym='none', **config_kwargs)
+    x = config.backend.zeros((2, 3), device=config.default_device)
+    is_numpy = isinstance(x, np.ndarray)
+    for data in ([1., 2.], 1.) if is_numpy else ([1., 2.], 1., np.ones(3)):
+        with pytest.raises(yastn.YastnError, match="from_raw_tensor: data should be an array of the backend"):
+            yastn.Tensor.from_raw_tensor(data, config)
+    with pytest.raises(yastn.YastnError, match="from_raw_tensor: all dimensions of data should be positive"):
+        yastn.Tensor.from_raw_tensor(x[:0], config)
+    for s in (1, (1,), (1, 1, 1), (1, 0)):
+        with pytest.raises(yastn.YastnError, match="from_raw_tensor: s should have 1 or -1 for each axis"):
+            yastn.Tensor.from_raw_tensor(x, config, s=s)
+    int8 = x.astype(np.int8) if is_numpy else x.char()
+    with pytest.raises(yastn.YastnError, match="from_raw_tensor: dtype .*int8 is not supported"):
+        yastn.Tensor.from_raw_tensor(int8, config)
 
 
 def test_to_nonsymmetric_diag(config_kwargs):

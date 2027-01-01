@@ -78,6 +78,13 @@ def test_remove_zero_blocks(config_kwargs):
     assert b.struct.mask.array is not None
     assert c.struct.mask.array is not None
 
+    # cutoff is not defined with nan or inf; no blocks are removed, in particular those with nan or inf
+    for value in (float('nan'), float('inf')):
+        d = a.copy()
+        d[(0, 0, 0, 0)][1, 1, 1, 1] = value
+        assert not d.norm(p='inf') < float('inf')
+        assert d.remove_zero_blocks().get_blocks_charge() == a.get_blocks_charge()
+
 
 @pytest.mark.parametrize('keep_legs', [True, False])
 def test_remove_random_blocks_no_blocks(config_kwargs, keep_legs):

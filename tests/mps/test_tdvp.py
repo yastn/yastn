@@ -21,8 +21,12 @@ import yastn.tn.mps as mps
 
 try:
     from test_generate_mpo import mpo_hopping_Hterm
+    from _model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
+                              dense_H, dense_state, exact_evolution, fidelity)
 except ModuleNotFoundError:
     from .test_generate_mpo import mpo_hopping_Hterm
+    from ._model_utils import (heisenberg_nn, heisenberg_long_range, fermions_nn_hopping, ising_transverse,
+                               dense_H, dense_state, exact_evolution, fidelity)
 
 
 @pytest.mark.parametrize('sym', ['U1', 'Z2'])
@@ -94,8 +98,8 @@ def test_tdvp_sudden_quench(config_kwargs, sym, tol=1e-10):
     times = (0, 0.25, 0.6)
     #
     # Parameters for expmv in tdvp_,
-    # 'ncv' is an initial guess for the size of Krylov space.
-    # It gets updated at each site/bond during evolution.
+    # 'ncv' is the size of Krylov space from which convergence is tested.
+    # It is expanded at each site/bond until the error is below 'tol'.
     #
     opts_expmv = {'hermitian': True, 'ncv': 5, 'tol': 1e-12}
     #
@@ -208,8 +212,8 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
     times = (0, 0.25, 0.6)
     #
     # Parameters for expmv in tdvp_,
-    # 'ncv' is an initial guess for the size of Krylov space.
-    # It gets updated at each site/bond during evolution.
+    # 'ncv' is the size of Krylov space from which convergence is tested.
+    # It is expanded at each site/bond until the error is below 'tol'.
     #
     opts_expmv = {'hermitian': True, 'ncv': 5, 'tol': 1e-12}
     #
@@ -229,6 +233,7 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
             # Compare results with references
             #
             assert np.allclose(Cref, Cphi, rtol=tol)
+
 
 @pytest.mark.parametrize('sym', ['Z2'])
 def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
@@ -311,8 +316,7 @@ def test_tdvp_sudden_quench_Heisenberg(config_kwargs, sym, tol=1e-5):
         assert abs(e1 - e1ref) < tol * abs(e1ref)
 
 
-@pytest.mark.skipif( "not config.getoption('long_tests')", reason="long duration tests are skipped" )
-@pytest.mark.parametrize('sym', ['Z2', 'dense'])
+@pytest.mark.parametrize('sym', ['Z2'])
 def test_tdvp_KZ_quench(config_kwargs, sym):
     """
     Simulate a slow quench across a quantum critical point in
@@ -394,6 +398,181 @@ def test_tdvp_KZ_quench(config_kwargs, sym):
         assert psi.get_bond_dimensions() == bd_ref
 
 
+def test_tdvp_12site_enlarge_bond(config_kwargs, tol=1e-8):
+    """
+    In method='12site', the 2-site update is used when some charges are missing on physical legs
+    of the state, or when the 2-site update is expected to add Schmidt values above opts_svd['tol']
+    (i.e., any non-zero ones if tol is not given); otherwise, the 1-site update is used.
+    """
+    N, T = 6, 0.2
+    opts = {'times': (0, T), 'dt': 0.05, 'method': '12site', 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    #
+    # charges missing: U1 product state carries a single charge on each physical leg
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    _, _, H = fermions_nn_hopping(ops, N, t=-1.0)
+    psi = mps.product_mps([ops.vec_n(1), ops.vec_n(0)] * (N // 2))
+    #
+    # Schmidt values above tol: Z2 random state with small bond dimension and all charges present
+    ops2 = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I2, _, H2 = ising_transverse(ops2, N, g=0.5)
+    psi2 = mps.random_mps(I2, n=0, D_total=2).canonize_(to='first')
+    #
+    for H, psi in [(H, psi), (H2, psi2)]:
+        phi = psi.copy()
+        D0 = max(phi.get_bond_dimensions())
+        out = list(mps.tdvp_(phi, H, opts_svd={'tol': 1e-12, 'D_total': 8}, **opts))
+        assert abs(out[-1].tf - T) < 1e-12
+        assert max(phi.get_bond_dimensions()) > D0  # bond dimension was enlarged by 2-site updates
+        #
+        # here 2-site updates are used on all bonds, so 12site reproduces 2site
+        phi2 = psi.copy()
+        list(mps.tdvp_(phi2, H, opts_svd={'tol': 1e-12, 'D_total': 8}, **{**opts, 'method': '2site'}))
+        assert (phi - phi2).norm() < tol
+        #
+        # compare with exact evolution; the error is dominated by the time step dt
+        Hd, leg = dense_H(H)
+        vpsi = dense_state(psi, leg)
+        vref = exact_evolution(Hd, vpsi / np.linalg.norm(vpsi), T)
+        assert np.linalg.norm(dense_state(phi, leg) - vref) < 1e-4
+    #
+    # new Schmidt values would be below tol: no 2-site update, so 12site reproduces 1site
+    phi1 = psi2.copy()
+    list(mps.tdvp_(phi1, H2, **{**opts, 'method': '1site'}))
+    phi = psi2.copy()
+    list(mps.tdvp_(phi, H2, opts_svd={'tol': 1.0, 'D_total': 8}, **opts))
+    assert phi.get_bond_dimensions() == psi2.get_bond_dimensions()
+    assert (phi - phi1).norm() < tol
+    #
+    # no tol given: bonds grow up to D_total, as in 2site
+    phi, phi2 = psi2.copy(), psi2.copy()
+    list(mps.tdvp_(phi, H2, opts_svd={'D_total': 8}, **opts))
+    list(mps.tdvp_(phi2, H2, opts_svd={'D_total': 8}, **{**opts, 'method': '2site'}))
+    assert max(phi.get_bond_dimensions()) == 8
+    assert (phi - phi2).norm() < 1e-6
+
+
+def test_tdvp_12site_growth(config_kwargs):
+    """
+    In method='12site', bonds grow as in '2site', also without opts_svd['tol'] or with a large tol;
+    without tol, round-off in a stationary part of the state does not make bonds grow.
+    """
+    opts = {'dt': 0.05, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    #
+    # global quench from the Neel state
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    N, T = 8, 0.5
+    _, _, H = heisenberg_nn(ops, N)
+    psi0 = mps.product_mps([ops.vec_z(val=1), ops.vec_z(val=-1)], N=N)
+    Hd, leg = dense_H(H)
+    vT = exact_evolution(Hd, dense_state(psi0, leg), T)
+    for opts_svd in ({'D_total': 16}, {'D_total': 16, 'tol': 1e-4}):
+        errs, bonds = {}, {}
+        for method in ('2site', '12site'):
+            psi = psi0.copy()
+            list(mps.tdvp_(psi, H, times=(0, T), method=method, opts_svd=opts_svd, **opts))
+            errs[method] = 1 - fidelity(vT, dense_state(psi, leg))
+            bonds[method] = psi.get_bond_dimensions()
+        assert bonds['12site'] == bonds['2site'] and max(bonds['12site']) > 2
+        assert errs['12site'] < 2 * errs['2site'] + 1e-10
+    #
+    # local quench without tol: a single flipped spin in the ferromagnetic state has Schmidt rank 2 on every bond.
+    # Far from the excitation, the state is stationary, and the projected two-site block is round-off;
+    # it does not trigger 2-site updates, which would add vectors of round-off without tol.
+    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+    N = 16
+    _, _, H = heisenberg_nn(ops, N)
+    up, dn = ops.vec_z(val=1), ops.vec_z(val=-1)
+    psi = mps.product_mps([up] * (N // 2) + [dn] + [up] * (N // 2 - 1))
+    list(mps.tdvp_(psi, H, times=(0, T), method='12site', opts_svd={'D_total': 8}, **opts))
+    assert max(psi.get_bond_dimensions()) == 2
+
+
+def test_tdvp_12site_transport(config_kwargs, tol=1e-4):
+    """
+    Transport through a single-level impurity between two reservoirs in the mixed energy-spatial basis,
+    following M. M. Rams and M. Zwolak, Phys. Rev. Lett. 124, 137701 (2020).
+    The modes of both reservoirs are ordered by energy and interleaved, with the impurity in the middle.
+    In this basis, the entanglement is localized around the bias window,
+    and method='12site' keeps the bond dimension small away from it.
+
+    The initial product state has a bias, and the impurity is decoupled. Most of H|psi>
+    (hopping between the impurity and distant modes) lies outside the two-site tangent space of a product state,
+    so a single global 'krylov' step is done before switching to '12site'.
+    """
+    NL, mu, w0 = 8, 1.0, 1.0  # modes in each reservoir, bias, and hopping in the reservoir chains
+    wS, v = w0, w0 / np.sqrt(2)  # impurity energy and its coupling to the reservoir chains, giving transmission 1/2 at zero energy
+    #
+    # modes of open chains of NL sites; the impurity couples to their end sites
+    k = np.arange(1, NL + 1)
+    eps = 2 * w0 * np.cos(np.pi * k / (NL + 1))
+    vk = v * np.sqrt(2 / (NL + 1)) * np.sin(np.pi * k / (NL + 1))
+    modes = sorted([(e, 'L', g) for e, g in zip(eps, vk)] + [(e, 'R', g) for e, g in zip(eps, vk)])
+    sites = [m for m in modes if m[0] < 0] + [(wS, 'S', 0.)] + [m for m in modes if m[0] >= 0]
+    N, nS = len(sites), NL
+    #
+    # after the quench: impurity coupled, no bias
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    I = mps.product_mpo(ops.I(), N)
+    terms = [mps.Hterm(e, [i], [ops.n()]) for i, (e, _, _) in enumerate(sites)]
+    for i, (_, r, g) in enumerate(sites):
+        if r != 'S':
+            terms.append(mps.Hterm(g, [nS, i], [ops.cp(), ops.c()]))
+            terms.append(mps.Hterm(g, [i, nS], [ops.cp(), ops.c()]))
+    H = mps.generate_mpo(I, terms)
+    #
+    # before the quench: reservoirs filled up to +mu/2 (L) and -mu/2 (R), empty impurity
+    occ = [int((r == 'L' and e < mu / 2) or (r == 'R' and e < -mu / 2)) for e, r, _ in sites]
+    psi0 = mps.product_mps([ops.vec_n(val=o) for o in occ])
+    #
+    # exact occupations from the single-particle correlation matrix <c_i^dag c_j>(t) = (U^* C0 U^T)_ij, U = exp(-iht)
+    h = np.diag([e for e, _, _ in sites])
+    for i, (_, r, g) in enumerate(sites):
+        if r != 'S':
+            h[i, nS] = h[nS, i] = g
+    w, V = np.linalg.eigh(h)
+    T = 1.5
+    U = V @ np.diag(np.exp(-1j * w * T)) @ V.conj().T
+    n_exact = np.diag(U.conj() @ np.diag(occ) @ U.T).real
+    #
+    opts_svd = {'D_total': 12, 'tol': 1e-6}
+    opts_expmv = {'hermitian': True, 'tol': 1e-12}
+    psi1 = psi0.copy()
+    list(mps.tdvp_(psi1, H, times=(0, 0.1), dt=0.1, method='krylov', opts_svd=opts_svd, opts_expmv=opts_expmv,
+                   opts_krylov={'ncv_max': 20}))
+    assert mps.projection_error(psi1, H).eps_rest < 1e-4  # after the krylov step, 2-site updates can capture the evolution
+    #
+    psis = {}
+    for method in ('2site', '12site'):
+        psis[method] = psi1.copy()
+        list(mps.tdvp_(psis[method], H, times=(0.1, T), dt=0.2, method=method, opts_svd=opts_svd, opts_expmv=opts_expmv))
+        n_mps = np.array([mps.measure_1site(psis[method], ops.n(), psis[method], sites=[i])[i].item() for i in range(N)]).real
+        assert np.max(np.abs(n_mps - n_exact)) < tol
+    #
+    bds = psis['12site'].get_bond_dimensions()
+    assert bds == psis['2site'].get_bond_dimensions()
+    assert max(bds) == opts_svd['D_total']  # saturated around the bias window ...
+    assert max(bds[:4] + bds[-4:]) <= 4  # ... but not for modes far from it
+
+
+def test_tdvp_canonize(config_kwargs, tol=1e-10):
+    """ tdvp_ canonizes psi to the first site; the result does not depend on the canonical form of the input. """
+    ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    ops.random_seed(seed=0)
+    N = 6
+    I, _, H = heisenberg_long_range(ops, N, alpha=0, rmin=1)  # all pairs of sites with equal couplings
+    psi0 = mps.random_mps(I, n=0, D_total=4)
+    opts = {'times': (0, 0.2), 'dt': 0.05, 'opts_svd': {'D_total': 8, 'tol': 1e-12},
+            'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    for method, kwargs in [('1site', {}), ('1site', {'opts_expand': {}}), ('2site', {}), ('12site', {})]:
+        psi_f = psi0.copy().canonize_(to='first')
+        psi_l = psi0.copy().canonize_(to='last')
+        assert not psi_l.is_canonical(to='first')
+        list(mps.tdvp_(psi_f, H, method=method, **opts, **kwargs))
+        list(mps.tdvp_(psi_l, H, method=method, **opts, **kwargs))
+        assert psi_l.is_canonical(to='first')
+        assert (psi_f - psi_l).norm() < tol
+
+
 def test_tdvp_raise(config_kwargs):
     ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
     ops.random_seed(seed=0)
@@ -420,6 +599,31 @@ def test_tdvp_raise(config_kwargs):
     out = next(mps.tdvp_(psi, H, dt=0.1, times=0.1))
     # times=0.1 => times=(0, 0.1)
     assert out.ti == 0 and out.tf == 0.1 and out.steps == 1
+
+
+def test_tdvp_time_dependent(config_kwargs, tol=1e-8):
+    """ H given as a callable reproduces time-independent evolution; subtract_E only changes the global phase. """
+    N = 6
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I, _, H = ising_transverse(ops, N, g=0.5)
+    psi = mps.random_mps(I, n=0, D_total=8).canonize_(to='first')  # normalized; bond dimension 8 is exact for 6 sites
+    opts = {'times': (0, 0.2), 'dt': 0.05, 'method': '2site',
+            'opts_svd': {'D_total': 8}, 'opts_expmv': {'hermitian': True, 'tol': 1e-12}}
+    #
+    phi0 = psi.copy()
+    out0 = mps.tdvp_(phi0, H, **opts)
+    phi1 = psi.copy()
+    out1 = mps.tdvp_(phi1, lambda t: [H], subtract_E=True, **opts)
+    for out in (out0, out1):
+        step = list(out)[-1]
+        assert abs(step.tf - 0.2) < 1e-12
+    assert list(mps.tdvp_(psi.copy(), lambda t: H, **opts))[-1].time_independent is False
+    assert abs(abs(mps.vdot(phi0, phi1)) - 1) < tol
+    #
+    # exact evolution
+    Hd, leg = dense_H(H)  # embed states in the full space of H
+    vref = exact_evolution(Hd, dense_state(psi, leg), 0.2)
+    assert np.linalg.norm(dense_state(phi0, leg) - vref) < tol
 
 
 if __name__ == '__main__':

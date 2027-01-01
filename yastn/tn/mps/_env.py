@@ -21,7 +21,7 @@ from numbers import Number
 
 from ._mps_obc import MpsMpoOBC, MpoPBC
 from ...initialize import eye
-from ...tensor import tensordot, ncon, vdot, qr, svd, Tensor, YastnError
+from ...tensor import tensordot, ncon, vdot, Tensor, YastnError
 
 
 def Env(bra, target, **kwargs):
@@ -73,8 +73,7 @@ def Env(bra, target, **kwargs):
                 return Env_sum([Env(bra, [o, ket], **kwargs) for o in op])
             else:
                 raise YastnError("Env: Input cannot be parsed.")
-        if len(target) > 2:
-            raise YastnError("Env: Input cannot be parsed.")
+        raise YastnError("Env: Input cannot be parsed.")  # len(target) > 2
 
     # simple environments are handled
     # we flatten more complicated ones into Env_sum
@@ -166,6 +165,8 @@ class EnvParent(metaclass=abc.ABCMeta):
             self.F[n, n + 1] = self.update_env_to_last(self.F[n - 1, n], n)
         elif to == 'first':
             self.F[n, n - 1] = self.update_env_to_first(self.F[n + 1, n], n)
+        else:
+            raise YastnError("Env: to should be 'first' or 'last'.")
 
     @abc.abstractmethod
     def Heff0(self, C, bd) -> Tensor:
@@ -225,7 +226,7 @@ class EnvParent(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def charges_missing(self, n):
         """
-        Auxiliary function for enlarge_bond.
+        Auxiliary function for the choice between 1-site and 2-site updates in '12site' TDVP.
         It checks if some charges are missing on the physical leg of the state
         as compared to the physical leg of the operator.
 
@@ -233,36 +234,6 @@ class EnvParent(metaclass=abc.ABCMeta):
         1-site update from including this charge into the physical leg of psi.
         2-site update is better in such cases.
         """
-
-    def enlarge_bond(self, bd, opts_svd):
-        """
-        Auxiliary function for site12 tdvp update.
-        It decides if 1- or 2-site update should be used around a given bond.
-        """
-        if bd[0] < 0 or bd[1] >= self.N:
-            return False  # do not enlarge bond outside of the chain
-
-        if self.charges_missing(bd[0]) or self.charges_missing(bd[1]):
-            return True  # true if some charges are missing on physical legs of psi
-
-        indsL = (0, 1) if self.bra.nr_phys == 1 else (0, 1, 3)
-        indsR = (1, 2) if self.bra.nr_phys == 1 else (1, 2, 3)
-        AL = self.bra[bd[0]].fuse_legs(axes=(indsL, 2))
-        AR = self.bra[bd[1]].fuse_legs(axes=(0, indsR))
-        shapeL = AL.get_shape()
-        shapeR = AR.get_shape()
-        if shapeL[0] == shapeL[1] or shapeR[0] == shapeR[1] or \
-           ('D_total' in opts_svd and shapeL[1] >= opts_svd['D_total']):
-            return False  # maximal bond dimension
-
-        if 'tol' in opts_svd:
-            _, R0 = qr(AL, axes=(0, 1), sQ=1)
-            _, R1 = qr(AR, axes=(1, 0), Raxis=1, sQ=-1)
-            S = svd(R0 @ R1, compute_uv=False)
-            if any(S[t][-1] > opts_svd['tol'] * 1.1 for t in S.get_blocks_charge()):
-                return True  # Schmidt values below expected tolerance
-
-        return False  # no hint for using 2-site update
 
     def shallow_copy(self):
         r"""
@@ -344,14 +315,6 @@ class Env2(EnvParent):
         legs = [self.ket.virtual_leg('last').conj(), self.bra.virtual_leg('last')]
         self.F[self.N, self.N - 1] = eye(self.config, legs=legs, isdiag=False)
 
-    def shallow_copy(self):
-        r"""
-        A shallow copy of environment class, that creates a new copy of dictionary storing env tensors.
-        """
-        env = copy.copy(self)
-        env.F = dict(self.F)
-        return env
-
     def factor(self):
         return self.bra.factor * self.ket.factor
 
@@ -375,7 +338,7 @@ class Env2(EnvParent):
         axes = ((0, 1), (0, 1)) if self.nr_phys == 1 else ((0, 1, 3), (0, 1, 3))
         return tensordot(self.bra.A[n].conj(), tmp, axes=axes)
 
-    def Heff0(self, C, bd):
+    def Heff0(self, C, bd):  # pragma: no cover
         raise NotImplementedError("Should not be triggered by current higher-level functions.")
 
     def Heff1(self, A, n):
@@ -409,7 +372,7 @@ class Env2(EnvParent):
             axes = ((2, 0), (0, 1)) if self.nr_phys == 1 else ((3, 0, 2), (0, 1, 3))
             self.F[n, n + 1] = tensordot(tmp, self.ket.A[n], axes=axes)
 
-    def charges_missing(self, n):
+    def charges_missing(self, n):  # pragma: no cover
         raise NotImplementedError("Should not be triggered by current higher-level functions.")
 
 
@@ -417,7 +380,8 @@ class Env_project(Env2):
     def __init__(self, bra, proj, penalty=100):
         super().__init__(bra, proj)
         self.penalty = penalty
-        assert self.nr_phys == 1, "Env_project works only for MPS, i.e., bra.nr_phys==1. Ask developers if extension needed."
+        if self.nr_phys != 1:
+            raise YastnError("Env_project works only for MPS, i.e., bra.nr_phys==1. Ask developers if extension needed.")
 
     def Heff1(self, A, n):
         tmp = self.ket.A[n] @ self.F[n + 1, n]
@@ -561,6 +525,8 @@ class Env_mps_mpo_mps_precompute(EnvParent_3_obc):
                 tmp = tensordot(tmp, self.op.A[n], axes=((2, 1), (2, 3)))
                 tmp = tensordot(tmp, self.bra.A[n].conj(), axes=((3, 1), (1, 2)))
             self.F[n, n - 1] = tmp
+        else:
+            raise YastnError("Env: to should be 'first' or 'last'.")
 
     def get_FL(self, n):
         if (n - 1, n, n) not in self.F:
@@ -575,15 +541,25 @@ class Env_mps_mpo_mps_precompute(EnvParent_3_obc):
         return self.F[n + 1, n, n]
 
     def Heff1(self, A, n):
+        unfused = (A.ndim == 3)  # A from MpsMpoOBC.pre_1site(n, precompute=True) is fused as (left, (physical, right))
+        if unfused:
+            A = A.fuse_legs(axes=(0, (1, 2)))
         FR = self.get_FR(n)
         tmp = tensordot(self.F[n - 1, n], A @ FR, axes=((0, 1), (0, 1)))
+        if unfused:
+            tmp = tmp.unfuse_legs(axes=1)
         return tmp * self.op.factor
 
     def Heff2(self, AA, bd):
+        unfused = (AA.ndim == 4)  # AA from MpsMpoOBC.pre_2site(bd, precompute=True) is fused as ((left, phys), (phys, right))
+        if unfused:
+            AA = AA.fuse_legs(axes=((0, 1), (2, 3)))
         n1, n2 = bd if bd[0] < bd[1] else bd[::-1]
         FL = self.get_FL(n1)
         FR = self.get_FR(n2)
         tmp = tensordot(FL, AA @ FR, axes=((0, 1), (0, 1)))
+        if unfused:
+            tmp = tmp.unfuse_legs(axes=(0, 1))
         return tmp * self.op.factor
 
 

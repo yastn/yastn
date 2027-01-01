@@ -33,7 +33,6 @@ API: yastn and yastn.Tensor
    tensor/large_contractions
    tensor/caching
    tensor/autograd
-   tensor/krylov
 
 *************************
 Examples: basics of usage

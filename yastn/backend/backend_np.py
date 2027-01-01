@@ -100,6 +100,14 @@ def get_size(x):
     return x.size
 
 
+def get_strides(x):
+    return x.strides
+
+
+def is_contiguous(x):
+    return x.flags.c_contiguous
+
+
 def diag_create(x, p=0):
     return np.diag(x, k=p)
 
@@ -133,7 +141,10 @@ def insert(x, start, values):
 
 
 def expm(x):
-    return scipy.linalg.expm(x)
+    # double precision, as scipy.linalg.expm may never finish for a float32 matrix with a large norm
+    # complex, as for a real matrix with a norm above 1, scipy.linalg.expm has rounding errors larger by an order of magnitude
+    F = scipy.linalg.expm(x.astype(np.complex128))
+    return (F if np.iscomplexobj(x) else F.real).astype(x.dtype)
 
 
 def permute_dims(x, old_shape, axes):
@@ -162,7 +173,7 @@ def norm(data, p):
     """ 'fro' for Frobenius; 'inf' for max(abs(A)) """
     if p == 'fro':
         return np.linalg.norm(data)
-    return max(np.abs(data)) if len(data) > 0 else np.float64(0.)
+    return np.abs(data).max() if len(data) > 0 else np.float64(0.)
 
 
 def entropy(data, alpha, tol):
@@ -392,7 +403,9 @@ def svds_scipy(data, meta, sizes, thresh=None, solver='arpack', **kwargs):
     return Udata, Sdata, Vdata
 
 
-def svd(data, meta, sizes, **kwargs):
+def svd(data, meta=None, sizes=None, **kwargs):
+    if meta is None:  # a single dense matrix; reduced SVD
+        return safe_svd(data)
     real_dtype = data.real.dtype if np.iscomplexobj(data) else data.dtype
     Udata = np.empty((sizes[0],), dtype=data.dtype)
     Sdata = np.empty((sizes[1],), dtype=real_dtype)
@@ -557,7 +570,9 @@ def eigh_lowrank(data, meta, sizes, thresh=None, **kwargs):
     return Sdata, Udata
 
 
-def qr(data, meta, sizes):
+def qr(data, meta=None, sizes=None):
+    if meta is None:  # a single dense matrix; reduced QR
+        return scipy.linalg.qr(data, mode='economic')
     Qdata = np.empty((sizes[0],), dtype=data.dtype)
     Rdata = np.empty((sizes[1],), dtype=data.dtype)
     for slo, Do, slQ, DQ, slR, DR in meta:
@@ -604,12 +619,15 @@ def allclose(Adata, Bdata, rtol, atol):
     return np.allclose(Adata, Bdata, rtol=rtol, atol=atol)
 
 
-def add(datas, metas, Dsize):
-    dtype = reduce(np.promote_types, (data.dtype for data in datas))
-    newdata = np.zeros(Dsize, dtype=dtype)
-    for data, meta in zip(datas, metas):
+def add(datas, metas, Dsize, amplitudes=None):
+    """ Linear combination of datas; amplitude can be None. Scaled block by block, to limit memory for temporary arrays. """
+    if amplitudes is None:
+        amplitudes = [None] * len(datas)
+    dtypes = (data.dtype if amp is None else (data[:0] * amp).dtype for data, amp in zip(datas, amplitudes))
+    newdata = np.zeros(Dsize, dtype=reduce(np.promote_types, dtypes))
+    for data, meta, amp in zip(datas, metas, amplitudes):
         for sln, slo in meta:
-            newdata[sln] += data[slo]
+            newdata[sln] += data[slo] if amp is None else data[slo] * amp
     return newdata
 
 

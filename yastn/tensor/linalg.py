@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from numbers import Number
+from numbers import Integral, Number
 from typing import TYPE_CHECKING
 from warnings import warn
 
@@ -27,6 +27,7 @@ import numpy as np
 from ._auxiliary import _struct, _clear_axes, _unpack_axes, get_blocks, find_index, argsort_t
 from ._auxiliary import convert_to_tuples_and_slices, find_matching_indices, get_trimmed_struct
 from ._legbasic import LegBasic
+from ._legs import leg_product, undo_leg_product
 from ._merging import _Fusion, _fuse_blocks, _unfuse_blocks, _masks_hfs_intersection
 from ._tests import YastnError, _test_axes_all
 from ._single import remove_zero_blocks
@@ -34,7 +35,7 @@ from ._single import remove_zero_blocks
 if TYPE_CHECKING:
     from . import Tensor
 
-__all__ = ['qr', 'norm', 'entropy', 'truncation_mask', 'truncation_mask_multiplets',
+__all__ = ['qr', 'is_full_rank', 'norm', 'entropy', 'truncation_mask', 'truncation_mask_multiplets',
            'svd', 'svd_with_truncation', 'eig', 'eigh', 'eigh_with_truncation']
 
 logger = logging.getLogger(__name__)
@@ -98,8 +99,11 @@ def svd_with_truncation(a, axes=(0, 1),
         these are the last leg of `U` and the first leg of `V`.
 
     policy: str
-        ``"fullrank"`` or ``"lowrank"`` are allowed. For ``"fullrank"`` use a standard full (but reduced) SVD,
-        while ``"lowrank"`` uses a randomized or truncated SVD and requires ``D_block`` or ``k_block`` in ``kwargs``.
+        Strategy for computing the SVD, see :meth:`yastn.linalg.svd`. The default ``"fullrank"`` is a standard (reduced) SVD.
+        The other ones, ``"lowrank"``, ``"randomized"``, ``"block_arnoldi"``, ``"block_propack"``, and ``"krylov"``,
+        compute only some singular triples in each block. They require ``D_block``, or ``k_block`` in ``kwargs``,
+        to set their number; ``D_total`` is not sufficient. If both are given, ``k_block`` triples are computed,
+        and ``D_block`` is used only in the truncation.
 
     tol: float
         Relative tolerance with respect to the largest absolute value element of ``S``.
@@ -204,6 +208,13 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
                 by default, twice the number of requested singular values) and ``niter`` can be provided in ``kwargs``.
             * ``"block_arnoldi"`` partial SVD using scipy's svds arnoldi method. Requires providing ``k_block`` in ``kwargs``.
             * ``"block_propack"`` partial SVD using scipy's svds propack method. Requires providing ``k_block`` in ``kwargs``.
+            * ``"krylov"`` partial SVD using :meth:`yastn.svds` to compute ``k_block`` singular triples in each block.
+                Requires providing ``k_block`` in ``kwargs``. It works directly on the backend, and supports ``compute_uv=False``.
+                Parameters of the solver (``tol``, ``ncv``, ``maxiter``) have their default values, and there is no information
+                if it converged; use :meth:`yastn.svds` directly to control them. If a singular value is degenerate within a block,
+                some of its copies can be missed. It supports ``torch.autograd``, but not ``torch.func``.
+                For the gradient of a CTMRG fixed point, use ``"fullrank"`` in the fixed-point step, as the gradient
+                obtained with ``"krylov"`` is less accurate there.
 
     thresh: float
         For ``policy='block_arnoldi'`` or ``policy='block_propack'``, this sets the
@@ -226,9 +237,11 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
         The default is ``False``.
 
     k_block: None (default) | int | dict
-        When ``policy='lowrank'``, number of singular values to compute in each block.
-        If ``D_block`` is provided, it is used instead to determine number of singular values to compute.
+        Number of singular values to compute in each block, for all policies other than ``'fullrank'``.
+        If it is not provided, ``D_block`` is used instead; one of them is required.
         Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
+        For symmetries with a single charge, they can be given as integers instead of tuples.
+        For charges missing in the dictionary, the smallest of its values is used.
 
     Returns
     -------
@@ -255,16 +268,19 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     # 2. Global solvers
     verbosity = kwargs.get('verbosity', 0)
     if policy == "krylov":
-        from ..krylov._krylov import svds
+        from ..krylov._svds import svds
         if 'k_block' not in kwargs:
-            raise YastnError(policy + " policy in svd requires passing argument k_block.")
-        # Sparse global SVD cannot initialize an all-zero sector. Its partial
-        # result is allowed to omit such sectors.
+            raise YastnError(policy + " policy in svd requires passing argument D_block or k_block.")
+        # The partial result is allowed to omit all-zero sectors.
         a = remove_zero_blocks(a)
-        # WIP: BUG for SVDS
-        k_block = min(kwargs['k_block'], min(a.get_shape(axes=0), a.get_shape(axes=1)))
-        U, S, Vh = svds(a, axes=axes, sU=sU, nU=nU, k=k_block, ncv=None, tol=0, which='LM', solver='arpack')
-        return U, S, Vh
+        config, device = a.config, a.device
+        move = svd_on_cpu and device != 'cpu'
+        res = svds(a.to(device='cpu') if move else a, axes=axes, sU=sU, nU=nU, Uaxis=Uaxis, Vaxis=Vaxis,
+                   k_block=kwargs['k_block'], D_total=float('inf'), compute_uv=compute_uv, fix_signs=fix_signs)
+        if move:
+            back = lambda x: x._replace(data=config.backend.move_to(x._data, device=device), config=config)
+            res = tuple(back(x) for x in res) if compute_uv else back(res)
+        return res
 
     # 3. Continue with block-wise SVD
     out_ml, out_mr = _clear_axes(*axes)
@@ -351,6 +367,18 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     return U, S, V
 
 
+def _charges_as_tuples(sym, x):
+    """
+    If x is a dict indexed by charges, change integer keys to tuples, which are used in blocks; anything else is returned as it is.
+    """
+    if not isinstance(x, dict):
+        return x
+    out = {(t,) if isinstance(t, Integral) else tuple(t): v for t, v in x.items()}
+    if any(len(t) != sym.NSYM for t in out):
+        raise YastnError(f"Keys of a dictionary should be charges of the symmetry; got {list(x)}.")
+    return out
+
+
 def _meta_svd(sym, struct, sU, nU, k_block):
     """
     Return metadata and structures for an SVD.
@@ -364,6 +392,7 @@ def _meta_svd(sym, struct, sU, nU, k_block):
         tuple[tuple[slice, shape, slice in U, shape in U, slice in S, slice in V, shape in V ]]
     """
     bl_a = get_blocks(sym, struct)
+    k_block = _charges_as_tuples(sym, k_block)
 
     ax0 = 1 if nU else 0
     ss = struct.legs[1].s if nU else -struct.legs[0].s
@@ -681,6 +710,7 @@ def truncation_mask(S, which='LR',
     Smask = abs(S.detach()) > float('-inf')  # all True
 
     if tol_block != float('-inf') or D_block != float('inf'):
+        tol_block, D_block = (_charges_as_tuples(S.config.sym, x) for x in (tol_block, D_block))
         tol_null = float('inf') if isinstance(tol_block, dict) else tol_block
         D_null = 0 if isinstance(D_block, dict) else D_block
 
@@ -690,7 +720,7 @@ def truncation_mask(S, which='LR',
             slc = slice(start, finish)
             D_bl = D_block[tt] if (isinstance(D_block, dict) and tt in D_block) else D_null
             tol_rel = tol_block[tt] if (isinstance(tol_block, dict) and tt in tol_block) else tol_null
-            if which in ['LR', 'LM'] and tol_rel != float('-inf'):
+            if which in ['LR', 'LM'] and tol_rel != float('-inf'):  # -inf * max_abs(S) would be nan for S == 0
                 above_tol = ff(S.data[slc]) > tol_rel * backend.max_abs(S.data[slc])
                 D_tol = backend.sum_elements(above_tol).item()
                 D_bl = min(D_bl, D_tol)
@@ -703,7 +733,7 @@ def truncation_mask(S, which='LR',
             start = finish
     #
     D_total = min(D_total, len(S.data))
-    if which in ['LR', 'LM'] and tol != float('-inf'):
+    if which in ['LR', 'LM'] and tol != float('-inf'):  # -inf * max_abs(S) would be nan for S == 0
         above_tol = ff(S.data) > tol * backend.max_abs(S.data)
         D_total = min(D_total, backend.sum_elements(above_tol).item())
     #
@@ -760,6 +790,104 @@ def truncation_mask(S, which='LR',
             St[inds_t[:common_size]] = Stc[inds_tc[:common_size]] = St[inds_t[:common_size]] & Stc[inds_tc[:common_size]]
 
     return Smask
+
+
+def is_full_rank(a, axes=(0, 1), side='left', tol=None) -> bool:
+    r"""
+    Check if the tensor, as a matrix between two groups of legs, has full rank with respect to one side.
+
+    For each charge sector, the rank of the corresponding block is compared with the dimension of that sector
+    on the selected side. The dimensions follow from the legs of the tensor, i.e., the outer product of legs in each group,
+    so that sectors allowed by the legs but without blocks in the tensor (rank zero) are included.
+
+    With ``side='left'``, the range of the matrix is the whole space of the left legs,
+    i.e., there is no vector of that space orthogonal to it. For an MPS tensor with legs (left virtual, physical, right virtual)
+    and ``axes=((0, 1), 2)``, this means that the right virtual bond cannot be enlarged.
+
+    Parameters
+    ----------
+    axes: tuple[int, int] | tuple[Sequence[int], Sequence[int]]
+        Two groups of legs defining the matrix.
+
+    side: str
+        ``'left'`` (the default) compares the rank with the dimension of the space of the first group of legs,
+        ``'right'`` with the second group, and ``'min'`` with the smaller of the two in each sector.
+
+    tol: float | None
+        If ``None`` (the default), the rank is estimated from the block structure, without linear algebra:
+        in each sector, it is the smaller of the dimensions spanned by the blocks on each side.
+        This assumes generic blocks and is exact, e.g., for isometries.
+        Blocks of hard-fused legs are treated as dense.
+        Otherwise, the rank is the number of singular values larger than ``tol`` times the largest singular value of the tensor.
+
+    Returns
+    -------
+    bool
+    """
+    if side not in ('left', 'right', 'min'):
+        raise YastnError("is_full_rank: side should be 'left', 'right', or 'min'.")
+    if tol is not None and tol < 0:
+        raise YastnError("is_full_rank: tol should be non-negative or None.")
+    if a.isdiag:
+        a = a.diag()
+    _test_axes_all(a, axes)
+    sym = a.config.sym
+    #
+    out_ml, out_mr = _clear_axes(*axes)
+    nl, nr = _unpack_axes(a.mfs, out_ml, out_mr)  # native axes
+    legs_l = [a.get_legs(ax, native=True) for ax in nl]
+    legs_r = [a.get_legs(ax, native=True) for ax in nr]
+    s_l, s_r = legs_l[0].s, legs_r[0].s
+    #
+    # dimensions of charge sectors on both sides, from the legs, including combinations of charges of hard-fused legs
+    leg_l, leg_r = leg_product(*map(_leg_all_sectors, legs_l)), leg_product(*map(_leg_all_sectors, legs_r))
+    D_l, D_r = dict(zip(leg_l.t, leg_l.D)), dict(zip(leg_r.t, leg_r.D))
+    #
+    # pairs of sectors (t_l, t_r) allowed by the total charge
+    pairs = []
+    for t_l in D_l:
+        for t_r in D_r:
+            tt = np.array([[t_l, t_r]], dtype=np.int64)
+            if tuple(sym.fuse(tt, (s_l, s_r), 1)[0].tolist()) == a.struct.n:
+                pairs.append((t_l, t_r))
+    #
+    hl = tuple(a.trans[ax] for ax in nl)
+    hr = tuple(a.trans[ax] for ax in nr)
+    if tol is None:  # structural rank: dimensions spanned by blocks on each side of a sector
+        bl = get_blocks(sym, a.struct)
+        used_l, used_r = {}, {}
+        for t, D in zip(bl.t.tolist(), bl.D.tolist()):
+            cl, cr = tuple(map(tuple, (t[ax] for ax in hl))), tuple(map(tuple, (t[ax] for ax in hr)))
+            t_l = tuple(sym.fuse(np.array([cl], dtype=np.int64), tuple(a.struct.legs[ax].s for ax in hl), s_l)[0].tolist())
+            t_r = tuple(sym.fuse(np.array([cr], dtype=np.int64), tuple(a.struct.legs[ax].s for ax in hr), s_r)[0].tolist())
+            used_l.setdefault(t_l, {})[cl] = int(np.prod([D[ax] for ax in hl], dtype=np.int64))
+            used_r.setdefault(t_r, {})[cr] = int(np.prod([D[ax] for ax in hr], dtype=np.int64))
+        ranks = {(t_l, t_r): min(sum(used_l.get(t_l, {}).values()), sum(used_r.get(t_r, {}).values()))
+                 for t_l, t_r in pairs}
+    else:  # numerical rank; with nU=False and sU=-s_l, the charge of a block of S is the charge t_l of the left sector
+        S = svd(a, axes=axes, sU=-s_l, nU=False, compute_uv=False)
+        Smax = S.norm(p='inf')
+        cut = tol * Smax
+        rank_l = {}
+        for t in S.get_blocks_charge():
+            rank_l[tuple(t[:sym.NSYM])] = int((S[t] > cut).sum()) if Smax > 0 else 0
+        ranks = {(t_l, t_r): rank_l.get(t_l, 0) for t_l, t_r in pairs}
+    #
+    # sectors without a partner on the other side have rank zero
+    if side == 'left':
+        rank_l = {t_l: ranks[(t_l, t_r)] for t_l, t_r in pairs}
+        return all(rank_l.get(t_l, 0) == D for t_l, D in D_l.items())
+    if side == 'right':
+        rank_r = {t_r: ranks[(t_l, t_r)] for t_l, t_r in pairs}
+        return all(rank_r.get(t_r, 0) == D for t_r, D in D_r.items())
+    return all(ranks[(t_l, t_r)] == min(D_l[t_l], D_r[t_r]) for t_l, t_r in pairs)
+
+
+def _leg_all_sectors(leg):
+    """ For a leg from hard fusion (outer product), the product of its sub-legs, with all combinations of their charges. """
+    if leg.history()[0] != 'p':
+        return leg
+    return leg_product(*map(_leg_all_sectors, undo_leg_product(leg)))
 
 
 def qr(a, axes=(0, 1), sQ=1, Qaxis=-1, Raxis=0) -> tuple['Tensor', 'Tensor']:

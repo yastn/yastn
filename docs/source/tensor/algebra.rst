@@ -205,6 +205,7 @@ See examples at :ref:`examples/tensor/decomposition:decompositions of symmetric 
 .. autofunction:: yastn.linalg.eigh_with_truncation
 .. autofunction:: yastn.linalg.truncation_mask
 .. autofunction:: yastn.linalg.entropy
+.. autofunction:: yastn.linalg.is_full_rank
 
 .. _tensor-aux:
 
@@ -215,7 +216,3 @@ Eliminating individual blocks
 
 .. automethod:: yastn.Tensor.remove_zero_blocks
 .. automethod:: yastn.Tensor.remove_random_blocks
-
-Methods called by :doc:`Krylov-based algorithms</tensor/krylov>`.
-
-.. automethod:: yastn.Tensor.expand_krylov_space

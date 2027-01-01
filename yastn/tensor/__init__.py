@@ -40,6 +40,7 @@ from ._output import *
 from ._single import *
 from ._tests import *
 from .linalg import *
+from ..sym import sym_none
 from ._auxiliary import _config, _struct, _compress_slices, _test_charges_range, get_blocks
 from ._merging import _Fusion
 from . import _algebra
@@ -154,7 +155,7 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
 
     # pylint: disable=C0415
     from ._initialize import set_block, _fill_tensor, __setitem__
-    from .linalg import norm, svd, svd_with_truncation, eig, eigh, eigh_with_truncation, qr, truncation_mask
+    from .linalg import norm, svd, svd_with_truncation, eig, eigh, eigh_with_truncation, qr, truncation_mask, is_full_rank
     from ._contractions import tensordot, __matmul__, vdot, trace, swap_gate, broadcast, apply_mask
     from ._algebra import __add__, __sub__, __mul__, __rmul__, __array_ufunc__, __neg__, add
     from ._algebra import __lt__, __gt__, __le__, __ge__, __truediv__, __pow__, allclose
@@ -172,7 +173,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
     from ._output import to_dict
     from ._tests import is_consistent, are_independent
     from ._merging import fuse_legs, unfuse_legs, fuse_meta_to_hard
-    from ._krylov import expand_krylov_space
 
     __iter__ = None  # ensure that the Tensor is not iterable
 
@@ -272,7 +272,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
             newdata = d['config'].backend.embed_slices(data, meta, bl_new.size)
             d['data'] = newdata
             return cls(**d)
-
         if d['dict_ver'] == 3:  # d from method to_dict (single version as of now)
 
             if d['type'] != 'Tensor':
@@ -305,6 +304,57 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
 
             return cls(**d)
         raise YastnError(f"Tensor.to_dict with dict_ver = {d['dict_ver']} not supported")
+
+    @classmethod
+    def from_raw_tensor(cls, data: 'numpy.ndarray' | 'torch.tensor', config, s=None) -> Tensor:
+        r"""
+        Create a tensor with no symmetry from an array of the backend. It is the inverse of :meth:`yastn.Tensor.to_raw_tensor`.
+
+        The result keeps ``dtype`` and ``device`` of ``data``, as well as autograd.
+        It shares memory with ``data`` if there is an order of axes for which ``data`` is contiguous in memory.
+        This includes ``data`` with permuted axes, where the permutation becomes a lazy transpose of the tensor;
+        use :meth:`yastn.Tensor.consume_transpose` to have the axes of the stored data in the order of legs,
+        which is needed by :meth:`yastn.Tensor.set_block`. Otherwise, e.g., for a slice with a step, ``data`` is copied.
+
+        Parameters
+        ----------
+        data : numpy.ndarray | torch.tensor
+            Array of any rank, of the type used by the backend. Each axis becomes a leg of the tensor.
+
+        config : module | _config(NamedTuple)
+            :ref:`YASTN configuration <tensor/configuration:yastn configuration>`.
+            Its symmetry is replaced by ``'none'``.
+
+        s : None | int | Sequence[int]
+            Signature of the tensor. The default is None, which sets 1 for all legs.
+        """
+        config = cls(config=config).config._replace(sym=sym_none)  # config can also be a module
+        backend = config.backend
+        if not isinstance(data, type(backend.zeros((1,)))):
+            raise YastnError(f"from_raw_tensor: data should be an array of the backend; got {type(data).__name__}.")
+        if backend.get_yastn_dtype(data) not in backend.DTYPE:
+            raise YastnError(f"from_raw_tensor: dtype {data.dtype} is not supported.")
+        shape = tuple(backend.get_shape(data))
+        if 0 in shape:
+            raise YastnError("from_raw_tensor: all dimensions of data should be positive.")
+        s = (1,) * len(shape) if s is None else (s,) if isinstance(s, int) else tuple(s)
+        if len(s) != len(shape) or any(x not in (-1, 1) for x in s):
+            raise YastnError("from_raw_tensor: s should have 1 or -1 for each axis of data.")
+        #
+        # order axes by decreasing strides, looking for the order in which data is contiguous;
+        # axes of dimension 1 stay in place, as their strides are arbitrary.
+        strides = backend.get_strides(data)
+        ordered = iter(sorted((ax for ax, D in enumerate(shape) if D > 1), key=lambda ax: -strides[ax]))
+        order = tuple(next(ordered) if D > 1 else ax for ax, D in enumerate(shape))
+        data1d = backend.permute_dims(data, shape, order)
+        if backend.is_contiguous(data1d):
+            data1d = data1d.reshape(-1)
+        else:  # reshape alone might give a view that is not contiguous
+            order = tuple(range(len(shape)))
+            data1d = backend.clone(data.reshape(-1))
+        legs = tuple(LegBasic(s=s[ax], t=((),), D=(shape[ax],)) for ax in order)
+        trans = tuple(np.argsort(order).tolist())
+        return cls(config=config, struct=_struct(legs=legs), data=data1d, trans=trans)
 
     @property
     def trans(self) -> Sequence[int]:

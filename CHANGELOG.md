@@ -1,4 +1,41 @@
+31-12-2026
+- `yastn.linalg.svd` with `policy='krylov'` respects `Uaxis`, `Vaxis`, `fix_signs`, and `svd_on_cpu`; they were ignored, and signs were always fixed.
+- `yastn.svds` and `yastn.linalg.svd` with `policy='krylov'`: for charges missing in a dict `k_block`, the smallest of its values is used,
+  as for other partial solvers in `yastn.linalg.svd`; previously, there was no limit.
+- `yastn.svds`: new defaults are `tol=1e-12` (previously 0, i.e., machine precision) and `maxiter=100` (previously `None`).
+  Unknown keyword arguments, and `k` that is not a positive integer, raise `YastnError`; previously they were silently ignored or gave an empty result.
+- `yastn.linalg.svd` with `policy='krylov'` and `yastn.svds`: gradients of blocks decomposed with a dense SVD are regularized, as for `policy='fullrank'`;
+  previously, they were nan for low-rank or degenerate blocks.
+- `yastn.expmv`: the error is estimated with a safer bound on the growth rate; previously, it could be underestimated for a vector weakly coupled
+  to a quickly growing part of the space. `YastnError` is raised if `ncv_max` is so small that it would take thousands of very short time steps.
+- `yastn.tn.mps.tdvp_` with `method='krylov'` does not assume a hermitian `H` by default. The default of `opts_krylov['hermitian']`
+  is the value in `opts_expmv`, or `False`; it was `True`. Set it to `True` for a hermitian `H`, as it is faster.
+- Dictionaries `D_block`, `k_block`, and `tol_block` in truncated decompositions can have integer keys for symmetries with a single charge;
+  previously, such keys were silently not matched. Keys of a wrong length raise `YastnError`.
+- `yastn.expmv`, `yastn.eigs`, `yastn.lin_solver`, and `yastn.svds` raise `YastnError` if `tol` is negative or nan, or if `ncv`, `ncv_max`, or `maxiter` are not integers.
+- `yastn.add` raises `TypeError` for unknown keyword arguments, and so do `yastn.expmv`, `yastn.eigs`, and `yastn.lin_solver`, which pass them to `add`;
+  previously they were silently ignored.
+
+
+30-12-2026
+- `yastn.expmv`, `yastn.eigs`, `yastn.lin_solver`, and `yastn.svds` have a common setup of the Krylov space: convergence is tested after each new vector from dimension `ncv`,
+  up to dimension `ncv_max` (a new keyword argument). By default, `eigs` has `ncv_max` equal to `ncv`, i.e., it builds the same space as before.
+  In `lin_solver`, `ncv` was the largest dimension; use `ncv_max` instead. `info` has new fields `ncv` and `tol`.
+- `yastn.expmv`: `ncv` was the initial guess of the size of the Krylov space; the default is now 5, with `ncv_max` equal to 30.
+  `info['ncv']` is the largest dimension used, and not a guess for the next call. `info['error']` includes the growth of errors during the evolution
+  and rounding errors; `info` has a new field `converged`.
+- `yastn.svds`: `ncv` was the dimension of the Krylov space for a restart; use `ncv_max` instead. A diagonal tensor raises `YastnError`.
+- `yastn.eigs`: `tol` is relative to the norm of `f`, instead of the eigenvalue.
+- `yastn.lin_solver`: the initial guess is optional (`v0=None`, a zero vector). New argument `stagnation` stops restarts that do not reduce
+  the residual enough. `info` has new fields `residuals` and `stagnated`.
+
+
 29-12-2026
+- new `yastn.KrylovVector` (a `typing.Protocol`) states what `yastn.expmv`, `yastn.eigs`, and `yastn.lin_solver` need
+  from a vector; other objects raise `YastnError`.
+- `yastn.Tensor.expand_krylov_space` is removed; it was used only by the Krylov methods.
+- new `yastn.Tensor.from_raw_tensor` creates a tensor with no symmetry from an array of the backend, without copying
+  its data; the inverse of `yastn.Tensor.to_raw_tensor`.
 - `gaussian_leg`, and thus `random_mps` and `random_mpo`, uses cyclic distance between charges for `Z3`; charges 1 and 2 are now equally distant from 0.
 
 
@@ -29,6 +66,65 @@
 25-12-2026
 - `Tensor.switch_signature` supports meta-fused legs.
 - `eye(isdiag=False)` for hard-fused legs: `n` is the total charge of the tensor, and the result has only charges of the provided legs.
+
+
+28-11-2026
+- `yastn.svds` is rewritten: Golub-Kahan-Lanczos bidiagonalization with thick restarts, done separately in each charge
+  sector, with all operations on the backend (numpy or torch).
+
+26-11-2026
+- `yastn.lin_solver` supports restarts (restarted GMRES) with new arguments `maxiter` and `return_info`, with `tol`
+  the target residual relative to the norm of `b`; Arnoldi iterations with reorthogonalization are used also for
+  `hermitian=True` (more accurate for large `ncv`), and the solution is differentiable with respect to `b` with torch.
+- `yastn.eigs` supports thick restarts (thick-restart Lanczos for hermitian operators) with `maxiter > 1`,
+  converging to `tol` in the relative residual, and a new argument `return_info`; the default `maxiter=None` keeps
+  a single Krylov space as before. Invalid `which` or `ncv <= k` now raise `YastnError`.
+- `yastn.lin_solver` works for complex problems with the torch backend, returns an initial guess that is already
+  the solution instead of raising, and solves the projected problem exactly if the Krylov space becomes invariant.
+- `yastn.svds`: the unused argument `rng` is removed, and `v0` other than `None` raises `YastnError` (it was ignored).
+- new `yastn.is_full_rank` (also `yastn.Tensor.is_full_rank`) checking if a tensor, as a matrix between two groups of legs,
+  spans the space of the legs on one side, including charge sectors allowed by the legs but without blocks in the tensor.
+- `yastn.tn.mps.tdvp_` with `method='krylov'`: the default `opts_krylov['tol_krylov']` is 0.1 times the truncation
+  tolerance `opts_svd['tol']` (or `opts_krylov['opts_svd_k']['tol']`, if larger), but not below the previous default 1e-10.
+
+25-11-2026
+- `yastn.tn.mps.tdvp_` with `method='12site'` decides between 1-site and 2-site updates from the part of `H|psi>` in the
+  two-site tangent space at a bond (for MPS), instead of the Schmidt values; bonds now grow also without `opts_svd['tol']`,
+  or with a large `tol`, as in `method='2site'`.
+- `yastn.expmv` no longer limits the size of the Krylov space by the number of elements of the input vector,
+  which did not converge when the linear map adds blocks absent in that vector.
+
+22-11-2026
+- `yastn.tn.mps.tdvp_` has a new argument `opts_expand` for bond expansion in `method='1site'`;
+  the first variant is controlled bond expansion (CBE).
+
+19-11-2026
+- new `yastn.tn.mps.projection_error` estimating the projection error of 1-site TDVP for MPS and splitting it into
+  the part captured by the two-site tangent space and the remainder.
+- `yastn.tn.mps.tdvp_` supports `method='krylov'` (global Krylov time step with MPS Krylov vectors), controlled by
+  the new argument `opts_krylov`. `TDVP_out` has new trailing fields `method` and `info`, the latter filled for `'krylov'` steps.
+- `yastn.tn.mps.tdvp_` reads `method` before each time step, so that `yastn.Method` updated in place in between
+  the yielded snapshots switches the method (previously, the method was fixed at the start).
+
+18-11-2026
+- remove `yastn.tn.mps.MpsMpoOBC.save_to_hdf5`, as HDF5 is no longer supported; use `to_dict` / `from_dict`.
+  `h5py` is no longer a dependency.
+- `yastn.tn.mps.MpsMpoOBC.virtual_leg` raises `YastnError` for `ind` other than `'first'` or `'last'`
+  (previously returned `None`).
+- `yastn.tn.mps.MpsMpoOBC.from_dict` raises `YastnError` for an unsupported `dict_ver` (previously returned `None`).
+- `yastn.truncation_mask` with the default `tol` / `tol_block` (no tolerance) keeps an all-zero spectrum up to
+  `D_total` / `D_block`; previously `-inf * 0` gave `nan` (with a numpy `RuntimeWarning`) and all values were truncated.
+
+16-11-2026
+- new `yastn.operators.ColorfulFermions` with predefined operators for fermions with three color species
+  (`'r'`, `'g'`, `'b'`; 8-dimensional local space) in `Z2`, `U1`, `U1xU1xU1` (distinguishable species) and
+  `U1xU1xU1xZ2` (indistinguishable species) symmetries: `I`, `n`, `cp`, `c`, `vec_n`, `space`, `key`,
+  Gell-Mann operators `gell_mann(k)` and SU(3) generators `su3(k) = gell_mann(k) / 2`
+  (off-diagonal ones only for `Z2` and `U1`).
+- new symmetries `yastn.sym.sym_U1xU1xU1` and `yastn.sym.sym_U1xU1xU1xZ2`, available in `make_config`
+  as `sym='U1xU1xU1'` and `sym='U1xU1xU1xZ2'`.
+- new `yastn.sym.SYMMETRIES` registry mapping names to predefined symmetries; `make_config(sym=<str>)`
+  resolves names there, and its error message lists the registered names.
 
 
 15-11-2026
@@ -194,8 +290,7 @@
   `svd_lowrank` calls `svd` with policy = `lowrank`
 
 06-01-2022
-- change function names `export_to_dict` to `save_to_dict`, `export_to_hdf5` to `save_to_hdf5`
-  `import_from_dict` to `load_from_dict`; `import_from_hdf5` to `load_from_hdf5`
+- change function names `export_to_dict` to `save_to_dict` and `import_from_dict` to `load_from_dict`
 - save/load functions are changed to use 1d data container.
   It is now also more robust, using only native python/numpy data structures, i.e. no NamedTuples used by yastn.
   WARNING: Backward compatibility is broken!

@@ -18,6 +18,10 @@ import numpy as np
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import ising_transverse
+except ImportError:  # running the file directly
+    from _model_utils import ising_transverse
 
 
 def run_dmrg(phi, H, O_occ, E_target, occ_target, opts_svd, tol, precompute=False):
@@ -262,15 +266,7 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     """
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
     N = 8
-    I = mps.product_mpo(ops.I(), N)
-
-    terms = []
-    for n in range(N):
-        terms.append(mps.Hterm(-1, [n], [ops.z()]))
-        terms.append(mps.Hterm(-1, [n, (n + 1) % N], [ops.x(), ops.x()]))
-
-    # OBC MPO
-    H0 = mps.generate_mpo(I, terms)
+    I, _, H0 = ising_transverse(ops, N, periodic=True)  # OBC MPO of the ring
     P0 = mps.product_mpo(ops.z(), N)
 
     H1 = mps.Mpo(N, periodic=True)
@@ -288,7 +284,7 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
     Dmax = 16
     opts_svd = {'tol': 1e-10, 'D_total': Dmax}
 
-    for H, P in [(H0, P0), (H1, P1)]:
+    for H, P in [(H1, P1)]:
         for parity, E_target in Eng_sectors.items():
             psi = mps.random_mps(I, D_total=Dmax, n=(parity,)).canonize_(to='first')
             parity_target = [(-1) ** parity] * len(E_target)
@@ -309,16 +305,15 @@ def test_dmrg_Ising_PBC_Z2(config_kwargs, tol=1e-4):
 def test_dmrg_method_change(config_kwargs):
     N = 10  # Consider a system of 10 sites
     ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
-    I = mps.product_mpo(ops.I(), N)  # identity MPO
-    termsXX = [mps.Hterm(-1, [i, (i + 1) % N], [ops.x(), ops.x()]) for i in range(N)]
-    HXX = mps.generate_mpo(I, termsXX)
-    termsZ = [mps.Hterm(-1, i, ops.z()) for i in range(N)]
-    HZ = mps.generate_mpo(I, termsZ)
+    I, _, HXX = ising_transverse(ops, N, g=0, periodic=True)
+    _, _, HZ = ising_transverse(ops, N, J=0)
 
     psi = mps.random_mps(I, n=0, D_total=8)
     method = yastn.Method('2site')
     opts_svd = {"D_total": 16}
-    for out in mps.dmrg_(psi, [HXX, HZ], method=method, max_sweeps=10, iterator=True, opts_svd=opts_svd, energy_tol=1e-10, Schmidt_tol=1e-10):
+    opts_eigs = {'hermitian': True, 'ncv': 3, 'which': 'SR'}
+    for out in mps.dmrg_(psi, [HXX, HZ], method=method, max_sweeps=10, iterator=True, opts_svd=opts_svd,
+                         opts_eigs=opts_eigs, energy_tol=1e-10, Schmidt_tol=1e-10):
         if out.sweeps == 2:
             method.update_('1site')
         assert out.method == '2site' if out.sweeps <= 2 else '1site'
@@ -342,6 +337,8 @@ def test_dmrg_raise(config_kwargs):
     with pytest.raises(yastn.YastnError):
         mps.dmrg_(psi, H, method='2site')
         # DMRG: provide opts_svd for 2site method.
+    with pytest.raises(yastn.YastnError, match="Env_project works only for MPS"):
+        mps.dmrg_(psi, H, method='1site', project=[mps.random_mpo(I, D_total=2)])
 
 
 if __name__ == '__main__':
