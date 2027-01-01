@@ -15,6 +15,7 @@
 # ==============================================================================
 """ test tdvp """
 import numpy as np
+import warnings
 import pytest
 import yastn
 import yastn.tn.mps as mps
@@ -636,6 +637,41 @@ def test_tdvp_normalize(config_kwargs, method, tol=1e-10):
     phi = psi.shallow_copy()
     next(mps.tdvp_(phi, H, opts_svd={'D_total': 8}, normalize=False, **opts))  # without truncation, the norm is conserved
     assert abs(phi.norm() - 3) < 1e-8
+
+
+@pytest.mark.parametrize('method', ['1site', '2site', '12site'])
+def test_tdvp_expmv_info(config_kwargs, method):
+    """ TDVP_out.info summarizes calls of expmv in each time step; a warning is emitted once if the error is above tol. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    I, _, H = ising_transverse(ops, N=6, g=0.5)
+    psi = mps.random_mps(I, n=0, D_total=8).canonize_(to='first')
+    opts_expmv = {'hermitian': True, 'tol': 1e-10}
+    opts = {'method': method, 'opts_svd': {'D_total': 8}, 'opts_expmv': opts_expmv}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)  # no warnings for a small time step
+        outs = list(mps.tdvp_(psi.copy(), H, times=(0, 0.2, 0.3), dt=0.1, yield_initial=True, **opts))
+    assert outs[0].info is None  # no steps
+    assert [len(out.info) for out in outs[1:]] == [2, 1]
+    assert [info['t'] for out in outs[1:] for info in out.info] == pytest.approx([0, 0.1, 0.2])
+    for info in (info['expmv'] for out in outs[1:] for info in out.info):
+        assert set(info) == {'error', 'tol', 'ncv', 'krylov_steps'}
+        assert info['error'] < 2 * info['tol'] and info['tol'] == 1e-10
+        assert 1 <= info['ncv'] <= 30 and info['krylov_steps'] > 6
+    assert opts_expmv == {'hermitian': True, 'tol': 1e-10}  # not modified
+
+    # imaginary time evolution with a large time step: backward updates amplify errors
+    with pytest.warns(RuntimeWarning, match="estimated error of expmv in local updates") as record:
+        out = list(mps.tdvp_(psi.copy(), 50 * H, times=(0, 1, 2), dt=0.5, u=1, **opts))[-1]
+    assert sum("expmv" in str(w.message) for w in record) == 1  # once per call of tdvp_
+    assert all(w.filename == __file__ for w in record if "expmv" in str(w.message))
+    assert max(info['expmv']['error'] for info in out.info) > 1e-9
+
+    # single site: no local updates in '2site' method
+    psi = mps.product_mps(ops.vec_z(val=1), N=1)
+    H = mps.product_mpo(ops.z(), N=1)
+    out = next(mps.tdvp_(psi, H, times=0.1, dt=0.1, **opts))
+    assert (out.info[0]['expmv']['krylov_steps'] == 0) == (method == '2site')
 
 
 if __name__ == '__main__':

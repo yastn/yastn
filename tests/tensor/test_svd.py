@@ -301,6 +301,39 @@ def test_svd_return_discarded(config_kwargs):
 
 
 @pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', 'krylov', pytest.param('randomized', marks=randomized_test)])
+def test_svd_partial_D_total(config_kwargs, policy):
+    """ For partial SVD in svd_with_truncation, D_total sets the number of computed values if D_block and k_block are not given. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=(0, 1), D=(40, 40))
+    U, S, V = yastn.linalg.svd(yastn.rand(config=config, legs=[leg, leg.conj()]))
+    # largest values are in block (0, 0); values 5 and 6 are close to each other
+    S.set_block(ts=(0, 0), Ds=40, val=[1.5 ** -n if n != 5 else 1.0001 * 1.5 ** -6 for n in range(40)])
+    S.set_block(ts=(-1, -1), Ds=40, val=[1.5 ** (-n - 6.5) for n in range(40)])
+    a = U @ S @ V
+
+    def kept(**kwargs):
+        _, S, _ = yastn.linalg.svd_with_truncation(a, axes=(0, 1), **kwargs)
+        return S
+
+    opts = {'block_arnoldi': {'svds_thresh': 1},  # employ the partial solver also in small blocks
+            'randomized': {'q': 30, 'niter': 4}}.get(policy, {})
+    for trunc, num in (({'D_total': 4}, 4),  # all in one block
+                       ({'D_total': 12}, 12),
+                       ({'D_total': 12, 'tol': 1e-2}, 12),
+                       ({'D_total': 12, 'D_block': {(0,): 2, (-1,): 3}}, 5),  # D_block has precedence
+                       ({'D_total': 6, 'eps_multiplet': 1e-2}, 5),  # the multiplet is truncated down
+                       ({'D_total': 7, 'eps_multiplet': 1e-2}, 7)):
+        ref, res = kept(**trunc), kept(policy=policy, **trunc, **opts)
+        assert res.size == ref.size == num
+        assert yastn.norm(res - ref) < 1e-6
+    assert kept(D_total=12, k_block=3, policy=policy, **opts).size == 6  # k_block has precedence
+
+    for trunc in ({}, {'tol': 1e-2}, {'D_total': 4, 'largest_gap': True}, {'D_total': 4, 'mask_f': yastn.truncation_mask}):
+        with pytest.raises(yastn.YastnError, match="requires passing argument D_block or k_block"):
+            kept(policy=policy, **trunc)
+
+
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', 'krylov', pytest.param('randomized', marks=randomized_test)])
 @pytest.mark.parametrize('sym, ts', [('U1', (-2, -1, 0, 1, 2)), ('Z3', (0, 1, 2))])
 def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
     """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""

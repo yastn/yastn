@@ -1,4 +1,8 @@
 01-01-2027
+- `yastn.tn.mps.tdvp_` and `tdvp_Kraus_`: `TDVP_out.info` has a dict for each time step, also without `method='krylov'` or `opts_expand`; previously, it was `None`.
+  A new key `expmv` summarizes calls of `yastn.expmv` in the step (`error`, `tol`, `ncv`, `krylov_steps`). A warning is emitted if `error` is above `10 * tol`.
+- `yastn.linalg.svd_with_truncation` with a partial SVD `policy`: if neither `D_block` nor `k_block` is given, `D_total` sets the number of singular values
+  computed in each block; previously, it raised an error. It still does for `largest_gap` and `mask_f`, or if `D_total` is not given.
 - `yastn.tn.mps.tdvp_` with `method='krylov'`: `opts_krylov['tol_krylov']` is renamed to `opts_krylov['krylov_tol']`. A time step is split into substeps
   only as long as this reduces the error enough; a warning is emitted if `krylov_tol` is not reached.
 - `yastn.tn.mps.tdvp_Kraus_`: `opts_svdK` is renamed to `opts_svd_kraus`. New argument `method`, `'2site'` (the default) or `'1site'`, is placed before `opts_expmv`.

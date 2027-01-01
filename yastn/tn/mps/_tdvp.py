@@ -193,13 +193,17 @@ def tdvp_(psi, H,
             * ``dt`` time-step used.
             * ``steps`` number of time-steps in the last time-interval.
             * ``method`` method used in the last time-step.
-            * ``info`` ``None`` if no ``'krylov'`` steps or steps with ``opts_expand`` were done in the last time-interval;
-              otherwise, a list with a dict for each such step.
-              For steps with ``opts_expand``, it has keys ``t`` and ``expand``, the latter a dict with
+            * ``info`` a list with a dict for each time-step in the last time-interval; ``None`` if there were no steps.
+              It has a key ``t``, time at the beginning of the step.
+              For steps of methods other than ``'krylov'``, it has a key ``expmv``, a dict that summarizes calls of
+              :meth:`yastn.expmv` in the step: ``error``, the largest of estimated errors, ``tol``, the tolerance used,
+              ``ncv``, the largest dimension of the Krylov space, and ``krylov_steps``, the total number of Krylov vectors.
+              A warning is emitted once per call if ``error`` is above ``10 * tol``. This can happen in imaginary time
+              evolution with a large time step, where backward updates amplify errors.
+              For steps with ``opts_expand``, it also has a key ``expand``, a dict with
               ``added``, a dict with the number of vectors added to each bond during the step, and
               ``discarded``, the accumulated discarded weight of truncations in the step.
               For ``'krylov'`` steps, it has keys:
-              ``t`` time at the beginning of the step;
               ``substeps`` number of substeps, and lists over substeps:
               ``ds`` substep length, ``ncv`` size of the Krylov space, ``err`` error estimate,
               ``discarded_k`` discarded weights of compressions of consecutive Krylov vectors,
@@ -228,21 +232,22 @@ def tdvp_(psi, H,
         et = lambda e: None
 
     step_info = {}  # filled by '1site' steps with opts_expand
+    expmv_ = _Expmv(opts_expmv)
 
     def get_routine(name):  # name is a str
         if name in ('2site', '12site', 'krylov') and opts_svd is None:
             raise YastnError(f"TDVP: provide opts_svd for {name} method.")
         if name == '1site' and expand:
-            return lambda t, dt0, env: _tdvp_sweep_1site_expand_(psi, Ht(t), dt0, u, et(env), opts_expmv, opts_svd, normalize,
+            return lambda t, dt0, env: _tdvp_sweep_1site_expand_(psi, Ht(t), dt0, u, et(env), expmv_, opts_svd, normalize,
                                                                  subtract_E, precompute, expander, opts_expand, step_info)
         if name == '1site':
-            return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
+            return lambda t, dt0, env: _tdvp_sweep_1site_(psi, Ht(t), dt0, u, et(env), expmv_,
                                                           normalize, subtract_E, precompute)
         if name == '2site':
-            return lambda t, dt0, env: _tdvp_sweep_2site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
+            return lambda t, dt0, env: _tdvp_sweep_2site_(psi, Ht(t), dt0, u, et(env), expmv_,
                                                           opts_svd, normalize, subtract_E, precompute)
         if name == '12site':
-            return lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), opts_expmv,
+            return lambda t, dt0, env: _tdvp_sweep_12site_(psi, Ht(t), dt0, u, et(env), expmv_,
                                                            opts_svd, normalize, subtract_E, precompute)
         if name == 'krylov':
             return lambda t, dt0, info: _krylov_step_(psi, Ht(t), dt0, u, opts_krylov, opts_svd, normalize, info)
@@ -283,7 +288,10 @@ def tdvp_(psi, H,
             env = routine(t + 0.5 * ds, ds * (1 - 4 * s2), env)
             env = routine(t + (1 - 1.5 * s2) * ds, ds * s2, env)
             env = routine(t + (1 - 0.5 * s2) * ds, ds * s2, env)
-        return {'t': t, 'expand': dict(step_info)} if step_info else None
+        info = {'t': t, 'expmv': expmv_.summary()}
+        if step_info:
+            info['expand'] = dict(step_info)
+        return info
 
     snapshot = lambda t0, t, ds, steps, infos: TDVP_out(t0, t, time_independent, ds, steps, current, infos if infos else None)
     yield from _time_steps(psi, times, dt, step, snapshot, progressbar, yield_initial)
@@ -329,25 +337,25 @@ def _method_name(method):
     return str(method)
 
 
-def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, normalize=True, subtract_E=False, precompute=False):
+def _tdvp_sweep_1site_(psi, H, dt=0.1, u=1j, env=None, expmv_=None, normalize=True, subtract_E=False, precompute=False):
     r""" Perform sweep with 1-site TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description. """
 
-    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
+    env = _init_env(psi, H, env, precompute)
 
     for to in ('last', 'first'):
         for n in psi.sweep(to=to):
-            _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+            _update_A(env, n, -u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
             psi.orthogonalize_site_(n, to=to, normalize=normalize)
             env.clear_site_(n)
             env.update_env_(n, to=to)
-            _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
+            _update_C(env, u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E)
             psi.absorb_central_(to=to)
 
     env.update_env_(psi.first, to='first')
     return env
 
 
-def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normalize, subtract_E, precompute,
+def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, expmv_, opts_svd, normalize, subtract_E, precompute,
                               expander, opts_expand, info):
     r"""
     Perform sweep with 1-site TDVP update and bond expansion before each site update, see :meth:`yastn.tn.mps.tdvp_` for
@@ -359,7 +367,7 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
     The sweep toward the first site is a mirror image. ``info`` accumulates the number of added vectors per bond,
     and the discarded weight of truncations.
     """
-    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
+    env = _init_env(psi, H, env, precompute)
     D_total = opts_svd.get('D_total', float('inf'))
     added = info.setdefault('added', {})
     disc2 = info.get('discarded', 0.) ** 2
@@ -381,7 +389,7 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
                     else:
                         k = 0
                 added[bd] = added.get(bd, 0) + k
-            _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+            _update_A(env, n, -u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
             if inside:
                 d = truncate_site_(psi, n, to, opts_svd, normalize=normalize)
                 disc2 = _add_discarded2(disc2, d)
@@ -389,7 +397,7 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
                 psi.orthogonalize_site_(n, to=to, normalize=normalize)
             env.clear_site_(n)
             env.update_env_(n, to=to)
-            _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
+            _update_C(env, u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E)
             psi.absorb_central_(to=to)
 
     env.update_env_(psi.first, to='first')
@@ -397,21 +405,21 @@ def _tdvp_sweep_1site_expand_(psi, H, dt, u, env, opts_expmv, opts_svd, normaliz
     return env
 
 
-def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None,
+def _tdvp_sweep_2site_(psi, H, dt=0.1, u=1j, env=None, expmv_=None, opts_svd=None,
                        normalize=True, subtract_E=False, precompute=False):
     r""" Perform sweep with 2-site TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description. """
 
-    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
+    env = _init_env(psi, H, env, precompute)
 
     for to, dn in (('last', 1), ('first', 0)):
         for n in psi.sweep(to=to, dl=1):
-            _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd,
+            _update_AA(env, (n, n + 1), -u * 0.5 * dt, expmv_, opts_svd,
                        normalize=normalize, subtract_E=subtract_E, precompute=precompute)
             psi.absorb_central_(to=to)
             env.clear_site_(n, n + 1)
             env.update_env_(n + 1 - dn, to=to)
             if n + dn != getattr(psi, to):
-                _update_A(env, n + dn, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+                _update_A(env, n + dn, u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
 
     env.clear_site_(psi.first)
     env.update_env_(psi.first, to='first')
@@ -502,7 +510,7 @@ def _enlarge_bond(env, bd, to, opts_svd, du):
     return 0.5 * abs(du) * nT / nC > GROWTH_SAFETY * opts_svd.get('tol', 1e-14)
 
 
-def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_svd=None,
+def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, expmv_=None, opts_svd=None,
                         normalize=True, subtract_E=False, precompute=False):
     r"""
     Perform sweep with mixed TDVP update, see :meth:`yastn.tn.mps.tdvp_` for description.
@@ -510,7 +518,7 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
     This mixes 1-site and 2-site updates; the 2-site update is used for a bond that can grow, see :func:`_enlarge_bond`.
     """
 
-    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute)
+    env = _init_env(psi, H, env, precompute)
 
     for to, dn in (('last', 1), ('first', 0)):
         update_two = False
@@ -519,25 +527,25 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
                 if _enlarge_bond(env, (n - 1 + dn, n + dn), to, opts_svd, u * dt):
                     update_two = True
                 else:
-                    _update_A(env, n, -u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+                    _update_A(env, n, -u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                     psi.orthogonalize_site_(n, to=to, normalize=normalize)
                     env.clear_site_(n)
                     env.update_env_(n, to=to)
-                    _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
+                    _update_C(env, u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E)
                     psi.absorb_central_(to=to)
             else:
-                _update_AA(env, (n - dn, n - dn + 1), -u * 0.5 * dt, opts, opts_svd,
+                _update_AA(env, (n - dn, n - dn + 1), -u * 0.5 * dt, expmv_, opts_svd,
                            normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                 psi.absorb_central_(to=to)
                 env.clear_site_(n - dn, n - dn + 1)
                 env.update_env_(n + 1 - 2 * dn, to=to)
                 if _enlarge_bond(env, (n - 1 + dn, n + dn), to, opts_svd, u * dt):
-                    _update_A(env, n, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
+                    _update_A(env, n, u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E, precompute=precompute)
                 else:
                     psi.orthogonalize_site_(n, to=to, normalize=normalize)
                     env.clear_site_(n)
                     env.update_env_(n, to=to)
-                    _update_C(env, u * 0.5 * dt, opts, normalize=normalize, subtract_E=subtract_E)
+                    _update_C(env, u * 0.5 * dt, expmv_, normalize=normalize, subtract_E=subtract_E)
                     psi.absorb_central_(to=to)
                     update_two = False
 
@@ -546,46 +554,77 @@ def _tdvp_sweep_12site_(psi, H, dt=0.1, u=1j, env=None, opts_expmv=None, opts_sv
     return env
 
 
-def _init_tdvp(psi, H, env, opts_expmv, precompute):
-    """ Initialize the environment and expmv options for all tdvp methods. """
-    opts = {} if opts_expmv is None else opts_expmv.copy()
-    if env is None:
-        env = Env(psi, [H, psi], precompute=precompute).setup_(to='first')
-    return env, opts
+def _init_env(psi, H, env, precompute):
+    """ Initialize the environment for all tdvp methods, unless it is provided from the previous sweep. """
+    return Env(psi, [H, psi], precompute=precompute).setup_(to='first') if env is None else env
 
 
-def _expmv(f, x, du, opts, normalize, subtract_E):
+EXPMV_WARN = 10  # warn if the error of expmv is above EXPMV_WARN * tol; rounding errors can give values slightly above tol
+
+
+class _Expmv:
     r"""
-    Return :math:`e^{du\, f} x` calculated with :meth:`yastn.expmv`.
-
-    For ``subtract_E``, ``f`` is shifted by its expectation value in ``x``, :math:`f - \langle x|f|x \rangle`.
+    :meth:`yastn.expmv` with fixed options ``opts_expmv``, which collects information on all calls in a time step.
     """
-    if subtract_E:
-        E0 = vdot(x, f(x))
-        g = lambda v: f(v) - E0 * v
-    else:
-        g = f
-    return expmv(g, x, du, **opts, normalize=normalize)
+
+    def __init__(self, opts_expmv):
+        self.opts = {} if opts_expmv is None else dict(opts_expmv)
+        self.opts['return_info'] = True
+        self.warned = False
+        self.infos = []
+
+    def __call__(self, f, x, du, normalize, subtract_E):
+        r"""
+        Return :math:`e^{du\, f} x`.
+
+        For ``subtract_E``, ``f`` is shifted by its expectation value in ``x``, :math:`f - \langle x|f|x \rangle`.
+        """
+        if subtract_E:
+            E0 = vdot(x, f(x))
+            g = lambda v: f(v) - E0 * v
+        else:
+            g = f
+        y, info = expmv(g, x, du, **self.opts, normalize=normalize)
+        self.infos.append(info)
+        return y
+
+    def summary(self):
+        """
+        Summarize calls since the previous summary in a dict, see ``info`` in :meth:`yastn.tn.mps.tdvp_`.
+        Emit a warning, once per object, if the error is much above the tolerance.
+        """
+        infos, self.infos = self.infos, []
+        out = {'error': max((info['error'] for info in infos), default=0.),  # no calls for a 2-site sweep with N=1
+               'tol': max((info['tol'] for info in infos), default=0.),
+               'ncv': max((info['ncv'] for info in infos), default=0),
+               'krylov_steps': sum(info['krylov_steps'] for info in infos)}
+        if not self.warned and not out['error'] <= EXPMV_WARN * out['tol']:  # also for nan
+            # stacklevel=5 points to the user code iterating tdvp_: summary <- step <- _time_steps <- tdvp_ <- user
+            warnings.warn(f"TDVP: estimated error of expmv in local updates, {out['error']:.1e}, is above its tolerance "
+                          f"{out['tol']:.1e}; try a smaller time step. See 'expmv' in TDVP_out.info.",
+                          RuntimeWarning, stacklevel=5)
+            self.warned = True
+        return out
 
 
-def _update_A(env, n, du, opts, normalize=True, subtract_E=False, precompute=False):
+def _update_A(env, n, du, expmv_, normalize=True, subtract_E=False, precompute=False):
     """ Updates env.bra[n] by exp(du Heff1). """
     A = env.bra.pre_1site(n, precompute=precompute)
-    A = _expmv(lambda x: env.Heff1(x, n), A, du, opts, normalize, subtract_E)
+    A = expmv_(lambda x: env.Heff1(x, n), A, du, normalize, subtract_E)
     env.bra.post_1site_(A, n)
 
 
-def _update_C(env, du, opts, normalize=True, subtract_E=False):
+def _update_C(env, du, expmv_, normalize=True, subtract_E=False):
     """ Updates env.bra[bd] by exp(du Heff0). """
     bd = env.bra.pC
     if bd[0] != -1 and bd[1] != env.N:  # do not update central block outside of the chain
-        env.bra.A[bd] = _expmv(lambda x: env.Heff0(x, bd), env.bra[bd], du, opts, normalize, subtract_E)
+        env.bra.A[bd] = expmv_(lambda x: env.Heff0(x, bd), env.bra[bd], du, normalize, subtract_E)
 
 
-def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, precompute=False):
+def _update_AA(env, bd, du, expmv_, opts_svd, normalize=True, subtract_E=False, precompute=False):
     """ Merge two sites given in bd into AA, updates AA by exp(du Heff2) and unmerge the sites. """
     AA = env.bra.pre_2site(bd, precompute=precompute)
-    AA = _expmv(lambda x: env.Heff2(x, bd), AA, du, opts, normalize, subtract_E)
+    AA = expmv_(lambda x: env.Heff2(x, bd), AA, du, normalize, subtract_E)
     env.bra.post_2site_(AA, bd, opts_svd)
     if normalize:  # truncation lowers the norm of the central block
         nC = env.bra.A[bd].norm()
@@ -677,7 +716,8 @@ def tdvp_Kraus_(psi, H, K,
             * ``dt`` time-step used.
             * ``steps`` number of time-steps in the last time-interval.
             * ``method`` method used in the last time-step.
-            * ``info`` is ``None``.
+            * ``info`` a list with a dict for each time-step in the last time-interval, with keys ``t`` and ``expmv``,
+              see :meth:`yastn.tn.mps.tdvp_`; ``None`` if there were no steps.
     """
     if psi.nr_phys != 2:
         raise YastnError("TDVP: tdvp_Kraus_ requires psi to be a purification, i.e., MPO with physical and ancilla legs.")
@@ -686,14 +726,15 @@ def tdvp_Kraus_(psi, H, K,
 
     def get_routine(name):  # name is a str
         if name == '1site':
-            return lambda Ht, Kt, ds, env: _tdvp_sweep_1site_Kraus_(psi, Ht, Kt, ds, env, opts_expmv, opts_svd_kraus)
+            return lambda Ht, Kt, ds, env: _tdvp_sweep_1site_Kraus_(psi, Ht, Kt, ds, env, expmv_, opts_svd_kraus)
         if name == '2site':
             if opts_svd is None:
                 raise YastnError("TDVP: provide opts_svd for 2site method.")
-            return lambda Ht, Kt, ds, env: _tdvp_sweep_2site_Kraus_(psi, Ht, Kt, ds, env, opts_expmv, opts_svd, opts_svd_kraus)
+            return lambda Ht, Kt, ds, env: _tdvp_sweep_2site_Kraus_(psi, Ht, Kt, ds, env, expmv_, opts_svd, opts_svd_kraus)
         raise YastnError(f"TDVP: method {name} not recognized in tdvp_Kraus_; use '1site' or '2site'.")
 
     time_independent = not callable(H)
+    expmv_ = _Expmv(opts_expmv)
     current = _method_name(method)
     env, routine = None, get_routine(current)  # get_routine validates the input
 
@@ -706,65 +747,66 @@ def tdvp_Kraus_(psi, H, K,
         Ht = H if time_independent else H(tm)
         Kt = lambda n, dt: K(n, tm, dt)
         env = routine(Ht, Kt, ds, env if time_independent else None)
+        return {'t': t, 'expmv': expmv_.summary()}
 
-    snapshot = lambda t0, t, ds, steps, infos: TDVP_out(t0, t, time_independent, ds, steps, current)
+    snapshot = lambda t0, t, ds, steps, infos: TDVP_out(t0, t, time_independent, ds, steps, current, infos if infos else None)
     yield from _time_steps(psi, times, dt, step, snapshot, progressbar, yield_initial)
 
 
-def _tdvp_sweep_1site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_svd_kraus=None):
+def _tdvp_sweep_1site_Kraus_(psi, H, K, dt=0.1, env=None, expmv_=None, opts_svd_kraus=None):
     r""" Perform sweep of 1-site TDVP with Kraus operators, see :meth:`yastn.tn.mps.tdvp_Kraus_` for description. """
     u = 1j
-    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute=False)
+    env = _init_env(psi, H, env, precompute=False)
 
     for n in psi.sweep(to='last'):
         _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)
-        _update_A(env, n, -u * 0.5 * dt, opts)
+        _update_A(env, n, -u * 0.5 * dt, expmv_)
         psi.orthogonalize_site_(n, to='last')
         env.clear_site_(n)
         env.update_env_(n, to='last')
-        _update_C(env, u * 0.5 * dt, opts)
+        _update_C(env, u * 0.5 * dt, expmv_)
         psi.absorb_central_(to='last')
 
     for n in psi.sweep(to='first'):
-        _update_A(env, n, -u * 0.5 * dt, opts)
+        _update_A(env, n, -u * 0.5 * dt, expmv_)
         _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)  # after the forward step: mirror of the sweep to the last site
         psi.orthogonalize_site_(n, to='first')
         env.clear_site_(n)
         env.update_env_(n, to='first')
-        _update_C(env, u * 0.5 * dt, opts)
+        _update_C(env, u * 0.5 * dt, expmv_)
         psi.absorb_central_(to='first')
 
     env.update_env_(psi.first, to='first')
     return env
 
 
-def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, opts_expmv=None, opts_svd=None, opts_svd_kraus=None):
+def _tdvp_sweep_2site_Kraus_(psi, H, K, dt=0.1, env=None, expmv_=None, opts_svd=None, opts_svd_kraus=None):
     r""" Perform sweep of 2-site TDVP with Kraus operators, see :meth:`yastn.tn.mps.tdvp_Kraus_` for description. """
     u = 1j
-    env, opts = _init_tdvp(psi, H, env, opts_expmv, precompute=False)
+    env = _init_env(psi, H, env, precompute=False)
 
     n = psi.first
     _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)
     for n in psi.sweep(to='last', dl=1):
-        _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd)
+        _update_AA(env, (n, n + 1), -u * 0.5 * dt, expmv_, opts_svd)
         psi.absorb_central_(to='last')
         env.clear_site_(n, n + 1)
         env.update_env_(n, to='last')
         if n + 1 != psi.last:
-            _update_A(env, n + 1, u * 0.5 * dt, opts)
+            _update_A(env, n + 1, u * 0.5 * dt, expmv_)
         _update_A_Kraus(env, n + 1, K(n + 1, 0.5 * dt), opts_svd_kraus)
 
     n = psi.last
     _update_A_Kraus(env, psi.last, K(n, 0.5 * dt), opts_svd_kraus)
     for n in psi.sweep(to='first', dl=1):
-        _update_AA(env, (n, n + 1), -u * 0.5 * dt, opts, opts_svd)
+        _update_AA(env, (n, n + 1), -u * 0.5 * dt, expmv_, opts_svd)
         psi.absorb_central_(to='first')
         env.clear_site_(n, n + 1)
         env.update_env_(n + 1, to='first')
         # before the backward step: mirror of the sweep to the last site
         _update_A_Kraus(env, n, K(n, 0.5 * dt), opts_svd_kraus)
         if n != psi.first:
-            _update_A(env, n, u * 0.5 * dt, opts)
+            _update_A(env, n, u * 0.5 * dt, expmv_)
 
     env.clear_site_(psi.first)
     env.update_env_(psi.first, to='first')

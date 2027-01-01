@@ -102,9 +102,10 @@ def svd_with_truncation(a, axes=(0, 1),
     policy: str
         Strategy for computing the SVD, see :meth:`yastn.linalg.svd`. The default ``"fullrank"`` is a standard (reduced) SVD.
         The other ones, ``"lowrank"``, ``"randomized"``, ``"block_arnoldi"``, ``"block_propack"``, and ``"krylov"``,
-        compute only some singular triples in each block. They require ``D_block``, or ``k_block`` in ``kwargs``,
-        to set their number; ``D_total`` is not sufficient. If both are given, ``k_block`` triples are computed,
-        and ``D_block`` is used only in the truncation.
+        compute only some singular triples in each block. Their number is set by ``k_block`` in ``kwargs``, or by ``D_block``
+        if ``k_block`` is not given; then, ``D_block`` is used only in the truncation. If neither is given, ``D_total`` triples
+        are computed in each block (one more for ``eps_multiplet``), which is sufficient to find ``D_total`` largest ones.
+        ``D_total`` is not used in this way for ``largest_gap`` and ``mask_f``, as they can depend on the rest of the spectrum.
 
     tol: float
         Relative tolerance with respect to the largest absolute value element of ``S``.
@@ -158,6 +159,10 @@ def svd_with_truncation(a, axes=(0, 1),
     `U`, `S`, `V`, or `U`, `S`, `V`, `discarded` if ``return_discarded=True``.
     """
     verbosity = kwargs.get('verbosity', 0)
+    if policy != 'fullrank' and kwargs.get('k_block') is None and D_block in (None, float('inf')) and \
+        D_total not in (None, float('inf')) and not largest_gap and mask_f is None:
+        # no block contributes more than D_total values; eps_multiplet compares also the first of the truncated ones
+        kwargs['k_block'] = max(D_total, 1) + (1 if eps_multiplet is not None else 0)
     U, S, V = svd(a, axes=axes, sU=sU, nU=nU, policy=policy, D_block=D_block,
                   fix_signs=fix_signs, svd_on_cpu=svd_on_cpu, **kwargs)
     Smask = truncation_mask(S, tol=tol, tol_block=tol_block,

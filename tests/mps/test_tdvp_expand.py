@@ -55,7 +55,7 @@ def test_cbe_heisenberg_chain(config_kwargs, project_right):
             errs2.append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
         assert all(e < 2 * e2 + 1e-10 for e, e2 in zip(errs, errs2))
     info = outs[0].info
-    assert len(info) == outs[0].steps and all(set(x['expand']) == {'added', 'discarded'} for x in info)
+    assert len(info) == outs[0].steps and all(set(x) == {'t', 'expmv', 'expand'} and set(x['expand']) == {'added', 'discarded'} for x in info)
     assert sum(info[0]['expand']['added'].values()) > 0  # the first step expands the bonds of the product state
 
 
@@ -83,7 +83,9 @@ def test_cbe_long_range_after_krylov(config_kwargs):
             outs.append(out)
             errs[second].append(1 - fidelity(dense_state(psi, leg), exact_evolution(Hd, v0, out.tf)))
         assert [out.method for out in outs] == ['krylov', second]
-        assert len(outs[0].info) == outs[0].steps and (outs[1].info is None) == (second != '1site')
+        assert all(len(out.info) == out.steps for out in outs)
+        assert not any('expand' in info for info in outs[0].info)
+        assert all(('expand' in info) == (second == '1site') for info in outs[1].info)
     assert all(e[0] < 1e-5 and e[-1] < 1e-3 for e in errs.values())
     assert errs['1site'][-1] < 2 * errs['2site'][-1]
 
@@ -238,14 +240,14 @@ def test_expander_interface_and_raise(config_kwargs):
     # opts_expand is ignored in steps of other methods, also after switching with yastn.Method
     method = yastn.Method('1site')
     gen = mps.tdvp_(psi, H, times=(0, 0.1, 0.2), method=method, opts_svd={'D_total': 8}, opts_expand={})
-    assert next(gen).info is not None  # '1site' with expansion
+    assert 'expand' in next(gen).info[0]  # '1site' with expansion
     method.update_('12site')
     out = next(gen)
-    assert out.method == '12site' and out.info is None
+    assert out.method == '12site' and 'expand' not in out.info[0]
     out = next(mps.tdvp_(rho, H, method=yastn.Method('krylov'), opts_svd={'D_total': 64}, opts_expand={}))  # no truncation
     assert out.method == 'krylov'
     out = next(mps.tdvp_(rho, H, method=yastn.Method('1site'), opts_svd={'D_total': 8}, opts_expand={}))
-    assert out.method == '1site' and out.info is None  # no expansion for MPO
+    assert out.method == '1site' and 'expand' not in out.info[0]  # no expansion for MPO
 
 
 if __name__ == '__main__':

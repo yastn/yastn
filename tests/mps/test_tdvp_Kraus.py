@@ -161,8 +161,9 @@ def test_tdvp_Kraus_normalization(config_kwargs, method, tol=1e-10):
     K = lambda n, t, dt: amplitude_damping_channel(dt, 0.1, ops)
     for D_total in (1, 8):
         psi = 3 * purification_from_mps(mps.random_mps(I, D_total=4)).canonize_(to='first')
-        next(mps.tdvp_Kraus_(psi, H, K, method=method, opts_svd={'D_total': D_total}, opts_svd_kraus={'D_total': 2}))
+        out = next(mps.tdvp_Kraus_(psi, H, K, method=method, opts_svd={'D_total': D_total}, opts_svd_kraus={'D_total': 2}))
         assert abs(psi.norm() - 1) < tol
+        assert len(out.info) == out.steps == 1 and out.info[0]['expmv']['krylov_steps'] > 0
 
 
 if __name__ == '__main__':
