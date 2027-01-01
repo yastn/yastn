@@ -82,6 +82,29 @@ For an example, see :ref:`MPO for spinless fermions with long-range hopping via 
 .. autoclass:: yastn.tn.mps.Hterm
 .. autofunction:: yastn.tn.mps.generate_mpo
 
+**How it works.** An MPO is an MPS in the space of operators. A state vector can be turned into an MPS by consecutive Schmidt decompositions
+at all bonds, see G. Vidal, `Phys. Rev. Lett. 91, 147902 (2003) <https://arxiv.org/abs/quant-ph/0301063>`_.
+The same can be done for an operator, whose dense form has :math:`d^{2N}` elements for :math:`N` sites of dimension :math:`d`.
+For a sum of product operators, however, this dense form is never needed.
+
+Consider a cut of the system at some bond. Each term is a product of a part to the left and a part to the right of the cut, so the sum reads
+
+.. math::
+    \sum_{i, j} J_{ij} \, L_i \otimes R_j,
+
+where :math:`R_j` are all distinct products of local operators that appear to the right of the cut, and are stored only as labels.
+:math:`L_i` are operators to the left of the cut that are represented by the MPO tensors calculated so far.
+:func:`mps.generate_mpo<yastn.tn.mps.generate_mpo>` sweeps from the first site to the last. At each site:
+
+1. Local operators acting at this site are moved from :math:`R_j` to the left part, which gives a matrix of coefficients between :math:`L_i`
+   combined with the local operators, and the new, shorter :math:`R_j`. Terms with identical remainders share a column.
+2. The matrix is decomposed by SVD, :math:`U S V`, where singular values are truncated according to ``opts_svd``.
+   :math:`U` gives the MPO tensor, and :math:`S V` is the matrix :math:`J` at the next bond.
+
+All terms that act only to the right of the cut have the same left part, which is a product of identities. They are combined into a single column of :math:`J`,
+with a weight equal to the norm of their amplitudes. This does not change the singular values, and the matrix that is decomposed
+stays small also for a large number of terms, e.g., for all-to-all two-site interactions.
+
 
 Generator class for MPO/MPS (beta)
 ----------------------------------

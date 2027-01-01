@@ -226,5 +226,174 @@ def test_generate_mpo_complex_operator(config_kwargs):
     assert (O - Oref).norm() < 1e-6
 
 
+def sum_of_mpos(I, terms, N):
+    """ Reference for generate_mpo: a sum of product MPOs for individual terms. """
+    return mps.add(*[mps.generate_mpo(I, [term], N=N) for term in terms])
+
+
+def random_terms(patterns, M, N):
+    """ M terms with random amplitudes, positions, and operators selected from patterns. Positions can repeat. """
+    terms = []
+    for ind in np.random.randint(len(patterns), size=M):
+        ops = patterns[ind]
+        terms.append(mps.Hterm(np.random.normal(), np.random.randint(N, size=len(ops)).tolist(), ops))
+    return terms
+
+
+def check_vs_sum(I, terms, N, tol=1e-12):
+    H = mps.generate_mpo(I, terms, N=N)
+    Href = sum_of_mpos(I, terms, N)
+    assert (H - Href).norm() < tol * sum(abs(term.amplitude) for term in terms) * 2 ** (N / 2)
+    return H
+
+
+@pytest.mark.parametrize("sym", ['U1', 'Z2'])
+def test_generate_mpo_random_terms(config_kwargs, sym):
+    """ sums of many terms agree with sums of product MPOs """
+    ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
+    I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
+
+    neutral = [(), (n,), (I,), (cp, c), (c, cp), (n, n), (I, n), (cp, n, c), (cp, cp, c, c)]
+    charged = [(cp,), (cp, n), (n, cp), (cp, cp, c), (c, I, cp, cp)]
+    for patterns in (neutral, charged):
+        for N, M in [(1, 4), (2, 10), (5, 3), (5, 40)]:
+            check_vs_sum(I, random_terms(patterns, M, N), N)
+
+
+def test_generate_mpo_random_terms_other_spaces(config_kwargs):
+    """ symmetry with one of the charges fermionic, tensors without symmetry, and sites with different local spaces """
+    N = 5
+    ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
+    config = ops.config._replace(fermionic=(False, True))
+    cu, cpu, cd, cpd, I = [op._replace(config=config) for op in (ops.c('u'), ops.cp('u'), ops.c('d'), ops.cp('d'), ops.I())]
+    check_vs_sum(I, random_terms([(cpu, cu), (cpd, cd), (cpu, cpd, cd, cu), (cu, cpu)], 30, N), N)
+
+    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+    check_vs_sum(ops.I(), random_terms([(ops.x(), ops.x()), (ops.z(),), (ops.z(), ops.x(), ops.z())], 30, N), N)
+
+    # alternating sites with spin-1/2 and spin-1; identity provided as a list and as an MPO
+    s12 = yastn.operators.Spin12(sym='U1', **config_kwargs)
+    s1 = yastn.operators.Spin1(sym='U1', **config_kwargs)
+    Is, sz = [s12.I(), s1.I()], [s12.sz(), s1.sz()]
+    IM = mps.product_mpo(Is, N)
+    terms = [mps.Hterm(np.random.normal(), [i, j], [sz[i % 2], sz[j % 2]]) for i in range(N) for j in range(N)]
+    terms += [mps.Hterm(np.random.normal(), [i], [Is[i % 2]]) for i in range(N)]
+    H = check_vs_sum(IM, terms, N)
+    assert (H - mps.generate_mpo(Is, terms, N=N)).norm() < 1e-12 * H.norm()
+
+
+def test_generate_mpo_bond_dimension(config_kwargs):
+    """ For a quadratic form, bond dimensions follow from ranks of off-diagonal blocks of its matrix. """
+    N, rank = 12, 2
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    full = np.random.normal(size=(N, N))
+    low = np.random.normal(size=(N, rank)) @ np.random.normal(size=(rank, N))
+    for A in (full, low):
+        terms = [mps.Hterm(A[i, j], [i, j], [ops.cp(), ops.c()]) for i in range(N) for j in range(N)]
+        H = mps.generate_mpo(ops.I(), terms, N=N)
+        Ds = [np.linalg.matrix_rank(A[:n, n:]) + np.linalg.matrix_rank(A[n:, :n]) + 2 for n in range(1, N)]
+        assert H.get_bond_dimensions() == (1, *Ds, 1)
+
+
+def test_generate_mpo_truncation(config_kwargs):
+    """ truncation which removes all states with some charge """
+    N = 6
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
+    hopping = [mps.Hterm(1., pos, [cp, c]) for i in range(N - 1) for pos in ([i, i + 1], [i + 1, i])]
+    density = [mps.Hterm(1., [0, 3], [n, n])]
+    H0 = sum_of_mpos(I, hopping, N)
+
+    # weak term which is below the tolerance
+    H = mps.generate_mpo(I, hopping + [mps.Hterm(1e-8, [0, 3], [n, n])], N=N, opts_svd={'tol': 1e-6})
+    assert max(H.get_bond_dimensions()) == 4
+    assert (H - H0).norm() < 1e-6 * H0.norm()
+    H = mps.generate_mpo(I, hopping + [mps.Hterm(1e-100, [0, 3], [n, n])], N=N)
+    assert (H - H0).norm() < 1e-12 * H0.norm()
+
+    # sector with zero charge is truncated first
+    H = mps.generate_mpo(I, hopping + density, N=N, opts_svd={'D_block': {(0,): 0, (1,): 4, (-1,): 4}})
+    assert H.norm() < 1e-12
+    for D_total in (1, 2, 3, 5):
+        H = mps.generate_mpo(I, hopping + density, N=N, opts_svd={'D_total': D_total})
+        assert max(H.get_bond_dimensions()) <= D_total
+    H1 = sum_of_mpos(I, hopping + density, N)
+    assert (H - H1).norm() < 1e-12 * H1.norm()
+
+
+def test_generate_mpo_vanishing_terms(config_kwargs):
+    """ terms that vanish or cancel out """
+    N = 4
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
+    zero = mps.Hterm(1., [1, 1, 1, 1], [cp, cp, c, c])  # cp @ cp = 0
+    zero2 = mps.Hterm(1., [0, 2, 2, 0], [cp, cp, cp, c])
+    term0, term1 = mps.Hterm(1., [0, 1, 1, 0], [cp, cp, c, c]), mps.Hterm(1., [0], [n])
+    minus0 = term0._replace(amplitude=-1.)
+
+    Href = sum_of_mpos(I, [term0, term1], N)
+    for terms in ([term0, zero, term1], [zero, term0, term1], [term0, term1, term1, minus0, term0, zero, term1._replace(amplitude=-1)]):
+        H = mps.generate_mpo(I, terms, N=N)
+        assert (H - Href).norm() < 1e-12
+
+    # all vanish, cancel out, have zero amplitudes, or zero operators
+    for terms in ([zero], [zero, zero], [term0, minus0], [term0, term1, term1._replace(amplitude=-1), minus0],
+                  [mps.Hterm(0., [0], [n]), mps.Hterm(0., [1], [n])],
+                  [mps.Hterm(1., [0], [0 * n]), mps.Hterm(1., [2], [0 * n])]):
+        H = mps.generate_mpo(I, terms, N=N)
+        assert H.get_bond_dimensions() == (1,) * (N + 1)
+        assert H.norm() < 1e-12
+        assert (Href + H - Href).norm() < 1e-12
+        psi = mps.random_mps(mps.product_mpo(I, N), n=2, D_total=4)
+        assert abs(mps.vdot(psi, H, psi)) < 1e-12
+
+    # charges have to match also for a term that vanishes
+    with pytest.raises(yastn.YastnError, match="generate_mpo: .*same total charge"):
+        mps.generate_mpo(I, [term0, zero2], N=N)
+
+
+def test_generate_mpo_input_types(config_kwargs):
+    """ iterators with temporary operators, and amplitudes that are numpy scalars """
+    N = 6
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    I, n = ops.I(), ops.n()
+    Href = mps.generate_mpo(I, [mps.Hterm(i + 1., [i], [n]) for i in range(N)], N=N)
+    H = mps.generate_mpo(I, (mps.Hterm(1., i, (i + 1) * ops.n()) for i in range(N)), N=N)
+    assert (H - Href).norm() < 1e-12 * Href.norm()
+    assert (mps.generate_mpo(I, iter([]), N=N) - mps.product_mpo(I, N)).norm() < 1e-12
+
+    for amplitude in (1 + 2j, np.complex64(1 + 2j), np.complex128(1 + 2j)):
+        for M in (1, 2):  # a single term is a product MPO
+            H = mps.generate_mpo(I, [mps.Hterm(amplitude, [i], [n]) for i in range(M)], N=N)
+            psi = mps.product_mps(ops.vec_n(1), N)
+            assert abs(mps.vdot(psi, H, psi) - (1 + 2j) * M) < 1e-5
+
+    ops = yastn.operators.SpinlessFermions(sym='U1', **{**config_kwargs, 'default_dtype': 'float32'})
+    terms = random_terms([(ops.cp(), ops.c()), (ops.n(),)], 20, N)
+    H = check_vs_sum(ops.I(), terms, N, tol=1e-5)
+    assert all(H[i].yastn_dtype == 'float32' for i in H.sweep())
+
+
+def test_generate_mpo_autograd(config_kwargs):
+    """ gradients with respect to parameters of operators """
+    if 'torch' not in config_kwargs['backend']:
+        pytest.skip("requires autograd")
+    import torch
+    N = 5
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    psi = mps.random_mps(mps.product_mpo(ops.I(), N), n=2, D_total=8)
+    x = torch.tensor([0.7, 1.1, 0.9], dtype=torch.float64, device=psi[0].device, requires_grad=True)
+    for A in (np.random.normal(size=(N, N)), np.ones((N, N))):  # the latter gives degenerate singular values
+        def energy(x, generate):
+            c, cp, n = x[0] * ops.c(), x[1] * ops.cp(), x[2] * ops.n()
+            terms = [mps.Hterm(A[i, j], [i, j], [cp, c]) for i in range(N) for j in range(N)]
+            terms += [mps.Hterm(0.3 * (i + 1), [i, i + 2], [n, n]) for i in range(N - 2)]
+            return mps.vdot(psi, generate(ops.I(), terms, N), psi)
+
+        grad, = torch.autograd.grad(energy(x, lambda I, terms, N: mps.generate_mpo(I, terms, N=N)), x)
+        grad_ref, = torch.autograd.grad(energy(x, sum_of_mpos), x)
+        assert (grad - grad_ref).norm() < 1e-10 * grad_ref.norm()
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

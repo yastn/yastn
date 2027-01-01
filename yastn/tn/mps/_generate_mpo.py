@@ -15,9 +15,9 @@
 # ==============================================================================
 """ Methods to generate (Hamiltonian) Mpo. """
 from __future__ import annotations
-from itertools import groupby
+from functools import reduce
 import numbers
-from operator import itemgetter
+from operator import matmul
 from typing import NamedTuple
 
 import numpy as np
@@ -62,14 +62,96 @@ def ind_list_tensors(op: Tensor, unique: list) -> int:
     return ind
 
 
-def ind_list(el, unique):
-    """ Return index of hashable el in unique. If not present, append el to unique. """
-    try:
-        ind = unique.index(el)
-    except ValueError:
-        ind = len(unique)
-        unique.append(el)
-    return ind
+class _LocalOps:
+    r"""
+    Distinct local operators, referred to by their index in ``unique``, and the corresponding local bases of MPO tensors.
+
+    A local operator in MPO is specified by ``(op, tr)``: index of the operator, and the total charge ``tr`` of the operators at later sites.
+    """
+
+    def __init__(self, unique):
+        self.unique = unique
+        self.sym = unique[0].config.sym
+        self._ids, self._tl, self._bases = {}, {}, {}
+
+    def index(self, op) -> int:
+        """ Index of the operator ``op``. """
+        if id(op) not in self._ids:  # keeps reference to op, as id of a deleted object can be reused
+            self._ids[id(op)] = (ind_list_tensors(op, self.unique), op)
+        return self._ids[id(op)][0]
+
+    def charge(self, op, tr) -> tuple[int, ...]:
+        """ Total charge of the operator and the operators at later sites. """
+        if (op, tr) not in self._tl:
+            self._tl[op, tr] = self.sym.add_charges(self.unique[op].n, tr)
+        return self._tl[op, tr]
+
+    def dressed(self, op, tr) -> Tensor:
+        """ Turn 2-leg operator into a 4-leg one, with virtual legs (the first two) carrying charges. """
+        tmp = self.unique[op].swap_gate(axes=1, charge=tr)  # string of fermionic signs
+        tmp = tmp.add_leg(axis=1, s=1, t=tr)
+        tmp = tmp.add_leg(axis=0, s=-1, t=self.charge(op, tr))
+        assert tmp.n == self.sym.zero(), "Should not happen if charges are correctly added."
+        return tmp
+
+    def basis(self, keys) -> tuple[Tensor, dict, Leg]:
+        r"""
+        Tensor with operators ``keys`` stacked along the first leg, positions of operators in that leg, and the leg to contract with it.
+        Position is a charge and an index within that charge.
+        """
+        if keys not in self._bases:
+            ops = {k: self.dressed(*key).fuse_legs(axes=((0, 2), 1, 3)).drop_leg_history() for k, key in enumerate(keys)}
+            tensor = block(ops, common_legs=(1, 2)).drop_leg_history()
+            pos, count = {}, {}
+            for op, tr in keys:
+                t = self.unique[op].n
+                pos[op, tr] = (t, count.get(t, 0))
+                count[t] = count.get(t, 0) + 1
+            self._bases[keys] = (tensor, pos, tensor.get_legs(axes=0).conj())
+        return self._bases[keys]
+
+
+class _Remainders:
+    r"""
+    Distinct remainders of product operators, i.e., parts of the operators acting from some site on.
+
+    A remainder is a node with: ``site`` of its first operator different from the identity, this operator, and the following remainder ``nxt``.
+    The node 0 is a product of identities. The first operator is given as ``action``, which is an index in the list ``actions`` of ``(op, tr)``;
+    see :class:`_LocalOps`.
+    """
+
+    def __init__(self, N, zero):
+        self.site, self.action, self.nxt, self.charge = [N], [-1], [-1], [zero]
+        self.actions = []
+        self._nodes, self._actions = {}, {}
+
+    def add(self, sites_ops, local_ops) -> int:
+        """ Node of a product operator, given as a sequence of (site, op) ordered by sites. """
+        node = 0
+        for site, op in reversed(sites_ops):
+            key = (site, op, node)
+            if key not in self._nodes:
+                act = (op, self.charge[node])
+                if act not in self._actions:
+                    self._actions[act] = len(self.actions)
+                    self.actions.append(act)
+                self._nodes[key] = len(self.site)
+                self.site.append(site)
+                self.action.append(self._actions[act])
+                self.nxt.append(node)
+                self.charge.append(local_ops.charge(*act))
+            node = self._nodes[key]
+        return node
+
+    def to_numpy(self):
+        """ Turn lists describing the nodes into arrays. """
+        self.site, self.action, self.nxt = np.array(self.site), np.array(self.action), np.array(self.nxt)
+
+    def split(self, nodes):
+        """ Group nodes by their first operator. For each group, yields ``(op, tr)`` and a mask of nodes. """
+        actions = self.action[nodes]
+        for act in np.unique(actions).tolist():
+            yield self.actions[act], actions == act
 
 
 def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
@@ -82,8 +164,11 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
     i.e., from right to left.
 
     The function compresses MPO using a series of SVDs.
-    It might get expensive if the number of terms is large, e.g., for all-to-all 2-site terms and N in hundreds.
-    If this becomes an issue, it is best to use some divide-and-conquer strategy or precompute desired MPO.
+    Terms that vanish, e.g., with a product of two fermionic creation operators at the same site, are allowed.
+    If all terms vanish or cancel out, the result is a zero MPO with bond dimensions equal to one.
+
+    For ``torch`` backends, gradients propagate through the operators. They propagate through the amplitude only for a single term;
+    multiply one of the operators by a parameter to differentiate with respect to it.
 
     Parameters
     ----------
@@ -108,26 +193,9 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
         MPO representing the sum of ``terms``.
     """
 
+    terms = [] if terms is None else list(terms)
     if not terms:
         return I.copy() if isinstance(I, MpsMpoOBC) else product_mpo(I, N)
-
-    clean_terms = []
-    for term in terms:
-        reset = False
-        try:
-            positions = list(term.positions)
-        except TypeError:
-            positions, reset = [term.positions], True
-        try:
-            operators = list(term.operators)
-        except TypeError:
-            operators, reset = [term.operators], True
-        if len(positions) != len(operators):
-            raise YastnError("Hterm: numbers of provided positions and operators do not match.")
-        if reset:
-            term = Hterm(term.amplitude, positions, operators)
-        clean_terms.append(term)
-    terms = clean_terms
 
     unique_ops = []
     if isinstance(I, MpsMpoOBC):
@@ -144,146 +212,183 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
         Iind = [ind_list_tensors(In, unique_ops) for In in I]
         Iind = [Iind[n % len(Iind)] for n in range(N)]
 
-    M = len(terms)
-    config = unique_ops[0].config
-    sym = config.sym
-    #
-    # generator will assume operators in each term to be in fermionic order,
-    # i.e., operators at later sites in the chain are applied first
-    # sign to permute to canonical order is calculated in signs
+    local_ops = _LocalOps(unique_ops)
+    amplitudes, remainders, zero_term = _parse_terms(terms, local_ops, Iind, N)
+
+    if len(amplitudes) > 1:
+        O = _sum_of_terms(amplitudes, remainders, local_ops, Iind, {'tol': 1e-13} if opts_svd is None else opts_svd)
+        if O is not None:
+            return O
+    elif len(amplitudes) == 1:  # is a product state
+        (node, amplitude), = amplitudes.items()
+        sites_ops = {}
+        while node > 0:
+            sites_ops[remainders.site[node]] = remainders.actions[remainders.action[node]][0]
+            node = remainders.nxt[node]
+        return _product_term(amplitude, sites_ops, local_ops, Iind)
+    return _product_term(0, zero_term, local_ops, Iind)
+
+
+def _parse_terms(terms, local_ops, Iind, N) -> tuple[dict, _Remainders, dict]:
+    r"""
+    Represent terms as nodes of :class:`_Remainders`. Operators in each term get permuted to the fermionic order,
+    with operators at later sites in the chain applied first; operators at the same site are multiplied.
+
+    Returns amplitudes of the nodes (without terms that vanish or cancel out), the nodes, and {site: op} for the first of the terms.
+    """
     f_ordered = lambda s0, s1: s0 <= s1
-    signs, sitess, opss, op_patterns = [], [], [], []
+    sym = local_ops.sym
+    unique_ops = local_ops.unique
+    remainders = _Remainders(N, sym.zero())
+    amplitudes, patterns, first_term = {}, {}, None
     for term in terms:
-        if any(not isinstance(site, numbers.Integral) or site < 0 or site >= N for site in term.positions):
+        try:
+            positions = list(term.positions)
+        except TypeError:
+            positions = [term.positions]
+        try:
+            operators = list(term.operators)
+        except TypeError:
+            operators = [term.operators]
+        if len(positions) != len(operators):
+            raise YastnError("Hterm: numbers of provided positions and operators do not match.")
+        if any(not isinstance(site, numbers.Integral) or site < 0 or site >= N for site in positions):
             raise YastnError("Hterm: positions should be in 0, 1, ..., N-1.")
-        if any(op.s != unique_ops[Iind[site]].s for op, site in zip(term.operators, term.positions)):
+        if any(op.s != unique_ops[Iind[site]].s for op, site in zip(operators, positions)):
             raise YastnError("Hterm: operator should be a Tensor with ndim=2 "
                              "and signature matching identity I at the corresponding site.")
         #
-        signs.append(sign_canonical_order(*term.operators, sites=term.positions, f_ordered=f_ordered))
-        sites_ops = sorted(zip(term.positions, term.operators), key=itemgetter(0))
-        sites, ops = [], []
-        for site, group in groupby(sites_ops, key=itemgetter(0)):
-            sites.append(site)
-            op = next(group)[1]
-            for el in group:
-                op = op @ el[1]
-            ops.append(ind_list_tensors(op, unique_ops))
-        sites.append(N)
-        sitess.append(sites)
-        opss.append(ind_list(ops, op_patterns))
+        # sign, products of operators, and the total charge depend only on the operators and the relative order of sites
+        sites = sorted(set(positions))
+        order = tuple(sites.index(site) for site in positions)
+        pattern = (tuple(local_ops.index(op) for op in operators), order)
+        if pattern not in patterns:
+            sign = sign_canonical_order(*operators, sites=order, f_ordered=f_ordered)
+            products = [reduce(matmul, (op for op, o in zip(operators, order) if o == k)) for k in range(len(sites))]
+            vanishes = any(op.size == 0 for op in products)
+            charge = sym.add_charges(*(op.n for op in products))
+            patterns[pattern] = (sign, [local_ops.index(op) for op in products], vanishes, charge)
+        sign, ops, vanishes, _ = patterns[pattern]
 
-    n_patterns = [[unique_ops[ind].n for ind in ops] for ops in op_patterns]
-    acc_n_patterns = [[sym.add_charges(*ns[n:]) for n in range(len(ns) + 1)] for ns in n_patterns]
+        if first_term is None:
+            first_term = dict(zip(sites, ops))
+        if vanishes:
+            continue
+        amplitude = term.amplitude * sign
+        if isinstance(amplitude, np.generic):
+            amplitude = amplitude.item()  # numpy scalars do not multiply torch tensors correctly
+        sites_ops = [(site, op) for site, op in zip(sites, ops) if op != Iind[site]]
+        node = remainders.add(sites_ops or [(0, Iind[0])], local_ops)
+        amplitudes[node] = amplitudes[node] + amplitude if node in amplitudes else amplitude
 
-    # encoding local operators for each term and each site in range(N)
-    # include information about charges connecting local operators
-    mapH = np.zeros((M, N), dtype=np.int64)
-    charges_ops = []
-    for mH, sites, ind in zip(mapH, sitess, opss):
-        ops, acc_n_pattern = op_patterns[ind], acc_n_patterns[ind]
-        ii = 0
-        site, tl = sites[ii], acc_n_pattern[ii]
-        for n in range(N):
-            if n == site:
-                op, tr = ops[ii], acc_n_pattern[ii + 1]
-                mH[n] = ind_list((tl, op, tr, tr), charges_ops)  # the last one is the fermionic charge to swap
-                ii += 1
-                site, tl = sites[ii], acc_n_pattern[ii]
-            else:
-                mH[n] = ind_list((tl, Iind[n], tl, tl), charges_ops)
-
-    # turn 2-leg local operators into 4-legs local operators that will build MPO
-    dressed_ops = []
-    for tl, ind, tr, f_charge in charges_ops:
-        op = unique_ops[ind]
-        op = op.swap_gate(axes=1, charge=f_charge)
-        op = op.add_leg(axis=1, s=1, t=tr)
-        op = op.add_leg(axis=0, s=-1, t=tl)
-        dressed_ops.append(op)
-        assert op.n == sym.zero(), "Should not happen if charges are correctly added."
-
-    # is a product state
-    if M == 1:
-        mH = mapH[0]
-        O = Mpo(N)
-        for n in O.sweep():
-            O[n] = dressed_ops[mH[n]]
-        O[0] = O[0] * (terms[0].amplitude * signs[0])
-        return O
-
-    basis, t1bs, t2bs, tfbs, ifbs = [], [], [], [], []
-    for n in range(N):
-        un = sorted(np.unique(mapH[:, n]).tolist())
-        t1bs.append({k: charges_ops[k][0] for k in un})
-        t2bs.append({k: charges_ops[k][2] for k in un})
-        tfbs.append({k: unique_ops[charges_ops[k][1]].n for k in un})
-        tmp, ifb = {}, {}
-        for k, t in tfbs[-1].items():
-            ifb[k] = tmp.get(t, 0)
-            tmp[t] = ifb[k] + 1
-        ifbs.append(ifb)
-
-        base = {k: dressed_ops[k].fuse_legs(axes=((0, 2), 1, 3)).drop_leg_history() for k in un}
-        basis.append(block(base, common_legs=(1, 2)).drop_leg_history())
-
-    tleft = set(t1bs[0].values())
-    if len(tleft) != 1:
+    if len(set(charge for _, _, _, charge in patterns.values())) != 1:
         raise YastnError("generate_mpo: provided terms do not all add up to the same total charge.")
-    tleft = tleft.pop()
+    return {node: amplitude for node, amplitude in amplitudes.items() if amplitude != 0}, remainders, first_term
 
-    reshapes = []
-    for n in range(N):
-        mapH0 = mapH[:, 0].tolist()
-        mapH, rind, iind = np.unique(mapH[:, 1:], axis=0, return_index=True, return_inverse=True)
-        iind = iind.ravel().tolist()
-        rind = rind.ravel().tolist()
 
-        i2bs = {t: {} for t in t2bs[n].values()}
-        for ii, rr in enumerate(rind):
-            tmp = i2bs[t2bs[n][mapH0[rr]]]
-            tmp[ii] = len(tmp)
+def _product_term(amplitude, sites_ops, local_ops, Iind) -> MpsMpoOBC:
+    """ MPO of a single product operator, with operators specified by the dict ``sites_ops`` = {site: op}. """
+    O = Mpo(len(Iind))
+    tr = local_ops.sym.zero()
+    for n in O.sweep(to='first'):
+        op = sites_ops.get(n, Iind[n])
+        O[n] = local_ops.dressed(op, tr)
+        tr = local_ops.charge(op, tr)
+    O[0] = O[0] * amplitude
+    return O
 
-        leg2 = Leg(config, s=1, t=list(i2bs.keys()), D=[len(x) for x in i2bs.values()])
-        leg3 = basis[n].get_legs(axes=0).conj()
 
-        reshape = []
+def _sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd) -> MpsMpoOBC | None:
+    r"""
+    MPO of a sum of product operators, compressed by SVD at consecutive bonds. Returns ``None`` if it is zero.
 
-        li = {x: -1 for x in t1bs[n].values()}
-        for bl, br in zip(mapH0, iind):
-            lt = t1bs[n][bl]
-            li[lt] += 1
-            ft = tfbs[n][bl]
-            fi = ifbs[n][bl]
-            rt = t2bs[n][bl]
-            ri = i2bs[rt][br]
-            reshape.append(((lt, rt, ft), (li[lt], ri, fi)))
-        reshapes.append((leg2, leg3, sorted(reshape)))
+    At each bond, J is a matrix of coefficients between the states of MPO bond (rows) and distinct remainders of the terms (columns).
+    Terms that have not started yet, i.e., with only identities so far, all follow from the same combination of rows.
+    They are represented by a single column ``REST``, equal to that combination times the norm ``norm_rest`` of their amplitudes.
+    This is equivalent to an isometry acting on their columns, so it does not change singular values and U in the SVD.
+    """
+    REST = -1
+    config = local_ops.unique[0].config
+    N = len(Iind)
+    #
+    # nodes of all terms, ordered by their first site; those starting at site n are in slice(first[n], first[n + 1])
+    nodes = sorted(amplitudes, key=lambda node: remainders.site[node])
+    tleft = remainders.charge[nodes[0]]
+    amps = [amplitudes[node] for node in nodes]
+    amps = [amp.item() if hasattr(amp, 'item') else amp for amp in amps]
+    is_complex = any(isinstance(amp, numbers.Complex) and not isinstance(amp, numbers.Real) for amp in amps)
+    amps = np.array(amps, dtype=np.complex128 if is_complex else np.float64)
+    nodes = np.array(nodes)
+    remainders.to_numpy()
+    first = np.searchsorted(remainders.site[nodes], np.arange(N + 1))
+    position = np.full(len(remainders.site), -1)  # of a node in nodes
+    position[nodes] = np.arange(len(nodes))
 
-    amplitudes = [term.amplitude * sign for term, sign in zip(terms, signs)]
-    dtype = 'complex128' if any(isinstance(a, numbers.Complex) and not isinstance(a, numbers.Real) for a in amplitudes) else config.default_dtype
-    J = Tensor(config=config, s=(-1, 1), dtype=dtype)
-    J.set_block(ts=(tleft, tleft), Ds=(1, M), val=amplitudes)
-
-    if opts_svd is None:
-        opts_svd = {'tol': 1e-13}
+    norm_rest = np.linalg.norm(amps).item()
+    J = Tensor(config=config, s=(-1, 1), dtype='complex128' if is_complex else config.default_dtype)
+    J.set_block(ts=(tleft, tleft), Ds=(1, 1), val=[norm_rest])
+    columns = {tleft: np.array([REST])}  # sorted nodes for each charge of the second leg of J
 
     O = Mpo(N)
     for n in O.sweep():
-        leg1 = J.get_legs(axes=0)
-        leg2, leg3, reshape = reshapes[n]
-        nJ = zeros(config=config, legs=[leg1, leg2, leg3], dtype=J.yastn_dtype)
-        for (lt, rt, ft), group in groupby(reshape, key=itemgetter(0)):
-            if lt in leg1.t:
-                Jblock = J[lt + lt]
-                nJblock = nJ[lt + rt + ft]
-                for _, (li, ri, fi) in group:
-                    nJblock[:, ri, fi] += Jblock[:, li]
-        nJ = ncon([nJ, basis[n]], [[-0, -3, 1], [1, -1, -2]])
+        #
+        # Transfer of coefficients in J to the next bond, as a list of (tl, (op, tr), old, new, amp).
+        # Column old (slice or positions in columns[tl]) of J, times amp, contributes to column new (nodes) after acting with op.
+        transfer = []
+        for tl, cols in columns.items():
+            later = (remainders.site[cols] > n) & (cols != REST)
+            if later.any():
+                transfer.append((tl, (Iind[n], tl), np.flatnonzero(later), cols[later], None))
+            now = np.flatnonzero((remainders.site[cols] == n) & (cols != REST))
+            for act, mask in remainders.split(cols[now]):
+                transfer.append((tl, act, now[mask], remainders.nxt[cols[now[mask]]], None))
+
+        if tleft in columns and columns[tleft][0] == REST:
+            add_rest = lambda act, new, amp: transfer.append((tleft, act, [0], new, amp / norm_rest))
+            # terms that start at site n
+            now = np.arange(first[n], first[n + 1])
+            now = now[amps[now] != 0]
+            for act, mask in remainders.split(nodes[now]):
+                add_rest(act, remainders.nxt[nodes[now[mask]]], amps[now[mask]])
+            # terms that start later, but have the same remainder as some of the terms that have already started
+            if transfer:
+                same = position[np.unique(np.concatenate([new for _, _, _, new, _ in transfer]))]
+                same = same[same >= first[n + 1]]
+                same = same[amps[same] != 0]
+                if len(same) > 0:
+                    add_rest((Iind[n], tleft), nodes[same], amps[same])
+                    amps[same] = 0
+            # other terms that start later
+            new_norm_rest = np.linalg.norm(amps[first[n + 1]:]).item()
+            if new_norm_rest > 0:
+                add_rest((Iind[n], tleft), np.array([REST]), np.array([new_norm_rest]))
+                norm_rest = new_norm_rest
+
+        columns = {}
+        for _, (_, tr), _, new, _ in transfer:
+            columns.setdefault(tr, []).append(new)
+        columns = {tr: np.unique(np.concatenate(columns[tr])) for tr in sorted(columns)}
+
+        basis, pos, leg3 = local_ops.basis(tuple(sorted(set(act for _, act, _, _, _ in transfer))))
+        leg2 = Leg(config, s=1, t=list(columns.keys()), D=[len(x) for x in columns.values()])
+        nJ = zeros(config=config, legs=[J.get_legs(axes=0), leg2, leg3], dtype=J.yastn_dtype)
+        for tl, act, old, new, amp in transfer:
+            tr, (ft, fi) = act[1], pos[act]
+            ri = np.searchsorted(columns[tr], new).tolist()  # no repetitions within a single transfer
+            tmp = J[tl + tl][:, list(old)]
+            if amp is not None:
+                tmp = tmp * config.backend.to_tensor(amp, Ds=(1, -1), dtype=J.yastn_dtype, device=J.device)
+            nJ[tl + tr + ft][:, ri, fi] += tmp
+
+        nJ = ncon([nJ, basis], [[-0, -3, 1], [1, -1, -2]])
         if n < O.last:
             nJ, S, V = svd_with_truncation(nJ, axes=((0, 1, 2), 3), sU=1, **opts_svd)
             nS = S.norm()
+            if not nS > 0:
+                return None
             nJ = nS * nJ
             J = (S / nS) @ V
+            ts = J.get_legs(axes=1).t  # some charges might have been truncated
+            columns = {t: cols for t, cols in columns.items() if t in ts}
         O[n] = nJ.transpose(axes=(0, 1, 3, 2))
     return O

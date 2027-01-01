@@ -1,6 +1,6 @@
 01-01-2027
 - Statistics reported by `yastn.tn.mps.dmrg_`, `tdvp_`, `compression_`, `zipper`, `projection_error`, and `truncate_`, and the discarded weight
-  returned by `yastn.linalg.svd_with_truncation`, are Python numbers. Some of them were scalars of the backend, e.g., 0-dimensional torch tensors.
+returned by `yastn.linalg.svd_with_truncation`, are Python numbers. Some of them were scalars of the backend, e.g., 0-dimensional torch tensors.
 - `yastn.tn.mps.tdvp_` and `tdvp_Kraus_`: `TDVP_out.info` has a dict for each time step, also without `method='krylov'` or `opts_expand`; previously, it was `None`.
   A new key `expmv` summarizes calls of `yastn.expmv` in the step (`error`, `tol`, `ncv`, `krylov_steps`). A warning is emitted if `error` is above `10 * tol`.
 - `yastn.linalg.svd_with_truncation` with a partial SVD `policy`: if neither `D_block` nor `k_block` is given, `D_total` sets the number of singular values
@@ -11,6 +11,8 @@
   The two sweeps of a time step mirror each other, which makes the method second order in `dt`. `YastnError` is raised if `psi` is not an MPO (purification).
 - `yastn.tn.mps.generate_mpo`: argument `f_map` is removed; the fermionic order follows the order of sites.
   Several terms with complex operators and real amplitudes give a complex MPO; previously, they raised an error.
+- `yastn.tn.mps.generate_mpo` is much faster and uses less memory for many terms, e.g., for all-to-all 2-site terms and hundreds of sites.
+  Terms that vanish, e.g., with a product of two fermionic creation operators at the same site, are allowed; previously, they could raise an error. If all terms vanish or cancel out, the result is a zero MPO with bond dimensions equal to one.
 - `yastn.tn.mps.mps_from_tensor`: the default is `canonize='first'`, as documented; previously, it was `'last'`.
 - `yastn.tn.mps.measure_1site`, `measure_2site`, and `measure_nsite` raise `YastnError` for sites outside of the MPS. `measure_1site` and `measure_2site` also raise it
   if there is no operator for the single requested site or bond; previously, they returned an empty dictionary.
