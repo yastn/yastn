@@ -180,7 +180,7 @@ def test_swap_gate_charge(config_kwargs):
 
 def test_swap_gate_exceptions(config_kwargs):
     """ swap_gate raising exceptions """
-    t1, D1 = (0, 1, 2, 3), (2, 2, 2, 2)
+    t1, D1 = (0, 1), (2, 2)
     config_Z2_fermionic = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
     a = yastn.rand(config=config_Z2_fermionic, s=(1, -1, 1, -1), t=(t1, t1, t1, t1), D=(D1, D1, D1, D1))
     with pytest.raises(yastn.YastnError,

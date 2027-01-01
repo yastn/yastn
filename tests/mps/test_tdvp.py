@@ -96,8 +96,8 @@ def test_tdvp_sudden_quench(config_kwargs, sym, tol=1e-10):
     times = (0, 0.25, 0.6)
     #
     # Parameters for expmv in tdvp_,
-    # 'ncv' is an initial guess for the size of Krylov space.
-    # It gets updated at each site/bond during evolution.
+    # 'ncv' is the size of Krylov space from which convergence is tested.
+    # It is expanded at each site/bond until the error is below 'tol'.
     #
     opts_expmv = {'hermitian': True, 'ncv': 5, 'tol': 1e-12}
     #
@@ -209,8 +209,8 @@ def test_tdvp_sudden_quench_mpo_sum(config_kwargs, sym, tol=1e-10):
     times = (0, 0.25, 0.6)
     #
     # Parameters for expmv in tdvp_,
-    # 'ncv' is an initial guess for the size of Krylov space.
-    # It gets updated at each site/bond during evolution.
+    # 'ncv' is the size of Krylov space from which convergence is tested.
+    # It is expanded at each site/bond until the error is below 'tol'.
     #
     opts_expmv = {'hermitian': True, 'ncv': 5, 'tol': 1e-12}
     #

@@ -90,7 +90,8 @@ def tdvp_(psi, H,
         and the time step is solved exactly in their span, so that orthogonality of the vectors is not assumed.
         It is not limited by the projection on the tangent space of the MPS manifold, see
         :meth:`yastn.tn.mps.projection_error`,
-        and has no time-step splitting error for time-independent :math:`H`; ``order`` and ``opts_expmv`` are then ignored.
+        and has no time-step splitting error for time-independent :math:`H`; ``order`` is then ignored,
+        and so is ``opts_expmv`` except for ``hermitian``.
         For time-dependent :math:`H`, it uses :math:`H(t + dt/2)`, which is a second-order method.
         The size of the Krylov space is adapted to reach ``krylov_tol``.
         If this is not possible with ``ncv_max`` vectors, the step is split into substeps (a warning is emitted once per call).
@@ -110,8 +111,6 @@ def tdvp_(psi, H,
         Options passed to :meth:`yastn.expmv`.
         Unspecified options use default :meth:`yastn.expmv` settings, in particular ``hermitian=False``;
         pass ``{'hermitian': True}`` for hermitian `H` to use cheaper Lanczos iterations.
-        If there is information from previous time-steps stored under the hood,
-        the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict | None
         Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual spaces in ``method='2site'``, ``'12site'``, and ``'krylov'``, and with ``opts_expand``.
@@ -148,7 +147,8 @@ def tdvp_(psi, H,
             * ``opts_svd_k`` truncation of Krylov vectors; the default is ``opts_svd``.
             * ``max_sweeps_k`` number of 2-site compression sweeps for each Krylov vector; the default is 2.
             * ``hermitian`` whether :math:`H` is hermitian, which allows using the three-term recurrence
-              and the symmetry of the Gram and :math:`H` matrices; the default is ``True``.
+              and the symmetry of the Gram and :math:`H` matrices. The default is the value in ``opts_expmv``,
+              and ``False`` if it is not there. For a hermitian :math:`H`, ``True`` is faster.
             * ``max_halvings`` maximal number of halvings of the substep if the error does not converge with ``ncv_max``
               vectors, i.e., a time step is split into at most ``2 ** max_halvings`` substeps; the default is 4.
     opts_expand : dict | None
@@ -210,7 +210,7 @@ def tdvp_(psi, H,
     """
     if order not in ('2nd', '4th'):
         raise YastnError("TDVP: order should be in ('2nd', '4th')")
-    opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd)
+    opts_krylov = _parse_opts_krylov(opts_krylov, opts_svd, opts_expmv)
     expander, opts_expand = parse_opts_expand(opts_expand, opts_svd)
     if expander is not None and isinstance(method, str):  # fixed method that would never use opts_expand
         if method in ('2site', '12site', 'krylov'):
@@ -551,35 +551,27 @@ def _init_tdvp(psi, H, env, opts_expmv, precompute):
     opts = {} if opts_expmv is None else opts_expmv.copy()
     if env is None:
         env = Env(psi, [H, psi], precompute=precompute).setup_(to='first')
-        env._temp = {'expmv_ncv': {}}
     return env, opts
 
 
-def _expmv_cached(env, key, f, x, du, opts, normalize, subtract_E):
+def _expmv(f, x, du, opts, normalize, subtract_E):
     r"""
     Return :math:`e^{du\, f} x` calculated with :meth:`yastn.expmv`.
 
-    The size of the Krylov space from the previous call with the same ``key`` is used as the initial guess for ``opts['ncv']``,
-    and the new one is stored in ``env._temp['expmv_ncv']``.
     For ``subtract_E``, ``f`` is shifted by its expectation value in ``x``, :math:`f - \langle x|f|x \rangle`.
     """
-    cache = env._temp['expmv_ncv']
-    if key in cache:
-        opts['ncv'] = cache[key]
     if subtract_E:
         E0 = vdot(x, f(x))
         g = lambda v: f(v) - E0 * v
     else:
         g = f
-    x, info = expmv(g, x, du, **opts, normalize=normalize, return_info=True)
-    cache[key] = info['ncv']
-    return x
+    return expmv(g, x, du, **opts, normalize=normalize)
 
 
 def _update_A(env, n, du, opts, normalize=True, subtract_E=False, precompute=False):
     """ Updates env.bra[n] by exp(du Heff1). """
     A = env.bra.pre_1site(n, precompute=precompute)
-    A = _expmv_cached(env, n, lambda x: env.Heff1(x, n), A, du, opts, normalize, subtract_E)
+    A = _expmv(lambda x: env.Heff1(x, n), A, du, opts, normalize, subtract_E)
     env.bra.post_1site_(A, n)
 
 
@@ -587,14 +579,13 @@ def _update_C(env, du, opts, normalize=True, subtract_E=False):
     """ Updates env.bra[bd] by exp(du Heff0). """
     bd = env.bra.pC
     if bd[0] != -1 and bd[1] != env.N:  # do not update central block outside of the chain
-        env.bra.A[bd] = _expmv_cached(env, bd, lambda x: env.Heff0(x, bd), env.bra[bd], du, opts, normalize, subtract_E)
+        env.bra.A[bd] = _expmv(lambda x: env.Heff0(x, bd), env.bra[bd], du, opts, normalize, subtract_E)
 
 
 def _update_AA(env, bd, du, opts, opts_svd, normalize=True, subtract_E=False, precompute=False):
     """ Merge two sites given in bd into AA, updates AA by exp(du Heff2) and unmerge the sites. """
     AA = env.bra.pre_2site(bd, precompute=precompute)
-    key = bd[::-1]  # different from the key bd of the central block on the same bond
-    AA = _expmv_cached(env, key, lambda x: env.Heff2(x, bd), AA, du, opts, normalize, subtract_E)
+    AA = _expmv(lambda x: env.Heff2(x, bd), AA, du, opts, normalize, subtract_E)
     env.bra.post_2site_(AA, bd, opts_svd)
     if normalize:  # truncation lowers the norm of the central block
         nC = env.bra.A[bd].norm()
@@ -665,8 +656,6 @@ def tdvp_Kraus_(psi, H, K,
         Options passed to :meth:`yastn.expmv`.
         Unspecified options use default :meth:`yastn.expmv` settings, in particular ``hermitian=False``;
         pass ``{'hermitian': True}`` for hermitian `H` to use cheaper Lanczos iterations.
-        If there is information from previous time-steps stored under the hood,
-        the initial guess of the size of Krylov space opts_expmv['ncv'] is overridden.
     opts_svd : dict
         Options passed to :meth:`yastn.linalg.svd_with_truncation`
         used to truncate virtual MPS spaces. Required for ``method='2site'``.

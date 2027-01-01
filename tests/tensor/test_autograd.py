@@ -145,6 +145,26 @@ def test_grad_U1(config_kwargs):
         assert pytest.approx(v.grad()[t].item(), rel=tol) == g
 
 
+@no_numpy_test
+def test_grad_add(config_kwargs):
+    """ Gradient of a linear combination with respect to tensors and amplitudes. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg1 = yastn.Leg(config, s=1, t=(-1, 0, 1), D=(2, 3, 4))
+    leg2 = yastn.Leg(config, s=1, t=(0, 1), D=(3, 4))
+    a = yastn.rand(config, legs=[leg1, leg1.conj()], dtype='float64')
+    b = yastn.rand(config, legs=[leg2, leg1.conj()], dtype='float64')
+    c = yastn.rand(config, legs=[leg1, leg1.conj()], dtype='float64')
+    amplitudes = config.backend.to_tensor([2., -3.], dtype='float64', device=a.device)
+    for x in (a, b, amplitudes):
+        x.requires_grad_(True)
+    c.vdot(yastn.add(a, b, c, amplitudes=[*amplitudes, None])).backward()
+    assert (a.grad() - 2 * c).norm() < tol
+    assert (b.grad() + 3 * c).norm(p='inf') > tol  # c has a block absent in b
+    assert all(abs(b.grad()[ts] + 3 * c[ts]).max() < tol for ts in b.get_blocks_charge())
+    assert abs(amplitudes.grad[0] - c.vdot(a)) < tol
+    assert abs(amplitudes.grad[1] - c.vdot(b)) < tol
+
+
 if __name__ == '__main__':
     # pytest.main([__file__, "-vs", "--durations=0"])
     pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])

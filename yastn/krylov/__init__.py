@@ -14,3 +14,5 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 from ._krylov import *
+from ._svds import *
+from ._vector import *

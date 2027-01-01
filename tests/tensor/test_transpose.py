@@ -64,8 +64,8 @@ def test_transpose_syntax(config_kwargs):
     #
     # If axes is not provided, reverse the order.
     # This can also be done with the shorthand self.T.
-    a.transpose().get_shape() == (3, 7, 11, 13, 9, 5)
-    a.T.get_shape() == (3, 7, 11, 13, 9, 5)
+    assert a.transpose().get_shape() == (3, 7, 11, 13, 9, 5)
+    assert a.T.get_shape() == (3, 7, 11, 13, 9, 5)
 
     #
     # Sometimes it is more convenient to specify only the pairs of legs to swap
@@ -156,10 +156,10 @@ def test_transpose_exceptions(config_kwargs):
     a = yastn.ones(config=config_U1, s=(-1, -1, -1, 1, 1, 1),
                   t=[(0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)],
                   D=[(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)])
-    with pytest.raises(yastn.YastnError):
-        _ = a.transpose(axes=(0, 1, 3, 5))  # Provided axes do not match tensor ndim.
-    with pytest.raises(yastn.YastnError):
-        _ = a.transpose(axes=(0, 1, 1, 2, 2, 3))  # Provided axes do not match tensor ndim.
+    with pytest.raises(yastn.YastnError, match="Provided axes do not match tensor ndim"):
+        _ = a.transpose(axes=(0, 1, 3, 5))
+    with pytest.raises(yastn.YastnError, match="Provided axes do not match tensor ndim"):
+        _ = a.transpose(axes=(0, 1, 1, 2, 2, 3))
 
 
 @pytest.mark.skipif("'torch' not in config.getoption('--backend')",

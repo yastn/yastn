@@ -40,7 +40,8 @@ from ._output import *
 from ._single import *
 from ._tests import *
 from .linalg import *
-from ._auxiliary import _config, _struct, _compress_slices
+from ..sym import sym_none
+from ._auxiliary import _config, _struct, _compress_slices, _test_charges_range, get_blocks
 from ._merging import _Fusion
 from . import _algebra
 from . import _contractions
@@ -76,6 +77,7 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
     def __init__(self, config=None, s=(), n=None, isdiag=False, **kwargs):
         r"""
         Initialize empty (without any blocks allocated) YASTN tensor.
+        A tensor without legs has a single element, which is initialized to zero.
 
         Parameters
         ----------
@@ -92,14 +94,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
         """
         self.config = config if isinstance(config, _config) else _config(**{a: getattr(config, a) for a in _config._fields if hasattr(config, a)})
 
-        if 'data' in kwargs:
-            assert (kwargs['data'] is None or kwargs['data'].ndim == 1), "Tensor data should be None or a 1D array."
-            self._data = kwargs['data']  # 1d container for tensor data
-        else:
-            dev = kwargs.get('device', self.config.default_device)
-            dty = kwargs.get('dtype', self.config.default_dtype)
-            self._data = self.config.backend.zeros((1,), dtype=dty, device=dev)
-        #
         try:
             self.struct = kwargs['struct']
         except KeyError:
@@ -113,6 +107,7 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
                 n = self.config.sym.zero() if n is None else (n,)
             if len(n) != self.config.sym.NSYM:
                 raise YastnError("n does not match the number of symmetry sectors.")
+            _test_charges_range(self.config.sym, n)
             if isdiag:
                 if len(s) == 0:
                     s = (1, -1)  # default
@@ -122,6 +117,15 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
                     raise YastnError("Tensor charge of a diagonal tensor should be 0.")
             legs = tuple(LegBasic(s=s_l, t=(), D=()) for s_l in s)
             self.struct = _struct(legs=legs, n=n, isdiag=bool(isdiag))
+        #
+        if 'data' in kwargs:
+            assert (kwargs['data'] is None or kwargs['data'].ndim == 1), "Tensor data should be None or a 1D array."
+            self._data = kwargs['data']  # 1d container for tensor data
+        else:
+            dev = kwargs.get('device', self.config.default_device)
+            dty = kwargs.get('dtype', self.config.default_dtype)
+            size = get_blocks(self.config.sym, self.struct).size  # 0 without blocks; 1 for a tensor without legs
+            self._data = self.config.backend.zeros((size,), dtype=dty, device=dev)
         #
         # self.mfs and self.trans describe logical/meta transformation of legs
         # 1) at the highest level, self.mfs is a logical fusion of legs,
@@ -169,7 +173,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
     from ._output import to_dict
     from ._tests import is_consistent, are_independent
     from ._merging import fuse_legs, unfuse_legs, fuse_meta_to_hard
-    from ._krylov import expand_krylov_space
 
     __iter__ = None  # ensure that the Tensor is not iterable
 
@@ -184,6 +187,9 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
     def from_dict(cls, d: dict, config:None | _config=None) -> Tensor:
         """
         Deserialize a tensor from the dictionary ``d``.
+
+        The dtype of the data is preserved; ``default_dtype`` in the configuration
+        is used only for data without a supported dtype.
 
         Parameters
         ----------
@@ -237,20 +243,17 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
             old_struct = d['struct']
             legs = legs_from_dict_v2(old_struct)
             d['struct'] = _struct(legs=legs, n=d['struct']['n'], isdiag=d['struct']['diag'])
-            dtype = d['config'].default_dtype
-            if hasattr(d['data'], 'dtype'):
-                if 'complex128' in str(d['data'].dtype):
-                    dtype = 'complex128'
-                if 'float64' in str(d['data'].dtype):
-                    dtype = 'float64'
+            dtype = str(getattr(d['data'], 'dtype', None)).split('.')[-1]  # 'float64' or 'torch.float64'
+            if dtype not in d['config'].backend.DTYPE:
+                dtype = d['config'].default_dtype
             data = d['config'].backend.to_tensor(d['data'], dtype=dtype, device=d['config'].default_device)
             bl_new = get_blocks(d['config'].sym, d['struct'])
             t_old = np.array(old_struct['t'], dtype=np.int64)
             t_old = t_old.reshape(len(t_old), len(d['struct'].legs), len(d['struct'].n))
             if 'slices' in d:
-                slc_old = np.array([x[0][0] for x in d['slices']], dtype=np.int64)
+                slc_old = np.array([x[0][0] for x in d['slices']], dtype=np.int64).reshape(len(t_old), 2)
             else:
-                D_old = np.array(old_struct['D'], dtype=np.int64)
+                D_old = np.array(old_struct['D'], dtype=np.int64).reshape(len(t_old), len(d['struct'].legs))
                 if d['struct'].isdiag:
                     Dp = D_old[:, 0]
                 else:
@@ -269,7 +272,6 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
             newdata = d['config'].backend.embed_slices(data, meta, bl_new.size)
             d['data'] = newdata
             return cls(**d)
-
         if d['dict_ver'] == 3:  # d from method to_dict (single version as of now)
 
             if d['type'] != 'Tensor':
@@ -294,17 +296,65 @@ class Tensor:  # pylint: disable=function-redefined  # Tensor only imported unde
                 d['struct'] = _struct.from_dict(d['struct'])
 
             if d['level'] >= 2 or config is not None:
-                dtype = d['config'].default_dtype
-                if hasattr(d['data'], 'dtype'):
-                    if 'complex128' in str(d['data'].dtype):
-                        dtype = 'complex128'
-                    if 'float64' in str(d['data'].dtype):
-                        dtype = 'float64'
+                dtype = str(getattr(d['data'], 'dtype', None)).split('.')[-1]  # 'float64' or 'torch.float64'
+                if dtype not in d['config'].backend.DTYPE:
+                    dtype = d['config'].default_dtype
                 d['data'] = d['config'].backend.to_tensor(d['data'], dtype=dtype, device=d['config'].default_device)
             assert d['config'].backend.get_size(d['data']) == d['size'], "Sanity check. Stored sizes does not match data size."
 
             return cls(**d)
         raise YastnError(f"Tensor.to_dict with dict_ver = {d['dict_ver']} not supported")
+
+    @classmethod
+    def from_raw_tensor(cls, data: 'numpy.ndarray' | 'torch.tensor', config, s=None) -> Tensor:
+        r"""
+        Create a tensor with no symmetry from an array of the backend. It is the inverse of :meth:`yastn.Tensor.to_raw_tensor`.
+
+        The result keeps ``dtype`` and ``device`` of ``data``, as well as autograd.
+        It shares memory with ``data`` if there is an order of axes for which ``data`` is contiguous in memory.
+        This includes ``data`` with permuted axes, where the permutation becomes a lazy transpose of the tensor;
+        use :meth:`yastn.Tensor.consume_transpose` to have the axes of the stored data in the order of legs,
+        which is needed by :meth:`yastn.Tensor.set_block`. Otherwise, e.g., for a slice with a step, ``data`` is copied.
+
+        Parameters
+        ----------
+        data : numpy.ndarray | torch.tensor
+            Array of any rank, of the type used by the backend. Each axis becomes a leg of the tensor.
+
+        config : module | _config(NamedTuple)
+            :ref:`YASTN configuration <tensor/configuration:yastn configuration>`.
+            Its symmetry is replaced by ``'none'``.
+
+        s : None | int | Sequence[int]
+            Signature of the tensor. The default is None, which sets 1 for all legs.
+        """
+        config = cls(config=config).config._replace(sym=sym_none)  # config can also be a module
+        backend = config.backend
+        if not isinstance(data, type(backend.zeros((1,)))):
+            raise YastnError(f"from_raw_tensor: data should be an array of the backend; got {type(data).__name__}.")
+        if backend.get_yastn_dtype(data) not in backend.DTYPE:
+            raise YastnError(f"from_raw_tensor: dtype {data.dtype} is not supported.")
+        shape = tuple(backend.get_shape(data))
+        if 0 in shape:
+            raise YastnError("from_raw_tensor: all dimensions of data should be positive.")
+        s = (1,) * len(shape) if s is None else (s,) if isinstance(s, int) else tuple(s)
+        if len(s) != len(shape) or any(x not in (-1, 1) for x in s):
+            raise YastnError("from_raw_tensor: s should have 1 or -1 for each axis of data.")
+        #
+        # order axes by decreasing strides, looking for the order in which data is contiguous;
+        # axes of dimension 1 stay in place, as their strides are arbitrary.
+        strides = backend.get_strides(data)
+        ordered = iter(sorted((ax for ax, D in enumerate(shape) if D > 1), key=lambda ax: -strides[ax]))
+        order = tuple(next(ordered) if D > 1 else ax for ax, D in enumerate(shape))
+        data1d = backend.permute_dims(data, shape, order)
+        if backend.is_contiguous(data1d):
+            data1d = data1d.reshape(-1)
+        else:  # reshape alone might give a view that is not contiguous
+            order = tuple(range(len(shape)))
+            data1d = backend.clone(data.reshape(-1))
+        legs = tuple(LegBasic(s=s[ax], t=((),), D=(shape[ax],)) for ax in order)
+        trans = tuple(np.argsort(order).tolist())
+        return cls(config=config, struct=_struct(legs=legs), data=data1d, trans=trans)
 
     @property
     def trans(self) -> Sequence[int]:

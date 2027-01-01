@@ -124,7 +124,8 @@ class SVDS_SCIPY(torch.autograd.Function):
         maxiter= kwargs.pop('maxiter', k*10 if solver == 'propack' else 10 * min(M.shape))
 
         # ----- Option 1
-        if min(M.shape)*thresh < k: # k / matrix size is too large for speed-up by iterative solver
+        # k / matrix size is too large for speed-up by iterative solver; arpack requires k < min(M.shape)
+        if min(M.shape)*thresh < k or k >= min(M.shape):
             U, S, Vh = torch.linalg.svd(M, driver='gesvd' if M.is_cuda else None)
             U, S, Vh = U[:, :k], S[:k], Vh[:k, :]
             self.save_for_backward(U, S, Vh)

@@ -43,37 +43,21 @@ def test_fkron(config_kwargs):
         v0011 = yastn.ncon([ops.vec_n((0, 0)), ops.vec_n((1, 1))], [[-0], [-1]])
         psi = v1100 + v0110 + v0011
 
+        # |nu_0 nd_0 nu_1, nd_1 >, where the convention is
+        # |1111> = cu+_0 cd+_0 cu+_1 cd+_1 |0000>, i.e.,
+        # sites 0 is before 1 in fermionic order
         for s in ['u', 'd']:
-            # |nu_0 nd_0 nu_1, nd_1 >, where the convention is
-            # |1111> = cu+_0 cd+_0 cu+_1 cd+_1 |0000>, i.e.,
-            # sites 0 is before 1 in fermionic order
-            op = yastn.fkron(ops.cp(s), ops.c(s), sites=(0, 1))  # cs+_0 cs_1
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) - sgn / 3) < tol
-
-            op = yastn.fkron(ops.c(s), ops.cp(s), sites=(1, 0))  # cs_1 cs+_0
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) + sgn / 3) < tol
-
-            op = yastn.fkron(ops.c(s), ops.cp(s), sites=(0, 1))  # cs_0 cs+_1
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) + sgn / 3) < tol
-
-            op = yastn.fkron(ops.cp(s), ops.c(s), sites=(1, 0))  # cs+_1 cs_0
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) - sgn / 3) < tol
-
-            op = yastn.fkron(ops.c(s), ops.cp(s), sites=(0, 1), application_order=(0, 1))  # cs+_1 cs_0
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) - sgn / 3) < tol
-
-            op = yastn.fkron(ops.c(s), ops.cp(s), sites=(1, 0), application_order=(1, 0))  # cs_1 cs+_0
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) + sgn / 3) < tol
-
-            op = yastn.fkron(ops.c(s), ops.cp(s), sites=(1, 0), application_order=(0, 1))  # cs+_0 cs_1
-            phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
-            assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) - sgn / 3) < tol
+            c, cp = ops.c(s), ops.cp(s)
+            for o0, o1, sites, application_order, sign in [(cp, c, (0, 1), None, 1),     # cs+_0 cs_1
+                                                           (c, cp, (1, 0), None, -1),    # cs_1 cs+_0
+                                                           (c, cp, (0, 1), None, -1),    # cs_0 cs+_1
+                                                           (cp, c, (1, 0), None, 1),     # cs+_1 cs_0
+                                                           (c, cp, (0, 1), (0, 1), 1),   # cs+_1 cs_0
+                                                           (c, cp, (1, 0), (1, 0), -1),  # cs_1 cs+_0
+                                                           (c, cp, (1, 0), (0, 1), 1)]:  # cs+_0 cs_1
+                op = yastn.fkron(o0, o1, sites=sites, application_order=application_order)
+                phi = yastn.ncon([op, psi], [[-0, 1, -1, 2], [1, 2]])
+                assert abs(yastn.vdot(phi, psi) / yastn.vdot(psi, psi) - sign * sgn / 3) < tol
 
 
 def test_fkron_raises(config_kwargs):
@@ -86,7 +70,6 @@ def test_fkron_raises(config_kwargs):
     with pytest.raises(yastn.YastnError,
                        match=re.escape('application_order should be a permutation of 0, 1, ..., len(operators) - 1.')):
         yastn.fkron(c, cdag, application_order=(3,))
-
 
 
 if __name__ == '__main__':

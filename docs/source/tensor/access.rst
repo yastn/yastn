@@ -18,3 +18,7 @@ Converting to dense tensors, scalars
 .. automethod:: yastn.Tensor.to_raw_tensor
 .. automethod:: yastn.Tensor.to_number
 .. automethod:: yastn.Tensor.item
+
+The inverse of :meth:`yastn.Tensor.to_raw_tensor` creates a tensor with no symmetry from an array of the backend.
+
+.. automethod:: yastn.Tensor.from_raw_tensor

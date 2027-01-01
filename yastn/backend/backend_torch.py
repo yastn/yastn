@@ -41,7 +41,7 @@ __all__= ['DTYPE', 'get_dtype', 'get_yastn_dtype',
     'nvtx', 'cuda_is_available', 'get_device', 'is_cpu_device', 'move_to',
     'grad', 'requires_grad_', 'requires_grad', 'detach', 'detach_', 'clone', 'copy', 'checkpoint',
     'random_seed', 'randint',
-    'to_numpy', 'get_shape', 'get_size', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
+    'to_numpy', 'get_shape', 'get_size', 'get_strides', 'is_contiguous', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
     'imag', 'max_abs', 'maximum', 'norm_matrix', 'delete', 'insert',
     'expm', 'first_element', 'item', 'sum_elements', 'norm', 'entropy',
     'zeros', 'ones', 'rand', 'to_tensor', 'to_mask', 'square_matrix_from_dict',
@@ -128,7 +128,16 @@ def copy(x):
 
 
 def to_numpy(x):
-    return x if isinstance(x, (int, float, complex)) else x.numpy(force=True).copy()
+    if isinstance(x, (int, float, complex)):
+        return x
+    try:
+        return x.numpy(force=True).copy()
+    except RuntimeError as err:
+        if torch._C._functorch.is_functorch_wrapped_tensor(x):
+            raise RuntimeError("Data cannot be converted to NumPy inside torch.func transforms, e.g., torch.func.vjp. "
+                               "In particular, Krylov methods, including policy='krylov' in svd, "
+                               "support only torch.autograd.") from err
+        raise
 
 
 def get_shape(x):
@@ -137,6 +146,14 @@ def get_shape(x):
 
 def get_size(x):
     return x.numel()
+
+
+def get_strides(x):
+    return x.stride()
+
+
+def is_contiguous(x):
+    return x.is_contiguous()
 
 
 def diag_create(x, p=0):
@@ -176,7 +193,9 @@ def insert(x, start, values):
 
 
 def expm(x):
-    return torch.matrix_exp(x)
+    # For a norm of x below 1, torch.matrix_exp truncates the Taylor series too early: small elements far from the diagonal
+    # are inaccurate or zero. A shift by the identity makes the norm larger.
+    return torch.matrix_exp(x + torch.eye(x.shape[-1], dtype=x.dtype, device=x.device)) / np.e
 
 
 def permute_dims(x, old_shape, axes):
@@ -211,10 +230,11 @@ def norm(data, p):
 
 def entropy(data, alpha, tol):
     """ von Neuman or Renyi entropy from svd's"""
-    Snorm = torch.sum(data) if len(data) > 0 else 0.
-    if Snorm.abs() > 0:
+    data = real(data)  # probabilities are real; dtype might be complex, e.g., for spectrum from eig
+    Snorm = torch.sum(data)
+    if Snorm > 0:
         data = data / Snorm
-        data = data[data.real > tol]
+        data = data[data > tol]
         if alpha == 1:
             return -1 * torch.sum(data * torch.log2(data))
         return torch.log2(torch.sum(data ** alpha)) / (1 - alpha)
@@ -249,7 +269,10 @@ def randint(low, high):
 
 
 def to_tensor(val, Ds=None, dtype='float64', device='cpu'):
-    T = torch.as_tensor(val, dtype=DTYPE[dtype], device=device)
+    if isinstance(val, np.ndarray):  # as_tensor would share memory with numpy array
+        T = torch.tensor(val, dtype=DTYPE[dtype], device=device)
+    else:
+        T = torch.as_tensor(val, dtype=DTYPE[dtype], device=device)
     return T if Ds is None else T.reshape(Ds).contiguous()
 
 
@@ -395,7 +418,13 @@ def dtype_to_complex(data):
     return tmp.dtype
 
 
-def svd(data, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
+def svd(data, meta=None, sizes=None, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
+    if meta is None:  # a single dense matrix; reduced SVD
+        if data.device.type == 'mps':
+            U, S, Vh = torch.linalg.svd(data.cpu(), full_matrices=False)
+            return U.to(data.device), S.to(data.device), Vh.to(data.device)
+        # as in kernel_svd; gesvdj, the default on cuda, is slower for small matrices, and less accurate
+        return torch.linalg.svd(data, full_matrices=False, driver='gesvd' if data.is_cuda else None)
     return kernel_svd.apply(data, meta, sizes, fullrank_uv, ad_decomp_reg, driver, diagnostics)
 
 
@@ -421,8 +450,8 @@ def svd_randomized(data, meta, sizes, q=None, niter=3, **kwargs):
     Vdata = torch.zeros((sizes[2],), dtype=data.dtype, device=data.device)
     for slo, Do, slU, DU, slS, slV, DV in meta:
         k = slS.stop - slS.start
-        q = max(k, min(2 * k, *Do))
-        U, S, V = torch.svd_lowrank(data[slo].view(Do), q=q, niter=niter)
+        q_block = min(max(k, 2 * k if q is None else q), *Do)
+        U, S, V = torch.svd_lowrank(data[slo].view(Do), q=q_block, niter=niter)
         Udata[slU].reshape(DU)[:] = U[:,:k]
         Sdata[slS] = S[:k]
         Vdata[slV].reshape(DV)[:] = V[:,:k].t().conj()
@@ -496,24 +525,25 @@ def eig(data, meta=None, sizes=(1, 1), biorth_tol=None, **kwargs):
             V = torch.linalg.solve(U.conj().T, Id, left=True, out=None)
             V = V.conj().T
         except Exception as e:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed.") from e
+            raise ValueError("eig: could not find a full set of linearly independent eigenvectors.") from e
 
         eps = torch.finfo(U.dtype).eps
-        err = torch.abs(torch.sum(V.T * U, axis=0) - 1).max()
+        err = torch.abs(V @ U - Id).max()
         if err > 8 * eps:
             # V <- V + (I - V @ U) @ V; two matmuls, error is squared so a single step suffices (Newton-Schulz refinement)
             V = V + (Id - V @ U) @ V
-            err = torch.abs(torch.sum(V.T * U, axis=0) - 1).max()
+            err = torch.abs(V @ U - Id).max()
 
-        # The attainable residual is O(eps * cond(U)) -- no amount of refinement beats it.
-        # ||U||_1 ||V||_1 upper-bounds cond(U) in O(n^2), reusing the inverse computed above.
-        # NOTE keep this per-block; assigning to biorth_tol would judge later blocks by the first block's bound.
-        tol = biorth_tol if biorth_tol is not None else \
-              10 * eps * torch.linalg.matrix_norm(U, 1) * torch.linalg.matrix_norm(V, 1)
-        if err > tol:
-            raise ValueError("Biorthonormalization of left/right eigenvector pairs failed: residual "
-                            f"{err.item():.3e} exceeds tolerance {float(tol):.3e}. The matrix of right "
-                            "eigenvectors is numerically singular (defective or nearly-defective input).")
+        # U is close to singular for a matrix without a full set of eigenvectors (defective, or numerically close to it);
+        # sometimes also for a repeated eigenvalue of a diagonalizable matrix, e.g., 4x4 matrix of ones.
+        # Then V @ U or U @ S @ V, or both, are wrong. Condition is negated to catch also nan.
+        with torch.no_grad():
+            M = data[slo].reshape(Do)
+            tol = biorth_tol if biorth_tol is not None else eps ** 0.5
+            err_M = torch.abs((U * S) @ V - M).max()
+            if not (err <= tol and err_M <= tol * torch.abs(M).max()):
+                raise ValueError("eig: could not find a full set of linearly independent eigenvectors: "
+                                 f"max|V @ U - 1| = {err.item():.1e}, max|U @ S @ V - M| = {err_M.item():.1e}.")
 
         s_order= argsort_which(S, which=kwargs.get('which', 'LM'))
         Udata[slU].reshape(DU)[:] = U[:,s_order]
@@ -574,16 +604,17 @@ def eigvals(data, meta, sizeS, **kwargs):
     return Sdata
 
 
-def qr(data, meta, sizes):
-    Qdata = torch.zeros((sizes[0],), dtype=data.dtype, device=data.device)
-    Rdata = torch.zeros((sizes[1],), dtype=data.dtype, device=data.device)
-    
+def qr(data, meta=None, sizes=None):
     def _loc_qr(block):
         if block.device.type == 'mps':
             Q, R = torch.linalg.qr(block.cpu())
             return Q.to(block.device), R.to(block.device)
         return torch.linalg.qr(block)
-    
+
+    if meta is None:  # a single dense matrix; reduced QR
+        return _loc_qr(data)
+    Qdata = torch.zeros((sizes[0],), dtype=data.dtype, device=data.device)
+    Rdata = torch.zeros((sizes[1],), dtype=data.dtype, device=data.device)
     for slo, Do, slQ, DQ, slR, DR in meta:
         Q, R = _loc_qr(data[slo].view(Do))
         sR = torch.sign(real(R.diag()))
@@ -644,12 +675,15 @@ def allclose(Adata, Bdata, rtol, atol):
     return torch.allclose(Adata.to(dtype=dtype), Bdata.to(dtype=dtype), rtol=rtol, atol=atol)
 
 
-def add(datas, metas, Dsize):
-    dtype = reduce(torch.promote_types, (data.dtype for data in datas))
-    newdata = torch.zeros(Dsize, dtype=dtype, device=datas[0].device)
-    for data, meta in zip(datas, metas):
+def add(datas, metas, Dsize, amplitudes=None):
+    """ Linear combination of datas; amplitude can be None. Scaled block by block, to limit memory for temporary arrays. """
+    if amplitudes is None:
+        amplitudes = [None] * len(datas)
+    dtypes = (data.dtype if amp is None else (data[:0] * amp).dtype for data, amp in zip(datas, amplitudes))
+    newdata = torch.zeros(Dsize, dtype=reduce(torch.promote_types, dtypes), device=datas[0].device)
+    for data, meta, amp in zip(datas, metas, amplitudes):
         for sl_c, sl_a in meta:
-            newdata[sl_c] = newdata[sl_c] + data[sl_a]
+            newdata[sl_c].add_(data[sl_a] if amp is None else data[sl_a] * amp)
     return newdata
 
 
@@ -919,7 +953,7 @@ def diag_1dto2d(data, meta, Dsize):
 def diag_2dto1d(data, meta, Dsize):
     newdata = torch.zeros(Dsize, dtype=data.dtype, device=data.device)
     for sln, slo, Do in meta:
-        torch.diag(data[slo].reshape(tuple(Do)), out=newdata[sln])
+        newdata[sln] = torch.diag(data[slo].reshape(tuple(Do)))
     return newdata
 
 
