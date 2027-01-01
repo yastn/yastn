@@ -1,3 +1,21 @@
+01-01-2027
+- `yastn.tn.mps.tdvp_` with `method='krylov'`: `opts_krylov['tol_krylov']` is renamed to `opts_krylov['krylov_tol']`. A time step is split into substeps
+  only as long as this reduces the error enough; a warning is emitted if `krylov_tol` is not reached.
+- `yastn.tn.mps.tdvp_Kraus_`: `opts_svdK` is renamed to `opts_svd_kraus`. New argument `method`, `'2site'` (the default) or `'1site'`, is placed before `opts_expmv`.
+  The two sweeps of a time step mirror each other, which makes the method second order in `dt`. `YastnError` is raised if `psi` is not an MPO (purification).
+- `yastn.tn.mps.generate_mpo`: argument `f_map` is removed; the fermionic order follows the order of sites.
+  Several terms with complex operators and real amplitudes give a complex MPO; previously, they raised an error.
+- `yastn.tn.mps.mps_from_tensor`: the default is `canonize='first'`, as documented; previously, it was `'last'`.
+- `yastn.tn.mps.measure_1site`, `measure_2site`, and `measure_nsite` raise `YastnError` for sites outside of the MPS. `measure_1site` and `measure_2site` also raise it
+  if there is no operator for the single requested site or bond; previously, they returned an empty dictionary.
+- `yastn.tn.mps.zipper`: `opts_svd=None` truncates with `tol=1e-14`; previously, it raised an error. `YastnError` is raised if the first argument is an MPS.
+- `yastn.tn.mps.add` raises `TypeError` for unknown keyword arguments, and `yastn.tn.mps.tdvp_` raises `YastnError` for unknown keys in `opts_expand['opts']`;
+  previously, they were silently ignored.
+- `yastn.tn.mps.tdvp_` with `normalize=True` and 2-site updates: the final state is normalized also if the initial one is canonical with `factor` different from 1.
+- `yastn.tn.mps.dmrg_`: `energy` does not include the penalty terms of `project`; `denergy` of the first sweep is correct for an initial state
+  with `factor` different from 1.
+
+
 31-12-2026
 - `yastn.linalg.svd` with `policy='krylov'` respects `Uaxis`, `Vaxis`, `fix_signs`, and `svd_on_cpu`; they were ignored, and signs were always fixed.
 - `yastn.svds` and `yastn.linalg.svd` with `policy='krylov'`: for charges missing in a dict `k_block`, the smallest of its values is used,
