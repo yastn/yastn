@@ -76,11 +76,11 @@ def test_krylov_convergence(config_kwargs):
     assert abs(info['E'] - np.vdot(v0, Hd @ v0).real) < tol
     assert abs(info['variance'] - (np.linalg.norm(Hd @ v0) ** 2 - info['E'] ** 2)) < tol
 
-    # H given as a sum of MPOs, and the non-hermitian variant, give the same result
+    # H given as a sum of MPOs, and the three-term recurrence for hermitian H, give the same result as the default hermitian=False
     psi = psi0.copy()
     list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact))
     H_sum = [mps.generate_mpo(I, terms[:len(terms) // 2]), mps.generate_mpo(I, terms[len(terms) // 2:])]
-    for HH, hermitian in ((H_sum, True), (H, False)):
+    for HH, hermitian in ((H_sum, False), (H_sum, True), (H, True)):
         phi = psi0.copy()
         list(mps.tdvp_(phi, HH, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
                        opts_krylov={'hermitian': hermitian}))
@@ -124,7 +124,8 @@ def test_krylov_ladder_beyond_tangent_space(config_kwargs):
     assert out.method == '1site'
 
 
-def test_krylov_loose_vector_compression(config_kwargs):
+@pytest.mark.parametrize('hermitian', [False, True])
+def test_krylov_loose_vector_compression(config_kwargs, hermitian):
     """
     Strongly truncated Krylov vectors are far from orthogonal; the result stays normalized and stable,
     with the error bounded by the discarded weights of the vector compressions.
@@ -139,7 +140,7 @@ def test_krylov_loose_vector_compression(config_kwargs):
         psi = psi0.copy()
         with pytest.warns(RuntimeWarning, match="did not reach"):  # the estimate is limited by the compression
             infos = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd=opts_exact,
-                                   opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0}))[-1].info
+                                   opts_krylov={'opts_svd_k': {'D_total': D}, 'max_halvings': 0, 'hermitian': hermitian}))[-1].info
         G_offdiag = max(info['G_offdiag'][0] for info in infos)
         disc_k = max(max(info['discarded_k'][0]) for info in infos)
         err = np.linalg.norm(dense_state(psi, leg) - vT)
@@ -172,7 +173,8 @@ def test_krylov_step_halving(config_kwargs):
     assert outs[-1].info[0]['substeps'] == 2 ** 3
 
 
-def test_krylov_saturated_estimate(config_kwargs):
+@pytest.mark.parametrize('hermitian', [False, True])
+def test_krylov_saturated_estimate(config_kwargs, hermitian):
     """
     With Krylov vectors truncated by D_total, the error estimate saturates above krylov_tol and halving
     the substep does not reduce the accumulated error; the step is then not split.
@@ -184,7 +186,8 @@ def test_krylov_saturated_estimate(config_kwargs):
     Hd, leg = dense_H(H)
     vT = exact_evolution(Hd, dense_state(psi, leg), T)
     with pytest.warns(RuntimeWarning, match="did not reach"):
-        outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd={'tol': 1e-6, 'D_total': 4}))
+        outs = list(mps.tdvp_(psi, H, times=(0, T), dt=0.1, method='krylov', opts_svd={'tol': 1e-6, 'D_total': 4},
+                              opts_krylov={'hermitian': hermitian}))
     infos = outs[-1].info
     assert all(info['substeps'] == 1 for info in infos)
     assert max(err for info in infos for err in info['err']) > 1e-7  # above the default krylov_tol
