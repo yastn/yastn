@@ -127,3 +127,25 @@ def test_adjacent_swap_preserves_u1_selection_rules():
                 assert actual == pytest.approx(expected, abs=1e-14)
                 nonzero += abs(expected) > 1e-14
     assert nonzero == 108
+
+
+def test_fusion_paths_share_spin_cache():
+    """Different prefix sums and totals must not leak through a spin cache hit."""
+    name = 'su2xu1_fusion_paths'
+    size = yastn.get_cache_info()[name].maxsize
+    try:
+        yastn.set_cache_maxsize({name: 2})
+        for q in range(-16, 16):
+            charges = ((1, q), (1, 2), (1, -3), (1, 4))
+            paths = sym_SU2xU1.fusion_paths(charges, (0, q + 3))
+            assert paths == (((0, q + 2), (1, q - 1)), ((2, q + 2), (1, q - 1)))
+            assert sym_SU2xU1.fusion_paths(charges, (0, q + 4)) == ()
+        info = yastn.get_cache_info()[name]
+        assert (info.hits, info.misses, info.currsize) == (31, 1, 1)
+        charges = ((1, 0), (1, 2), (1, -3), (1, 4))
+        assert sym_SU2xU1.fusion_paths(charges, (4, 3)) == (((2, 2), (3, -1)),)
+        assert yastn.get_cache_info()[name].misses == 2
+        with pytest.raises(ValueError):
+            sym_SU2xU1.fusion_paths(((True, 0),) + charges[1:], (0, 3))
+    finally:
+        yastn.set_cache_maxsize({name: size})

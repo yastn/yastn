@@ -65,25 +65,31 @@ class sym_SU2xU1(sym_nonabelian):
     @classmethod
     def fusion_paths(cls, charges, target):
         """SU(2) intermediate labels with the additive U(1) charge attached."""
-        charges = tuple(cls.canonical_charge(c) for c in charges)
-        target = cls.canonical_charge(target)
-        return cls._fusion_paths_cached(charges, target)
+        spins, prefix = [], []
+        q = 0
+        for charge in charges:
+            two_j, delta = cls.canonical_charge(charge)
+            spins.append(two_j)
+            q += delta
+            prefix.append(q)
+        target_j, target_q = cls.canonical_charge(target)
+        if q != target_q:
+            return ()
+
+        # An n-leg left-associated tree stores only the intermediate charges
+        # after legs 2 through n-1. Every spin path has the same U(1) sums.
+        paths = cls._fusion_paths_cached(tuple(spins), target_j)
+        if not paths or len(spins) <= 2:
+            return paths
+        intermediate = prefix[1:-1]
+        return tuple(tuple(zip(path, intermediate)) for path in paths)
 
     @classmethod
     @register_cache(key='su2xu1_fusion_paths')
     @lru_cache(maxsize=1 << 15)
-    def _fusion_paths_cached(cls, charges, target):
-        if sum(q for _, q in charges) != target[1]:
-            return ()
-        if len(charges) < 2:
-            return ((),) if (not charges and target == cls.zero()) or (charges and charges[0] == target) else ()
-        states = ((charges[0], ()),)
-        for right_j, right_q in charges[1:-1]:
-            states = tuple((out, path + (out,)) for (left_j, left_q), path in states
-                           for j in range(abs(left_j - right_j), left_j + right_j + 1, 2)
-                           for out in ((j, left_q + right_q),))
-        return tuple(path for (left_j, _), path in states
-                     if sym_SU2._triangle(left_j, charges[-1][0], target[0]))
+    def _fusion_paths_cached(cls, spins, target_j):
+        """Share spin paths across U(1) sectors, preserving SU(2) path order."""
+        return sym_SU2.fusion_paths(spins, target_j)
 
     @classmethod
     def irrep_dimension(cls, charge):
