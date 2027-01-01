@@ -23,7 +23,7 @@ from typing import NamedTuple, Sequence
 
 import numpy as np
 
-from ..sym import sym_none
+from ..sym import sym_none, sym_SU2xU1
 from ._legbasic import LegBasic
 from ._yastnerror import YastnError
 from .._profile import nsys_profile
@@ -319,6 +319,36 @@ def channel_rows_stats():
     return _channel_row_hits, len(_channel_rows)
 
 
+def _su2xu1_topology(tblocks, iblocks, taxes, saxes, n):
+    """Orient each leg sector once, then expand rows in fusion-path order."""
+    sym = sym_SU2xU1
+    signs = sym._validate_signatures(len(taxes), saxes, 1)
+    target = sym.canonical_charge(n)
+    oriented = tuple(tuple(map(sym.canonical_charge if sign == 1 else sym.conj_charge, sectors))
+                     for sign, sectors in zip(signs, taxes))
+    # Inputs to the signed-path cache are now validated Python integer pairs.
+    # Bound temporary Python lists even for large external-sector products.
+    lookup = sym._signed_fusion_paths_cached
+    counts, channels = [], []
+    for start in range(0, len(iblocks), 4096):
+        for coords in iblocks[start:start + 4096].tolist():
+            paths = lookup(tuple(leg[i] for leg, i in zip(oriented, coords)), target)
+            counts.append(len(paths))
+            for path in paths:
+                channels.append(intern_channel_row(tuple(chain.from_iterable(path))))
+
+    if all(count == 1 for count in counts):
+        # Keep the writeability flags of the charge-only cache unchanged.
+        tblocks, iblocks = tblocks.view(), iblocks.view()
+    else:
+        repeats = np.asarray(counts, dtype=np.intp)
+        tblocks = tblocks.repeat(repeats, axis=0)
+        iblocks = iblocks.repeat(repeats, axis=0)
+    tblocks.setflags(write=False)
+    iblocks.setflags(write=False)
+    return tblocks, iblocks, tuple(channels)
+
+
 @register_cache(key='get_blocks_topology')
 @lru_cache(maxsize=128)
 @nsys_profile
@@ -331,6 +361,8 @@ def _get_blocks_topology(sym, taxes, saxes, n):
     separately from the complete block-table cache.
     """
     tblocks, iblocks = get_blocks_charges_all(sym, taxes, saxes, n)
+    if sym is sym_SU2xU1:
+        return _su2xu1_topology(tblocks, iblocks, taxes, saxes, n)
     expanded_t, expanded_i, channels = [], [], []
     for charges, coords in zip(tblocks, iblocks):
         paths = sym.signed_fusion_paths(tuple(map(tuple, charges)), n, saxes)

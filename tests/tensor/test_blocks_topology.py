@@ -27,18 +27,16 @@ def make_struct(sym, rank=4, dimension=2):
 
 
 @pytest.mark.parametrize('sym', [sym_SU2, sym_SU2xU1])
-def test_topology_reused_when_dimensions_change(sym, monkeypatch):
-    calls = []
-    original = sym.signed_fusion_paths
+def test_topology_reused_when_dimensions_change(sym):
+    # Both the generic and pre-oriented paths use this cache.
+    def path_calls():
+        info = yastn.get_cache_info()['signed_fusion_paths']
+        return info.hits + info.misses
 
-    def counted(cls, *args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(sym, 'signed_fusion_paths', classmethod(counted))
+    before = path_calls()
     first = _auxiliary.get_blocks(sym, make_struct(sym))
-    initial_calls = len(calls)
-    assert initial_calls > 0 and first.nblocks > 0
+    initial_calls = path_calls()
+    assert initial_calls > before and first.nblocks > 0
     for dimension in (3, 4, 5):
         found = _auxiliary.get_blocks(sym, make_struct(sym, dimension=dimension))
         np.testing.assert_array_equal(found.t, first.t)
@@ -46,12 +44,52 @@ def test_topology_reused_when_dimensions_change(sym, monkeypatch):
         assert found.channels == first.channels
         assert found.size == first.nblocks * dimension ** 4
         assert np.all(found.D == dimension)
-    assert len(calls) == initial_calls, 'changing D must not expand fusion channels again'
+    assert path_calls() == initial_calls, 'changing D must not expand fusion channels again'
     assert not first.t.flags.writeable and not first.coords.flags.writeable
     with pytest.raises(ValueError, match='read-only'):
         first.t.flat[0] = 999
     with pytest.raises(ValueError, match='read-only'):
         first.coords.flat[0] = 999
+
+
+def test_su2xu1_topology_orients_sectors_once(monkeypatch):
+    sym = sym_SU2xU1
+    sectors = tuple((np.int64(j), np.int64(q)) for j in (0, 1, 2) for q in (-1, 1))
+    taxes = (sectors,) * 4
+    signs, target = (1, -1, -1, 1), (2, 2)
+    raw, coords = _auxiliary.get_blocks_charges_all(sym, taxes, signs, target)
+    expected, rows = [], []
+    for row, charges in enumerate(raw):
+        for path in sym.signed_fusion_paths(tuple(map(tuple, charges)), target, signs):
+            rows.append(row)
+            expected.append(tuple(x for charge in path for x in charge))
+    assert len(rows) > len(raw) > len(sectors)
+    calls = []
+    original = sym.conj_charge
+
+    def counted(cls, charge):
+        calls.append(charge)
+        return original(charge)
+
+    monkeypatch.setattr(sym, 'conj_charge', classmethod(counted))
+    t, i, channels = _auxiliary._get_blocks_topology(sym, taxes, signs, target)
+    assert len(calls) == signs.count(-1) * len(sectors)
+    np.testing.assert_array_equal(t, raw[rows])
+    np.testing.assert_array_equal(i, coords[rows])
+    assert channels == tuple(expected)
+    assert not t.flags.writeable and not i.flags.writeable
+
+
+def test_su2xu1_topology_single_path_views():
+    taxes = (((0, 0), (1, 1)),) * 2
+    args = sym_SU2xU1, taxes, (1, -1), (0, 0)
+    raw, coords = _auxiliary.get_blocks_charges_all(*args)
+    flags = raw.flags.writeable, coords.flags.writeable
+    t, i, channels = _auxiliary._get_blocks_topology(*args)
+    assert channels == ((), ())
+    assert np.shares_memory(t, raw) and np.shares_memory(i, coords)
+    assert not t.flags.writeable and not i.flags.writeable
+    assert (raw.flags.writeable, coords.flags.writeable) == flags
 
 
 @pytest.mark.parametrize('sym', [sym_SU2, sym_SU2xU1])
