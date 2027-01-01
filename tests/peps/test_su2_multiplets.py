@@ -96,7 +96,9 @@ def test_spin_multiplet_gate(config_kwargs, spin):
 @pytest.mark.parametrize('spin', [.5, 1])
 def test_multiplet_mps_singlet(config_kwargs, spin):
     ops = (yastn.operators.Spin12 if spin == .5 else yastn.operators.Spin1)(sym='SU2', **config_kwargs)
-    psi = mps.random_mps(mps.product_mpo(ops.I(), N=2), n=0, D_total=8)
+    # The two-spin singlet is unique. Keep all eight virtual copies, but
+    # avoid cancellation in their dot product before dividing by the norm.
+    psi = mps.random_mps(mps.product_mpo(ops.I(), N=2), n=0, D_total=8, distribution=(0.5, 1.0))
     norm = mps.vdot(psi, psi)
     casimir = spin * (spin + 1)
     pairs = mps.measure_2site(psi, ops.S(), ops.S(), psi, bonds='a')
