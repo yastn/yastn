@@ -183,6 +183,12 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
         The function employs SVD while compressing the MPO bond dimensions.
         Default ``None`` sets truncation ``tol=1e-13``, close to the numerical precision,
         which typically results in lossless compression.
+        Truncation treats different products of operators to the right of the bond as orthonormal.
+        For operators that overlap with the identity, e.g., particle density, the error of the MPO can be larger than
+        the discarded weight, up to a factor growing with the number of sites; for traceless operators, they are similar.
+        To control the error of a truncated MPO, generate it with the default ``opts_svd``, and truncate it afterwards with
+        :meth:`canonize_(to='last')<yastn.tn.mps.MpsMpoOBC.canonize_>` and
+        :meth:`truncate_(to='first', opts_svd=opts_svd)<yastn.tn.mps.MpsMpoOBC.truncate_>`, using ``normalize=False`` in both.
     N : int | None
         Number of MPO sites.
         If identity MPO is provided, it is overridden by ``I.N``.
