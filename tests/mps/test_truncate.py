@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Truncation of Mps. """
+import warnings
 import pytest
 import yastn
 import yastn.tn.mps as mps
@@ -383,6 +384,49 @@ def test_compression_doverlap(config_kwargs, method, normalize, tol=1e-10):
         assert abs(out.doverlap - abs((out.overlap - overlap_old) / out.overlap)) < tol
         assert abs(psi.norm() - (1 if normalize else abs(out.overlap))) < tol
         overlap_old = out.overlap
+
+
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
+def test_statistics_types(config_kwargs, dtype):
+    """ Statistics reported by MPS algorithms are Python numbers, strings, or None, for all backends. """
+    ops = yastn.operators.Spin12(sym='Z2', **config_kwargs)
+    N, opts_svd = 4, {'D_total': 2}
+    I = mps.product_mpo(ops.I(), N=N)
+    H = mps.generate_mpo(I, [mps.Hterm(1, [n, n + 1], [ops.x(), ops.x()]) for n in range(N - 1)] +
+                            [mps.Hterm(0.5, [n], [ops.z()]) for n in range(N)])
+
+    def psi():
+        return mps.random_mps(I, D_total=4, dtype=dtype).canonize_(to='first')
+
+    def check(x, complex_fields=()):
+        """ Exact types, as np.float64 is a subclass of float. """
+        if hasattr(x, '_fields'):
+            x = x._asdict()
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in complex_fields and dtype == 'complex128':
+                    assert type(v) is complex, k
+                else:
+                    check(v)
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                check(v)
+        else:
+            assert type(x) in (int, float, bool, str, type(None)), type(x)
+
+    opts = {'max_sweeps': 2, 'Schmidt_tol': 1e-12, 'opts_svd': opts_svd}
+    for method in ('1site', '2site'):
+        check(mps.dmrg_(psi(), H, project=[psi()], method=method, energy_tol=1e-12, **opts))
+        check(mps.compression_(psi(), [H, psi()], method=method, overlap_tol=1e-12, **opts), complex_fields=('overlap',))
+    for method in ('2site', 'krylov'):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)  # truncated Krylov vectors
+            check(list(mps.tdvp_(psi(), H, times=0.1, method=method, opts_svd=opts_svd)))
+    check(list(mps.tdvp_(psi(), H, times=0.1, method='1site', opts_svd=opts_svd, opts_expand={})))
+    for norm_method in ('exact', 'compress'):
+        check(mps.projection_error(psi(), H, norm_method=norm_method, opts_svd=opts_svd), complex_fields=('E',))
+    check(mps.zipper(H, psi(), opts_svd=opts_svd, return_discarded=True)[1])
+    check(psi().truncate_(to='last', opts_svd=opts_svd))
 
 
 if __name__ == '__main__':

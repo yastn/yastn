@@ -1,4 +1,6 @@
 01-01-2027
+- Statistics reported by `yastn.tn.mps.dmrg_`, `tdvp_`, `compression_`, `zipper`, `projection_error`, and `truncate_`, and the discarded weight
+  returned by `yastn.linalg.svd_with_truncation`, are Python numbers. Some of them were scalars of the backend, e.g., 0-dimensional torch tensors.
 - `yastn.tn.mps.tdvp_` and `tdvp_Kraus_`: `TDVP_out.info` has a dict for each time step, also without `method='krylov'` or `opts_expand`; previously, it was `None`.
   A new key `expmv` summarizes calls of `yastn.expmv` in the step (`error`, `tol`, `ncv`, `krylov_steps`). A warning is emitted if `error` is above `10 * tol`.
 - `yastn.linalg.svd_with_truncation` with a partial SVD `policy`: if neither `D_block` nor `k_block` is given, `D_total` sets the number of singular values

@@ -101,7 +101,7 @@ def _krylov_step_(psi, H, ds, u, opts_krylov, opts_svd, normalize=True, info=Non
         nrm, v0.factor = v0.factor, 1
         vs, G, Hm, disc_k, w0, exact = _krylov_basis(v0, Hs, dsub, u, opts_krylov)
         if rec['E'] is None:
-            rec['E'], rec['variance'] = Hm[0, 0].real, w0 ** 2
+            rec['E'], rec['variance'] = float(Hm[0, 0].real), w0 ** 2
 
         m = len(vs)
         a, err = _krylov_coefficients(G, Hm, dsub, u, opts_krylov['thresh_G'])

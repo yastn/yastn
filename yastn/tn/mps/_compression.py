@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 class Compression_out(NamedTuple):
     r""" Output of :meth:`yastn.tn.mps.compression_`; see there for the description of the fields. """
     sweeps: int = 0
-    overlap: float = None
+    overlap: float | complex = None
     doverlap: float = None
     max_dSchmidt: float = None
     max_discarded_weight: float = None
@@ -104,7 +104,7 @@ def compression_(psi, target, method='1site',
         Generator if ``iterator=True``. NamedTuple with fields
 
             * :code:`sweeps` number of performed sweeps.
-            * :code:`overlap` overlap after the last sweep.
+            * :code:`overlap` overlap after the last sweep; float, or complex for complex tensors.
             * :code:`doverlap` absolute value of relative overlap change in the last sweep.
             * :code:`max_dSchmidt` norm of Schmidt values change on the worst cut in the last sweep.
             * :code:`max_discarded_weight` the largest discarded weight among the bonds in the last '2site' sweep,
@@ -132,7 +132,7 @@ def _compression_(psi, target, method,
     env = Env(psi, target)
     env.setup_(to='first')
 
-    overlap_old = env.measure()
+    overlap_old = env.measure().item()
 
     if Schmidt_tol is not None:
         if not Schmidt_tol > 0:
@@ -159,22 +159,23 @@ def _compression_(psi, target, method,
             max_dw = _compression_sweep_2site_(env, opts_svd=opts_svd, Schmidt=Schmidt)
 
         psi.factor = 1
-        overlap = env.measure()
+        overlap_b = env.measure()  # backend scalar, used to rescale psi
+        overlap = overlap_b.item()
         doverlap = abs((overlap - overlap_old) / overlap) if overlap else 0.
         overlap_old = overlap
         converged = []
 
         if not normalize:
-            am = abs(overlap)
+            am = abs(overlap_b)
             psi.factor = am
             if am > 0:
-                psi.A[psi.first] = psi.A[psi.first] * (overlap / am)
+                psi.A[psi.first] = psi.A[psi.first] * (overlap_b / am)
 
         if overlap_tol is not None:
             converged.append(doverlap < overlap_tol)
 
         if Schmidt_tol is not None:
-            max_dS = max(((Schmidt[k] - Schmidt_old[k]).norm() for k in Schmidt.keys()), default=0.)
+            max_dS = max(((Schmidt[k] - Schmidt_old[k]).norm().item() for k in Schmidt.keys()), default=0.)
             Schmidt_old = Schmidt.copy()
             converged.append(max_dS < Schmidt_tol)
 

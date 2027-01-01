@@ -314,7 +314,7 @@ class MpsMpoOBC(_MpsMpoParent):
         self.A[self.pC] = R / nR if nR else R
         self.factor = 1 if normalize else self.factor * nR
 
-    def diagonalize_central_(self, opts_svd, normalize=True) -> Number:
+    def diagonalize_central_(self, opts_svd, normalize=True) -> float:
         r"""
         Perform SVD of the central block C = U @ S @ V, where S contains singular (Schmidt) values,
         with truncation based on ``opts_svd``, see :meth:`yastn.linalg.svd_with_truncation`.
@@ -467,7 +467,7 @@ class MpsMpoOBC(_MpsMpoParent):
                 return False
         return self.pC is None  # True if no central block
 
-    def truncate_(self, to='last', opts_svd=None, normalize=True) -> Number:
+    def truncate_(self, to='last', opts_svd=None, normalize=True) -> float:
         r"""
         Sweep through the MPS/MPO and put it in right/left canonical form
         (``to='first'`` or ``to='last'``, respectively),
@@ -551,7 +551,7 @@ class MpsMpoOBC(_MpsMpoParent):
         AA = Al @ Ar
         return AA.fuse_legs(axes=(0, (1, 3), (2, 4), 5))
 
-    def post_2site_(self, AA, bd, opts_svd) -> Number:
+    def post_2site_(self, AA, bd, opts_svd) -> float:
         r"""
         Unmerge AA tensor into two neighbouring MPS/MPO sites and a central block on the bond ``bd``,
         using :meth:`yastn.linalg.svd_with_truncation` to truncate the bond dimension.

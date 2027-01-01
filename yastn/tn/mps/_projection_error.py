@@ -15,7 +15,6 @@
 # ==============================================================================
 """ Projection error of the time-dependent variational principle (TDVP) for MPS. """
 from __future__ import annotations
-from numbers import Number
 from typing import NamedTuple, Sequence
 
 from ._env import Env
@@ -32,7 +31,7 @@ class ProjectionError_out(NamedTuple):
     eps: float = 0.
     eps_2s: float | None = None
     eps_rest: float | None = None
-    E: Number = 0.
+    E: float | complex = 0.
     variance: float = 0.
     eps2_bonds: Sequence[float] = ()
     eps2: float = 0.
@@ -98,7 +97,8 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
             * ``eps`` 1-site projection error :math:`\epsilon`.
             * ``eps_2s`` its two-site part :math:`\epsilon_{2s}`.
             * ``eps_rest`` the remainder :math:`\epsilon_{\rm rest}`.
-            * ``E`` energy :math:`\langle \psi|H|\psi\rangle` of the normalized state.
+            * ``E`` energy :math:`\langle \psi|H|\psi\rangle` of the normalized state;
+              float, or complex for complex tensors.
             * ``variance`` :math:`\|\phi\|^2`.
             * ``eps2_bonds`` list of the two-site terms :math:`\epsilon_{2s}^2` for consecutive bonds.
             * ``eps2``, ``eps2_2s``, ``eps2_rest`` raw squared values.
@@ -121,7 +121,7 @@ def projection_error(psi, H, two_site=True, norm_method='exact', opts_svd=None) 
     phi = psi.copy()
     phi.canonize_(to='first', normalize=True)
     env = Env(phi, [Hs, phi]).setup_(to='first')
-    E = env.measure(bd=(-1, 0))
+    E = env.measure(bd=(-1, 0)).item()
 
     if norm_method == 'exact':
         variance = _variance_exact(phi, Hs, E)

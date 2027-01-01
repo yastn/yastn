@@ -72,7 +72,7 @@ def svd_with_truncation(a, axes=(0, 1),
                         hermitian=False,
                         mask_f=None,
                         return_discarded=False,
-                        **kwargs) -> tuple['Tensor', 'Tensor', 'Tensor'] | tuple['Tensor', 'Tensor', 'Tensor', Number]:
+                        **kwargs) -> tuple['Tensor', 'Tensor', 'Tensor'] | tuple['Tensor', 'Tensor', 'Tensor', float]:
     r"""
     Split a tensor using an exact singular value decomposition (SVD) into :math:`a = U S V`,
     where the columns of `U` and the rows of `V` form orthonormal bases
@@ -151,6 +151,7 @@ def svd_with_truncation(a, axes=(0, 1),
     return_discarded: bool
         Whether to also return the discarded weight, i.e., the norm of truncated singular values
         divided by the norm of all singular values, :math:`\|S_{\rm discarded}\| / \|S\|`; it is 0 if :math:`\|S\| = 0`.
+        It is a Python float, outside of the autograd graph.
         For a partial SVD (``policy`` other than ``'fullrank'``), it is relative to the computed singular values only.
         The default is ``False``.
 
@@ -175,7 +176,7 @@ def svd_with_truncation(a, axes=(0, 1),
 
     if return_discarded:
         nS = S.norm()
-        discarded = Smask.bitwise_not().apply_mask(S, axes=0).norm() / nS if nS else 0.
+        discarded = (Smask.bitwise_not().apply_mask(S, axes=0).norm() / nS).item() if nS else 0.
 
     U, S, V = Smask.apply_mask(U, S, V, axes=(-1, 0, 0))
     U = U.moveaxis(source=-1, destination=Uaxis)
