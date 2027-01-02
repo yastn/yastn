@@ -89,6 +89,13 @@ class sym_SU2xU1(sym_nonabelian):
     @lru_cache(maxsize=1 << 15)
     def _fusion_paths_cached(cls, spins, target_j):
         """Share spin paths across U(1) sectors, preserving SU(2) path order."""
+        if 3 <= len(spins) <= 32:
+            from ..tensor import _merging
+            if (_merging.get_num_threads_cpp() and target_j < 1 << 63 and max(spins) < 1 << 63
+                    and hasattr(native := _merging._load_swap_native(), 'spin_paths')):
+                paths = native.spin_paths(spins, target_j)
+                if paths is not None:
+                    return paths
         return sym_SU2.fusion_paths(spins, target_j)
 
     @classmethod

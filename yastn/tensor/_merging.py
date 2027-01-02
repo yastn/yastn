@@ -15,6 +15,8 @@
 r""" Support for merging blocks in yastn.Tensor """
 from __future__ import annotations
 
+import os
+import warnings
 from functools import lru_cache
 from math import prod
 from itertools import groupby, product
@@ -24,6 +26,7 @@ from typing import NamedTuple, TYPE_CHECKING
 import numpy as np
 from .._profile import nsys_profile
 from .._cache_registry import register_cache
+from ..sym import sym_SU2, sym_SU2xU1
 
 from ._auxiliary import _struct, _flatten, _clear_axes, _unpack_legs, get_blocks, _product_indices
 from ._auxiliary import find_matching_indices, find_matching_block_keys, get_trimmed_struct, convert_to_tuples_and_slices
@@ -34,7 +37,7 @@ from ._yastnerror import YastnError
 if TYPE_CHECKING:
     from . import Tensor
 
-__all__ = ['fuse_legs', 'unfuse_legs', 'fuse_meta_to_hard', '_Fusion']
+__all__ = ['set_num_threads_cpp', 'get_num_threads_cpp', 'fuse_legs', 'unfuse_legs', 'fuse_meta_to_hard', '_Fusion']
 
 # Streamed fuse/unfuse trades intermediate buffers for block-wise composition,
 # which can severely increase runtime. Keep it disabled in normal execution;
@@ -487,10 +490,31 @@ def _meta_fusion_tree_transpose(sym, struct, order):
             source -= 1
     if len(steps) < 2:
         return tuple(steps)
-    _, combined_order, combined, _ = steps[0]
-    total_terms = sum(len(step[2]) for step in steps)
+    tables = tuple(step[2] for step in steps)
+    total_terms = sum(map(len, tables))
     budget = min(65536, total_terms)
-    for _, next_order, next_meta, _ in steps[1:]:
+    # Older builds may support only the adjacent-swap planner. Bound native
+    # input copies as well as products. Keep the Python path for oversized maps.
+    if (_SWAP_THREADS and sym is sym_SU2xU1 and total_terms >= 128
+            and max(map(len, tables)) <= 4 * budget
+            and (native := _load_swap_native()) is not None and hasattr(native, 'compose')):
+        combined = native.compose(tables, budget, _SWAP_THREADS)
+    else:
+        combined = _compose_swap_metadata_python(tables, budget)
+    if combined is None:
+        return tuple(steps)
+    combined_order = steps[0][1]
+    for _, next_order, _, _ in steps[1:]:
+        combined_order = tuple(combined_order[i] for i in next_order)
+    old_work = sum(prod(record[2]) for step in steps for record in step[2])
+    if sum(prod(record[2]) for record in combined) >= old_work:
+        return tuple(steps)
+    return ((steps[-1][0], combined_order, combined, steps[-1][3]),)
+
+
+def _compose_swap_metadata_python(tables, budget):
+    combined = tables[0]
+    for next_meta in tables[1:]:
         incoming = {}
         for destination, source, shape, coefficient in combined:
             incoming.setdefault(destination, []).append((source, shape, coefficient))
@@ -499,7 +523,7 @@ def _meta_fusion_tree_transpose(sym, struct, order):
             for source, shape, left in incoming.get(middle, ()):
                 products += 1
                 if products > 4 * budget:
-                    return tuple(steps)
+                    return None
                 key = (destination, source)
                 if key in merged:
                     old_shape, value = merged[key]
@@ -507,15 +531,11 @@ def _meta_fusion_tree_transpose(sym, struct, order):
                 else:
                     merged[key] = (shape, left * right)
                     if len(merged) > budget:
-                        return tuple(steps)
+                        return None
         combined = tuple((destination, source, shape, coefficient)
                          for (destination, source), (shape, coefficient) in merged.items()
                          if coefficient != 0.)
-        combined_order = tuple(combined_order[i] for i in next_order)
-    old_work = sum(prod(record[2]) for step in steps for record in step[2])
-    if sum(prod(record[2]) for record in combined) >= old_work:
-        return tuple(steps)
-    return ((steps[-1][0], combined_order, combined, steps[-1][3]),)
+    return combined
 
 
 @register_cache(key='split_channel')
@@ -541,7 +561,6 @@ def _adjacent_swap_u1_cached(x, left, right, z, y, yp):
     if (y[1] != x[1] + left[1] or yp[1] != x[1] + right[1]
             or z[1] != x[1] + left[1] + right[1]):
         return 0.0
-    from ..sym import sym_SU2
     return _adjacent_swap_coefficient_cached(
         sym_SU2, (x[0],), (left[0],), (right[0],), (z[0],), (y[0],), (yp[0],))
 
@@ -569,6 +588,69 @@ def _oriented_block_charges(sym, flat_charges, signs):
                  for t, s in zip(per_leg, signs))
 
 
+# YASTN_SWAP_THREADS is the original name used in Slurm scripts.
+@lru_cache(maxsize=1)
+def _load_swap_native():
+    try:
+        from . import _swap_native
+    except (ImportError, OSError):
+        return None
+    return _swap_native
+
+
+def _cpp_threads(requested):
+    if requested is not None:
+        if (isinstance(requested, bool) or not isinstance(requested, (int, np.integer))
+                or not 0 <= requested <= 1024):
+            raise ValueError("Expected a C++ thread count between 0 and 1024")
+        if requested == 0:
+            return 0
+    native = _load_swap_native()
+    if native is None:
+        if requested is not None:
+            warnings.warn("Native fusion extension unavailable, using Python", RuntimeWarning, stacklevel=3)
+        return 0
+    if requested is None:
+        return 1
+    if requested > 1 and not getattr(native, 'openmp', False):
+        warnings.warn("Native extension built without OpenMP, using one thread", RuntimeWarning, stacklevel=3)
+        return 1
+    return int(requested)
+
+
+def _initial_cpp_threads():
+    for key in ("YASTN_CPP_THREADS", "YASTN_SWAP_THREADS"):
+        if key in os.environ:
+            try:
+                return _cpp_threads(int(os.environ[key]))
+            except ValueError as exc:
+                raise ValueError(f"{key} must be an integer between 0 and 1024") from exc
+    return _cpp_threads(None)
+
+
+_SWAP_THREADS = _initial_cpp_threads()
+
+
+def set_num_threads_cpp(threads):
+    """Set the process-wide SU2xU1 C++ planner thread limit for future cache misses.
+
+    Call before starting workers. Zero selects Python, one selects serial C++,
+    and larger values allow OpenMP on large tables. Missing extensions fall back
+    to Python. Existing metadata, backend thread pools and BLAS are unchanged.
+    """
+    global _SWAP_THREADS
+    _SWAP_THREADS = _cpp_threads(threads)
+
+
+def get_num_threads_cpp():
+    """Return the effective thread limit for native fusion planning, or 0 for Python."""
+    return _SWAP_THREADS
+
+
+def _swap_spin_coefficient(x, left, right, z, y, yp):
+    return _adjacent_swap_coefficient_cached(sym_SU2, (x,), (left,), (right,), (z,), (y,), (yp,))
+
+
 @register_cache(key='fusion_tree_adjacent_swap')
 @lru_cache(maxsize=1024)
 def _meta_swap_adjacent_fusion_leaves(sym, struct, position):
@@ -583,6 +665,18 @@ def _meta_swap_adjacent_fusion_leaves(sym, struct, position):
     legs_new = tuple(struct.legs[i] for i in order)
     struct_new = struct.replace(legs=legs_new, channels=(), mask=None)
     bl_new = get_blocks(sym, struct_new)
+
+    # Small tables rarely amortize the call and input conversion.
+    if (_SWAP_THREADS and sym is sym_SU2xU1 and bl_new.nblocks >= 32
+            and hasattr(native := _load_swap_native(), 'plan')):
+        trivial = ndim == 2 and struct.legs[0].s != struct.legs[1].s
+        meta, keep, offset = native.plan(
+            bl_old.t, bl_old.channels, bl_new.t, bl_new.channels,
+            bl_old.slc, bl_old.D, bl_new.slc, position, struct.n[0], trivial,
+            _swap_spin_coefficient, _SWAP_THREADS)
+        if len(keep) != bl_new.nblocks:
+            struct_new = struct_new.mask_from_ind(bl_new.nblocks, keep)
+        return struct_new, order, meta, offset
 
     # A swap only mixes one intermediate channel. Index by all unchanged
     # channels so large fusion spaces do not require a quadratic scan.
@@ -663,6 +757,11 @@ def _swap_adjacent_fusion_leaves(a, position):
     return _apply_recoupling(a, *_meta_swap_adjacent_fusion_leaves(a.config.sym, a.struct, position))
 
 
+def _f_move_spin_coefficient(a, b, c, total, ab, bc):
+    return (sym_SU2.f_symbol((a,), (b,), (c,), (total,), (ab,), (bc,))
+            * sym_SU2.braiding_phase((bc,), (a,), (total,)))
+
+
 @register_cache(key='fusion_tree_f_move')
 @lru_cache(maxsize=1024)
 def _meta_f_move_12_to_23(sym, struct, order):
@@ -681,6 +780,14 @@ def _meta_f_move_12_to_23(sym, struct, order):
     legs_new = tuple(struct.legs[i] for i in order)
     struct_new = struct.replace(legs=legs_new, channels=(), mask=None)
     bl_new = get_blocks(sym, struct_new)
+    if (_SWAP_THREADS and sym is sym_SU2xU1 and bl_new.nblocks >= 32
+            and order == (1, 2, 0) + tuple(range(3, ndim))
+            and hasattr(native := _load_swap_native(), 'f_move')):
+        result = native.f_move(bl_old.t, bl_old.channels, bl_new.t, bl_new.channels,
+                               bl_old.slc, bl_old.D, bl_new.slc, 1, struct.n[0], False,
+                               _f_move_spin_coefficient, _SWAP_THREADS)
+        if result:
+            return struct_new, order, result[0], result[2]
     inverse = tuple(np.argsort(order))
     old_keys = {tuple(charges.reshape(-1).tolist()) for charges in bl_old.t}
     keep = np.fromiter(
@@ -846,6 +953,50 @@ def _meta_fuse_hard(sym, struct, axes, legs_sub=None, connector_first=True, lazy
     struct_new = get_trimmed_struct(sym, struct_new)
     bl_new = get_blocks(sym, struct_new)
 
+    ndimo = len(struct.legs)
+    ndimn = len(struct_new.legs)
+    rows = None
+    if (canonical_prefix and sym is sym_SU2xU1 and _SWAP_THREADS and st.nblocks >= 32
+            and hasattr(native := _load_swap_native(), 'prefix')):
+        # Only the fused leg has non-trivial decomposition slices. Preserve
+        # channel labels even for identical physical charges and dimensions.
+        records = [(*te, *rec.t, *rec.channel, *rec.Dslc, rec.Dprod)
+                   for te, group in zip(lls[0].t, lls[0].dec) for rec in group]
+        if records:
+            rows = native.prefix(st.t, st.channels, st.D, np.ascontiguousarray(slc), teff,
+                                 bl_new.t, bl_new.channels, np.asarray(records, dtype=np.int64),
+                                 s_eff[0], _SWAP_THREADS)
+    if rows is None:
+        rows = _fusion_rows_python(sym, struct, axes, st, slc, teff, lls, s_eff, struct_new, bl_new)
+    meta, ind = rows
+    ind_u, inv_c = np.unique(ind, return_inverse=True)
+
+    if lazy_threshold and bl_new.nblocks and len(ind_u) / bl_new.nblocks < lazy_threshold:
+        struct_new = struct_new.mask_from_ind(bl_new.nblocks, ind_u)
+        bl_new = get_blocks(sym, struct_new)
+        slc_new = bl_new.slc
+        D_new = bl_new.D
+    else:
+        slc_new = bl_new.slc[ind_u]
+        D_new = bl_new.D[ind_u]
+
+
+    meta = np.column_stack([slc_new[inv_c], D_new[inv_c], meta])
+
+    meta_dt = np.dtype([
+        ('sln', np.int64, (2,)),
+        ('Dn',  np.int64, (ndimn,)),
+        ('slo', np.int64, (2,)),
+        ('Do',  np.int64, (ndimo,)),
+        ('ssln', np.int64, (ndimn, 2)),
+        ('Dns', np.int64, (ndimn,))])
+    meta = meta.view(meta_dt).reshape(-1)
+    meta = convert_to_tuples_and_slices(meta)
+    return meta, bl_new.size, struct_new, legs_old
+
+
+def _fusion_rows_python(sym, struct, axes, st, slc, teff, lls, s_eff, struct_new, bl_new):
+    is_abelian = getattr(sym, 'IS_ABELIAN', True)
     teff_split = list(tuple(map(tuple, x)) for x in teff.tolist())
     if len(axes) > 0:
         told_split = list(zip(*[st.t[:, axs, :].reshape(st.nblocks, len(axs) * sym.NSYM).tolist() for axs in axes]))
@@ -938,30 +1089,7 @@ def _meta_fuse_hard(sym, struct, axes, legs_sub=None, connector_first=True, lazy
     else:
         ind = find_matching_block_keys(bl_new.t, bl_new.channels,
                                        tnew, tuple(cnew), both=False)
-    ind_u, inv_c = np.unique(ind, return_inverse=True)
-
-    if lazy_threshold and bl_new.nblocks and len(ind_u) / bl_new.nblocks < lazy_threshold:
-        struct_new = struct_new.mask_from_ind(bl_new.nblocks, ind_u)
-        bl_new = get_blocks(sym, struct_new)
-        slc_new = bl_new.slc
-        D_new = bl_new.D
-    else:
-        slc_new = bl_new.slc[ind_u]
-        D_new = bl_new.D[ind_u]
-
-
-    meta = np.column_stack([slc_new[inv_c], D_new[inv_c], meta])
-
-    meta_dt = np.dtype([
-        ('sln', np.int64, (2,)),
-        ('Dn',  np.int64, (ndimn,)),
-        ('slo', np.int64, (2,)),
-        ('Do',  np.int64, (ndimo,)),
-        ('ssln', np.int64, (ndimn, 2)),
-        ('Dns', np.int64, (ndimn,))])
-    meta = meta.view(meta_dt).reshape(-1)
-    meta = convert_to_tuples_and_slices(meta)
-    return meta, bl_new.size, struct_new, legs_old
+    return meta, ind
 
 
 def fuse_meta_to_hard(a):

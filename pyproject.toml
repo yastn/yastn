@@ -32,7 +32,11 @@ dynamic = ["version"]
 include = ["yastn*"]
 exclude = ["docs*", "tests*", "experimental*"]
 
+[tool.setuptools.package-data]
+"yastn.tensor" = ["_swap_native.cpp", "_swap_composition.hpp", "_fusion_paths.hpp", "_fusion_prefix.hpp"]
+
 [project.optional-dependencies]
+fusion = ["pybind11>=2.12"]
 test = ["pytest", "pytest-cov", "pytest-randomly", "numpy!=2.4.5", "pytest-xdist"]
 docbuild = ["sphinx", "sphinxcontrib-napoleon", "pydata-sphinx-theme", "graphviz", ]
 torch = ["torch>=2.10"]

@@ -330,7 +330,16 @@ def _su2xu1_topology(tblocks, iblocks, taxes, saxes, n):
     # Bound temporary Python lists even for large external-sector products.
     lookup = sym._signed_fusion_paths_cached
     counts, channels = [], []
+    from . import _merging
+    threads = _merging.get_num_threads_cpp()
+    native = _merging._load_swap_native() if threads and len(taxes) >= 3 and len(iblocks) >= 32 else None
     for start in range(0, len(iblocks), 4096):
+        if hasattr(native, 'topology') and all(abs(x) < (1 << 63) for x in target):
+            batch = native.topology(tblocks[start:start + 4096], tuple(map(int, signs)), *target, threads)
+            if batch is not None:
+                counts.extend(batch[0])
+                channels.extend(map(intern_channel_row, batch[1]))
+                continue
         for coords in iblocks[start:start + 4096].tolist():
             paths = lookup(tuple(leg[i] for leg, i in zip(oriented, coords)), target)
             counts.append(len(paths))

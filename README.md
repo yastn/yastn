@@ -51,6 +51,22 @@ pip install .
 or just clone and add YASTN root to your Python import path to successfully ``import yastn``
 (see `pyproject.toml` for dependencies).
 
+For optional SU2xU1 fusion-tree acceleration, use a C++17 compiler and a
+writable virtual environment. From the source checkout run
+
+```sh
+python -m pip install -e ".[fusion]"
+python -m yastn.build_fusion --openmp
+YASTN_CPP_THREADS=2 python simulation.py
+```
+
+Omit `--openmp` for a serial build. New processes default to one thread
+with a working extension or Python otherwise. Use `yastn.set_num_threads_cpp(0)`
+to force Python or `yastn.set_num_threads_cpp(2)` to request two threads.
+Check `yastn.get_num_threads_cpp()` for the effective limit. The older
+`YASTN_SWAP_THREADS` variable is supported. See [fusion planners](experimental/swap_native.md)
+for regular installs, platform requirements and fallback behavior.
+
 To enable `cuTensor`-accelerated backend, get `TAPP_torch` via git
 ```
 git submodule update --init --recursive
