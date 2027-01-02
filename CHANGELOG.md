@@ -6,6 +6,9 @@
 - CTMRG: new option `predict_k_block`. With a partial SVD `policy`, the number of singular values computed by the workers in each block is, by default, predicted
   from the previous projectors, as without workers; use `predict_k_block=False` to have it fixed by `k_block`.
 - `yastn.linalg.svd_with_truncation` warns if `largest_gap` is used with a partial SVD `policy`; use `eps_multiplet` there.
+- `yastn.linalg.svd`: new argument `svd_devices` distributes SVDs of blocks over several devices, for the torch backend and `policy='fullrank'`.
+- `contract_with_unroll` with a single device in `devices`, different from the device of the tensors, returns the result on the device of the tensors also if an index is sliced.
+- Distributed CTMRG and `contract_with_unroll`: fixed wrong results for complex torch tensors that are lazy conjugate views, e.g., obtained with `conj()`.
 
 
 28-12-2026

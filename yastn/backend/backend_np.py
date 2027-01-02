@@ -80,6 +80,10 @@ def detach_(x):  # pragma: no cover
     return x
 
 
+def resolve_lazy(x):  # pragma: no cover
+    return x
+
+
 def clone(x):
     return x.copy()
 

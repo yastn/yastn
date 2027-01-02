@@ -55,7 +55,7 @@ TOL_AD = 1e-7
 # --------------------------------------------------------------------------- #
 # Network + per-case builders (identical on every rank given a fixed seed).
 # --------------------------------------------------------------------------- #
-def _build(cfg, fuse=None, dtypes=('float64', 'float64', 'float64'), seed=1234):
+def _build(cfg, fuse=None, dtypes=('float64', 'float64', 'float64'), conj_view=False, seed=1234):
     import torch
     import yastn
     torch.manual_seed(seed)
@@ -64,7 +64,10 @@ def _build(cfg, fuse=None, dtypes=('float64', 'float64', 'float64'), seed=1234):
     leg_k = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
     leg_l = yastn.Leg(cfg, s=1, t=(0, 1), D=(3, 2))
     A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()], n=0, dtype=dtypes[0])
-    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0, dtype=dtypes[1])
+    if conj_view:  # same legs, data held as a lazy conjugate view (torch's conj bit)
+        B = yastn.rand(config=cfg, legs=[leg_j.conj(), leg_k], n=0, dtype=dtypes[1]).conj()
+    else:
+        B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()], n=0, dtype=dtypes[1])
     C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj()], n=0, dtype=dtypes[2])
     if fuse is not None:  # output leg 'l' is a fusion of two legs
         C = yastn.rand(config=cfg, legs=[leg_k, leg_l.conj(), leg_l.conj()], n=0, dtype=dtypes[2])
@@ -94,6 +97,7 @@ def _unroll_mixed(legs):
 
 _REAL = ('float64', 'float64', 'float64')
 _REAL_COMPLEX = ('float64', 'complex128', 'float64')
+_COMPLEX = ('complex128', 'complex128', 'complex128')
 
 _CASES = [
     ("single-key (contracted 'j')", _unroll_contracted, None, _REAL),
@@ -104,6 +108,8 @@ _CASES = [
     # with 4 ranks, some have no combination of slices to contract
     ("single-key, real and complex inputs", _unroll_contracted, None, _REAL_COMPLEX),
     ("multi-key, real and complex inputs", _unroll_output, None, _REAL_COMPLEX),
+    # a complex input held as a lazy conjugate view; collectives read raw storage, ignoring the flag
+    ("mixed, conjugate-view input", _unroll_mixed, None, _COMPLEX, True),
 ]
 
 
@@ -114,9 +120,9 @@ def _contract(A, B, C, unroll, path, **kw):
         unroll=unroll, optimize=path, **kw)
 
 
-def _forward_diff(cfg, spec, fuse, dtypes):
+def _forward_diff(cfg, spec, fuse, dtypes, conj_view=False):
     import yastn
-    (A, B, C), legs = _build(cfg, fuse, dtypes)
+    (A, B, C), legs = _build(cfg, fuse, dtypes, conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     unroll = spec(legs)
@@ -128,10 +134,10 @@ def _forward_diff(cfg, spec, fuse, dtypes):
     return float(yastn.norm(distrib - serial))
 
 
-def _backward_diff(cfg, spec, fuse, dtypes):
+def _backward_diff(cfg, spec, fuse, dtypes, conj_view=False):
     import yastn
     # serial reference
-    (A, B, C), legs = _build(cfg, fuse, dtypes)
+    (A, B, C), legs = _build(cfg, fuse, dtypes, conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     for t in (A, B, C):
@@ -140,7 +146,7 @@ def _backward_diff(cfg, spec, fuse, dtypes):
     ref_grads = [A.grad(), B.grad(), C.grad()]
 
     # distributed
-    (A2, B2, C2), legs2 = _build(cfg, fuse, dtypes)
+    (A2, B2, C2), legs2 = _build(cfg, fuse, dtypes, conj_view)
     for t in (A2, B2, C2):
         t.requires_grad_(True)
     _contract(A2, B2, C2, spec(legs2), path, distributed=True).norm().backward()
@@ -170,12 +176,12 @@ def _backward_diff_without_blocks(cfg):
     return max(float(yastn.norm(g - r)) for g, r in zip(*grads))
 
 
-def _traced_mismatch(cfg, spec, fuse, dtypes):
+def _traced_mismatch(cfg, spec, fuse, dtypes, conj_view=False):
     """FLOP tracing with distributed=True: every rank must report the serial count of the
     whole contraction (each rank counts its bin, the counts are summed) and the serial
     output struct and dtype, with empty data. Returns a description of the mismatch, or ''."""
     import yastn
-    (A, B, C), legs = _build(cfg, fuse, dtypes)
+    (A, B, C), legs = _build(cfg, fuse, dtypes, conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     with yastn.trace_flops() as ref:

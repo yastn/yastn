@@ -54,8 +54,8 @@ def check_multidev(subscripts, *tensors, swap=None, **kwargs):
     Test contract_with_unroll and its gradients against einsum for the same network, e.g., 'ij,jk->ik'.
     Cost function is linear in the result, with random coefficients, so it is sensitive to the order of elements.
     """
-    refs = [x.clone() for x in tensors]
-    tensors = [x.clone() for x in tensors]
+    refs = [x.detach() for x in tensors]  # detach() keeps lazy conjugate views, unlike clone()
+    tensors = [x.detach() for x in tensors]
     for x in refs + tensors:
         x.requires_grad_(True)
 
@@ -71,8 +71,8 @@ def check_multidev(subscripts, *tensors, swap=None, **kwargs):
     assert (result - expected).norm() < tol
 
     w = yastn.rand_like(expected.detach())
-    yastn.vdot(w, result).backward()
-    yastn.vdot(w, expected).backward()
+    yastn.vdot(result, w).real.backward()  # conj() of the result gives its gradient as a lazy view
+    yastn.vdot(expected, w).real.backward()
     for x, ref in zip(tensors, refs):
         assert ref.grad().norm() > tol
         assert (x.grad() - ref.grad()).norm() < tol
@@ -158,6 +158,64 @@ def test_backward_multidev_partial_without_blocks(config_kwargs, devices, worker
     C = yastn.rand(config=cfg, legs=[leg.conj(), leg.conj()])
     D = yastn.rand(config=cfg, legs=[leg_u.conj(), leg])
     check_multidev('uij,jk,ki,up->p', A, B, C, D, unroll={'u': 1}, devices=devices, mp_workers_per_device=workers)
+
+
+@multidev_test
+@pytest.mark.parametrize("checkpoint_loop", [False, True])
+def test_multidev_conj_view_input(config_kwargs, devices, checkpoint_loop):
+    """
+    Complex input that is a lazy conjugate view, as conj() in the torch backend.
+    Sharing a tensor with a worker process keeps only its storage, so the view has to be resolved before it is sent,
+    in the forward and backward.
+    """
+    cfg = yastn.make_config(sym='U1', **{**config_kwargs, 'default_dtype': 'complex128'})
+    leg_i, leg_j, leg_k = (yastn.Leg(cfg, s=1, t=(0, 1), D=(D, D)) for D in (4, 3, 2))
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()])
+    B = yastn.rand(config=cfg, legs=[leg_j.conj(), leg_k]).conj()
+    assert B.detach()._data.is_conj()
+    for unroll in ({'i': yastn.make_sliced_legs(leg_i)}, {'j': yastn.make_sliced_legs(leg_j)}):
+        check_multidev('ij,jk->ik', A, B, unroll=unroll,
+                       devices=devices, mp_workers_per_device=1, checkpoint_loop=checkpoint_loop)
+
+
+# devices=[X] with one worker and X not the inputs' device: contracted on X
+#     and returned on the inputs' device, value and gradients as serial.
+#     cuTENSOR launches on the current device, so under torch_cutensor every
+#     kernel (forward, backward, checkpoint replay) must see its operands'
+#     device as the current one.
+@multidev_test
+@pytest.mark.parametrize("checkpoint_loop", [False, True])
+def test_single_device_other_than_inputs(config_kwargs, devices, checkpoint_loop, monkeypatch):
+    import torch
+    cfg = yastn.make_config(sym='U1', **config_kwargs)
+
+    launches = []  # per cuTENSOR kernel launch: was the operands' device current?
+    if cfg.backend.BACKEND_ID == 'torch_cutensor':
+        class _Spy:
+            def __init__(self, op):
+                self.op = op
+            def __call__(self, *args, **kwargs):
+                launches.append(torch.cuda.current_device() == args[0].device.index)
+                return self.op(*args, **kwargs)
+            @property
+            def default(self):
+                return self
+        ns = torch.ops.tapp_torch
+        for name in ('tensordot', 'tensordot_bs', 'tensordot_bs_v2',
+                     'tensor_product', 'tensor_product_bs', 'tensor_product_bs_v2'):
+            monkeypatch.setattr(ns, name, _Spy(getattr(ns, name)))
+
+    leg_i, leg_j, leg_k = (yastn.Leg(cfg, s=1, t=(0, 1), D=(D, D)) for D in (4, 3, 2))
+    A = yastn.rand(config=cfg, legs=[leg_i, leg_j.conj()])
+    B = yastn.rand(config=cfg, legs=[leg_j, leg_k.conj()])
+    other = next((d for d in devices if d != A.device), None)  # --device can be 'cuda', A.device is 'cuda:0'
+    if other is None:
+        pytest.skip("needs a device in --devices other than --device")
+
+    check_multidev('ij,jk->ik', A, B, unroll={'i': yastn.make_sliced_legs(leg_i)},
+                   devices=[other], mp_workers_per_device=1, checkpoint_loop=checkpoint_loop)
+    if cfg.backend.BACKEND_ID == 'torch_cutensor':
+        assert launches and all(launches), f"{launches.count(False)}/{len(launches)} launches off-device"
 
 
 if __name__ == '__main__':

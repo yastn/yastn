@@ -578,7 +578,6 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 group=distributed_group, per_combo_path=per_combo_path,
                 combo_path_kwargs=combo_path_kwargs, oom_retry=oom_retry)
 
-    _restore_device = None
     if devices is not None and _combo_indices is None and not _return_partials:
         if not isinstance(devices, (list, tuple)):
             devices = [devices]
@@ -601,9 +600,11 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 new_args = list(args)
                 for i in range(0, 2 * (len(args) // 2), 2):
                     new_args[i] = new_args[i].to(devices[0])
-                args = tuple(new_args)
-                _restore_device = _orig_device
-                devices = None
+                result = _contract_with_sliced_unroll(
+                    *new_args, unroll=unroll, optimize=optimize, checkpoint_loop=checkpoint_loop,
+                    swap=swap, per_combo_path=per_combo_path, combo_path_kwargs=combo_path_kwargs,
+                    oom_retry=oom_retry)
+                return result if result is None else result.to(_orig_device)
             else:
                 if active_flop_tracer() is not None:  # workers would run the real contraction and report no FLOPs
                     raise YastnError(f"FLOP tracing (yastn.trace_flops) does not support multiprocessing ({devices=}). "
@@ -861,19 +862,13 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 output_pos_partials[opk] = _contract_single_combo(tensors, sl_map)
 
     if not output_unroll_info:
-        result = output_pos_partials.get((), None)
-        if result is not None and _restore_device is not None:
-            result = result.to(_restore_device)
-        return result
+        return output_pos_partials.get((), None)
 
     # Assemble: output-unrolled axes are blocked; all others are common_legs.
     blocked_axes = sorted(output_unroll_info.keys())
     ndim_out = next(iter(output_pos_partials.values())).ndim
     common_legs_axes = [ax for ax in range(ndim_out) if ax not in blocked_axes]
-    result = _block_partials(output_pos_partials, common_legs_axes)
-    if _restore_device is not None:
-        result = result.to(_restore_device)
-    return result
+    return _block_partials(output_pos_partials, common_legs_axes)
 
 
 def _block_partials(partials, common_legs):

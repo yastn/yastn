@@ -228,5 +228,34 @@ def run_block_embed_fuse(a, b):
     assert all(pytest.approx(x, rel=tol) == vamb[0] for x in vamb)
 
 
+def test_block_many_small_blocks(config_kwargs, monkeypatch):
+    """ torch: block() of lazily transposed pieces with many small blocks; index-scatter path == per-block loop. """
+    if config_kwargs['backend'] != 'torch':
+        pytest.skip("torch backend dispatch")
+    import torch
+    import yastn.backend.backend_torch as bt
+    config = yastn.make_config(sym='U1xU1', **config_kwargs)
+    ts = [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+    l1 = yastn.Leg(config, s=1, t=ts, D=[1, 2] * 4 + [1])
+    l2 = yastn.Leg(config, s=-1, t=ts, D=[2, 1] * 4 + [2])
+    lp = yastn.Leg(config, s=1, t=ts[:-2], D=[1] * 7)  # pieces miss some sectors -> zero blocks in the result
+    pieces = {}
+    for k, dtype in enumerate(['float64', 'complex128', 'complex128']):
+        pieces[(k,)] = yastn.rand(config, legs=[l1, lp, l2.conj(), l2], dtype=dtype).transpose(axes=(1, 3, 0, 2))
+
+    def run(thresh, tile):
+        monkeypatch.setattr(bt, '_BLOCK_SCATTER_THRESH', {'cpu': thresh, 'cuda': thresh})
+        monkeypatch.setattr(bt, '_BLOCK_SCATTER_TILE', tile)
+        def f(*datas):
+            return yastn.block({k: a._replace(data=d) for (k, a), d in zip(pieces.items(), datas)},
+                               common_legs=(1, 2, 3))._data
+        out, vjp = torch.func.vjp(f, *[a._data for a in pieces.values()])  # as in the gradient of a CTMRG fixed point
+        return out, *vjp(out)
+
+    res_loop = run((10 ** 9, 0), 1 << 24)
+    res_scatter = run((0, 10 ** 9), 7)  # small tile: chunks split blocks
+    assert all(torch.equal(x, y) for x, y in zip(res_loop, res_scatter))
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])
