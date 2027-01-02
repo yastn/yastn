@@ -170,6 +170,29 @@ def _backward_diff_without_blocks(cfg):
     return max(float(yastn.norm(g - r)) for g, r in zip(*grads))
 
 
+def _traced_mismatch(cfg, spec, fuse, dtypes):
+    """FLOP tracing with distributed=True: every rank must report the serial count of the
+    whole contraction (each rank counts its bin, the counts are summed) and the serial
+    output struct and dtype, with empty data. Returns a description of the mismatch, or ''."""
+    import yastn
+    (A, B, C), legs = _build(cfg, fuse, dtypes)
+    path, _ = yastn.get_contraction_path(
+        A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
+    with yastn.trace_flops() as ref:
+        serial = _contract(A, B, C, spec(legs), path, devices=None)
+    with yastn.trace_flops() as tr:
+        distrib = _contract(A, B, C, spec(legs), path, distributed=True)
+    if (tr.gemm, tr.sum) != (ref.gemm, ref.sum) or ref.gemm == 0:
+        return f"counts {(tr.gemm, tr.sum)} != serial {(ref.gemm, ref.sum)}"
+    if distrib.struct != serial.struct:
+        return "struct differs from serial"
+    if distrib.yastn_dtype != serial.yastn_dtype:
+        return "dtype differs from serial"
+    if distrib.config.backend.get_size(distrib.data) != 0:
+        return "data not empty"
+    return ""
+
+
 # --------------------------------------------------------------------------- #
 # SPMD entry point (run under torchrun).
 # --------------------------------------------------------------------------- #
@@ -219,6 +242,20 @@ def _run_spmd():
         except Exception as e:  # noqa: BLE001
             import traceback
             failures.append(f"[{label}] EXCEPTION: {e}\n{traceback.format_exc()}")
+
+    # FLOP tracing across ranks (lazy 0: counted from charge histograms)
+    cfg0 = yastn.make_config(sym='U1', backend='torch', default_device=device,
+                             default_dtype='float64', tensordot_policy='no_fusion', lazy_threshold=0)
+    for label, *case in _CASES:
+        try:
+            msg = _traced_mismatch(cfg0, *case)
+            if msg:
+                failures.append(f"[{label}] traced: {msg}")
+            if rank == 0:
+                print(f"rank0 {label}: traced FLOPs checked", flush=True)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            failures.append(f"[{label}] EXCEPTION (traced): {e}\n{traceback.format_exc()}")
 
     n_fail = torch.tensor([len(failures)], dtype=torch.int64, device=reduce_dev)
     dist.all_reduce(n_fail, op=dist.ReduceOp.SUM)

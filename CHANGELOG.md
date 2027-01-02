@@ -1,5 +1,6 @@
 29-12-2026
 - `gaussian_leg`, and thus `random_mps` and `random_mpo`, uses cyclic distance between charges for `Z3`; charges 1 and 2 are now equally distant from 0.
+- `trace_flops` supports `contract_with_unroll(distributed=True)`; FLOPs are summed across ranks. For `lazy_threshold=0`, FLOPs are counted without listing pairs of blocks.
 
 
 28-12-2026
