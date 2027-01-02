@@ -154,7 +154,7 @@ class _Remainders:
             yield self.actions[act], actions == act
 
 
-def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
+def generate_mpo(I, terms=None, opts_svd=None, N=None, triangular=False) -> MpsMpoOBC:
     r"""
     Generate MPO provided a list of :class:`Hterm`\-s and identity operator ``I``.
 
@@ -192,6 +192,24 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
     N : int | None
         Number of MPO sites.
         If identity MPO is provided, it is overridden by ``I.N``.
+    triangular : bool
+        If ``True``, MPO tensors have a block-triangular form, used, e.g., to construct MPOs for time evolution,
+
+        .. math::
+            \begin{pmatrix} 1 & C & D \\ 0 & A & B \\ 0 & 0 & 1 \end{pmatrix},
+
+        where rows and columns correspond to the left and right virtual legs, and :math:`1` is the local identity operator.
+        The first state at each bond means that no operator has been applied yet, and the last one that all operators have been applied.
+        They have, respectively, index 0 and -1 in the sector of zero charge, and are present at all bonds inside the chain.
+        The first MPO tensor is the first row, and the last one is the last column. No structure is imposed on :math:`A`.
+        The identities and zeros are exact, also for a truncated MPO.
+
+        It requires terms with zero total charge. Bond dimensions might be slightly larger than for ``triangular=False``.
+        The two states are not a part of the SVD: ``D_total`` in ``opts_svd`` includes them, and has to be at least 2;
+        ``tol`` is relative to the largest singular value of the terms that cross the bond; other options apply only to those terms.
+        Amplitudes smaller than ``1e-13`` of the largest one are neglected.
+        The form is lost in later changes of gauge, e.g., in :meth:`canonize_<yastn.tn.mps.MpsMpoOBC.canonize_>`
+        and :meth:`truncate_<yastn.tn.mps.MpsMpoOBC.truncate_>`. The default is ``False``.
 
     Returns
     -------
@@ -200,6 +218,8 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
     """
 
     terms = [] if terms is None else list(terms)
+    if not terms and triangular:
+        terms = [Hterm()]  # identity
     if not terms:
         return I.copy() if isinstance(I, MpsMpoOBC) else product_mpo(I, N)
 
@@ -220,9 +240,15 @@ def generate_mpo(I, terms=None, opts_svd=None, N=None) -> MpsMpoOBC:
 
     local_ops = _LocalOps(unique_ops)
     amplitudes, remainders, zero_term = _parse_terms(terms, local_ops, Iind, N)
+    opts_svd = {'tol': 1e-13} if opts_svd is None else opts_svd
+
+    if triangular:
+        if local_ops.sym.add_charges(*(unique_ops[op].n for op in zero_term.values())) != local_ops.sym.zero():
+            raise YastnError("generate_mpo: triangular=True requires terms with zero total charge.")
+        return _triangular_sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd)
 
     if len(amplitudes) > 1:
-        O = _sum_of_terms(amplitudes, remainders, local_ops, Iind, {'tol': 1e-13} if opts_svd is None else opts_svd)
+        O = _sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd)
         if O is not None:
             return O
     elif len(amplitudes) == 1:  # is a product state
@@ -304,6 +330,61 @@ def _product_term(amplitude, sites_ops, local_ops, Iind) -> MpsMpoOBC:
     return O
 
 
+def _sort_terms(amplitudes, remainders, N) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """ Arrays with nodes of all terms ordered by their first site, and their amplitudes. Those starting at site n are in slice(first[n], first[n + 1]). """
+    nodes = sorted(amplitudes, key=lambda node: remainders.site[node])
+    amps = [amplitudes[node] for node in nodes]
+    amps = [amp.item() if hasattr(amp, 'item') else amp for amp in amps]
+    is_complex = any(isinstance(amp, numbers.Complex) and not isinstance(amp, numbers.Real) for amp in amps)
+    nodes, amps = np.array(nodes, dtype=np.int64), np.array(amps, dtype=np.complex128 if is_complex else np.float64)
+    remainders.to_numpy()
+    first = np.searchsorted(remainders.site[nodes], np.arange(N + 1))
+    return nodes, amps, first
+
+
+def _transfer_started(n, columns, remainders, Iop) -> list:
+    r"""
+    Transfer of coefficients of the terms that started before site ``n`` to the next bond, as a list of ``(tl, (op, tr), old, new, amp)``.
+
+    Column ``old`` (positions in ``columns[tl]``) of J, times ``amp``, contributes to column ``new`` (nodes) after acting with ``op``.
+    Negative numbers in ``columns`` do not refer to nodes, and are skipped.
+    """
+    transfer = []
+    for tl, cols in columns.items():
+        later = (remainders.site[cols] > n) & (cols >= 0)
+        if later.any():
+            transfer.append((tl, (Iop, tl), np.flatnonzero(later), cols[later], None))
+        now = np.flatnonzero((remainders.site[cols] == n) & (cols >= 0))
+        for act, mask in remainders.split(cols[now]):
+            transfer.append((tl, act, now[mask], remainders.nxt[cols[now[mask]]], None))
+    return transfer
+
+
+def _apply_transfer(J, transfer, local_ops) -> tuple[Tensor, dict]:
+    r"""
+    Act with ``transfer``, see :meth:`_transfer_started`, on J.
+
+    Returns a tensor with legs: rows of J, two physical legs, new columns; and a dict of sorted nodes in the new columns for each charge.
+    """
+    config = J.config
+    columns = {}
+    for _, (_, tr), _, new, _ in transfer:
+        columns.setdefault(tr, []).append(new)
+    columns = {tr: np.unique(np.concatenate(columns[tr])) for tr in sorted(columns)}
+
+    basis, pos, leg3 = local_ops.basis(tuple(sorted(set(act for _, act, _, _, _ in transfer))))
+    leg2 = Leg(config, s=1, t=list(columns.keys()), D=[len(x) for x in columns.values()])
+    nJ = zeros(config=config, legs=[J.get_legs(axes=0), leg2, leg3], dtype=J.yastn_dtype)
+    for tl, act, old, new, amp in transfer:
+        tr, (ft, fi) = act[1], pos[act]
+        ri = np.searchsorted(columns[tr], new).tolist()  # no repetitions within a single transfer
+        tmp = J[tl + tl][:, list(old)]
+        if amp is not None:
+            tmp = tmp * config.backend.to_tensor(amp, Ds=(1, -1), dtype=J.yastn_dtype, device=J.device)
+        nJ[tl + tr + ft][:, ri, fi] += tmp
+    return ncon([nJ, basis], [[-0, -3, 1], [1, -1, -2]]), columns
+
+
 def _sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd) -> MpsMpoOBC | None:
     r"""
     MPO of a sum of product operators, compressed by SVD at consecutive bonds. Returns ``None`` if it is zero.
@@ -316,39 +397,19 @@ def _sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd) -> MpsMpoOB
     REST = -1
     config = local_ops.unique[0].config
     N = len(Iind)
-    #
-    # nodes of all terms, ordered by their first site; those starting at site n are in slice(first[n], first[n + 1])
-    nodes = sorted(amplitudes, key=lambda node: remainders.site[node])
+    nodes, amps, first = _sort_terms(amplitudes, remainders, N)
     tleft = remainders.charge[nodes[0]]
-    amps = [amplitudes[node] for node in nodes]
-    amps = [amp.item() if hasattr(amp, 'item') else amp for amp in amps]
-    is_complex = any(isinstance(amp, numbers.Complex) and not isinstance(amp, numbers.Real) for amp in amps)
-    amps = np.array(amps, dtype=np.complex128 if is_complex else np.float64)
-    nodes = np.array(nodes)
-    remainders.to_numpy()
-    first = np.searchsorted(remainders.site[nodes], np.arange(N + 1))
     position = np.full(len(remainders.site), -1)  # of a node in nodes
     position[nodes] = np.arange(len(nodes))
 
     norm_rest = np.linalg.norm(amps).item()
-    J = Tensor(config=config, s=(-1, 1), dtype='complex128' if is_complex else config.default_dtype)
+    J = Tensor(config=config, s=(-1, 1), dtype='complex128' if np.iscomplexobj(amps) else config.default_dtype)
     J.set_block(ts=(tleft, tleft), Ds=(1, 1), val=[norm_rest])
     columns = {tleft: np.array([REST])}  # sorted nodes for each charge of the second leg of J
 
     O = Mpo(N)
     for n in O.sweep():
-        #
-        # Transfer of coefficients in J to the next bond, as a list of (tl, (op, tr), old, new, amp).
-        # Column old (slice or positions in columns[tl]) of J, times amp, contributes to column new (nodes) after acting with op.
-        transfer = []
-        for tl, cols in columns.items():
-            later = (remainders.site[cols] > n) & (cols != REST)
-            if later.any():
-                transfer.append((tl, (Iind[n], tl), np.flatnonzero(later), cols[later], None))
-            now = np.flatnonzero((remainders.site[cols] == n) & (cols != REST))
-            for act, mask in remainders.split(cols[now]):
-                transfer.append((tl, act, now[mask], remainders.nxt[cols[now[mask]]], None))
-
+        transfer = _transfer_started(n, columns, remainders, Iind[n])
         if tleft in columns and columns[tleft][0] == REST:
             add_rest = lambda act, new, amp: transfer.append((tleft, act, [0], new, amp / norm_rest))
             # terms that start at site n
@@ -370,23 +431,7 @@ def _sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd) -> MpsMpoOB
                 add_rest((Iind[n], tleft), np.array([REST]), np.array([new_norm_rest]))
                 norm_rest = new_norm_rest
 
-        columns = {}
-        for _, (_, tr), _, new, _ in transfer:
-            columns.setdefault(tr, []).append(new)
-        columns = {tr: np.unique(np.concatenate(columns[tr])) for tr in sorted(columns)}
-
-        basis, pos, leg3 = local_ops.basis(tuple(sorted(set(act for _, act, _, _, _ in transfer))))
-        leg2 = Leg(config, s=1, t=list(columns.keys()), D=[len(x) for x in columns.values()])
-        nJ = zeros(config=config, legs=[J.get_legs(axes=0), leg2, leg3], dtype=J.yastn_dtype)
-        for tl, act, old, new, amp in transfer:
-            tr, (ft, fi) = act[1], pos[act]
-            ri = np.searchsorted(columns[tr], new).tolist()  # no repetitions within a single transfer
-            tmp = J[tl + tl][:, list(old)]
-            if amp is not None:
-                tmp = tmp * config.backend.to_tensor(amp, Ds=(1, -1), dtype=J.yastn_dtype, device=J.device)
-            nJ[tl + tr + ft][:, ri, fi] += tmp
-
-        nJ = ncon([nJ, basis], [[-0, -3, 1], [1, -1, -2]])
+        nJ, columns = _apply_transfer(J, transfer, local_ops)
         if n < O.last:
             nJ, S, V = svd_with_truncation(nJ, axes=((0, 1, 2), 3), sU=1, **opts_svd)
             nS = S.norm()
@@ -397,4 +442,76 @@ def _sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd) -> MpsMpoOB
             ts = J.get_legs(axes=1).t  # some charges might have been truncated
             columns = {t: cols for t, cols in columns.items() if t in ts}
         O[n] = nJ.transpose(axes=(0, 1, 3, 2))
+    return O
+
+
+def _triangular_sum_of_terms(amplitudes, remainders, local_ops, Iind, opts_svd) -> MpsMpoOBC:
+    r"""
+    MPO of a sum of product operators in a block-triangular form; see ``triangular`` in :meth:`generate_mpo`.
+
+    Differs from :meth:`_sum_of_terms` in that two states are kept outside of the SVD: ``REST``, where no operators have been applied yet,
+    and a state where all operators have been applied (the node 0). The former is the first row and column of J, with a single element equal to one.
+    The latter does not appear in J, as the operators that follow are identities. Other rows and columns of J are for the terms that cross the bond.
+    """
+    REST = -1
+    config = local_ops.unique[0].config
+    zero = local_ops.sym.zero()
+    N = len(Iind)
+
+    opts_svd = dict(opts_svd)
+    if opts_svd.get('D_total') is not None:
+        if opts_svd['D_total'] < 2:
+            raise YastnError("generate_mpo: triangular=True requires D_total of at least 2.")
+        opts_svd['D_total'] -= 2
+
+    if amplitudes:  # rounding errors in terms that cancel out could be the only terms crossing some bond, where tol does not remove them
+        cutoff = 1e-13 * max(abs(amp) for amp in amplitudes.values())
+        amplitudes = {node: amp for node, amp in amplitudes.items() if abs(amp) > cutoff}
+    nodes, amps, first = _sort_terms(amplitudes, remainders, N)
+
+    one = Tensor(config=config, s=(-1, 1), dtype='complex128' if np.iscomplexobj(amps) else config.default_dtype)
+    one.set_block(ts=(zero, zero), Ds=(1, 1), val=[1.])
+    J, columns = one, {zero: np.array([REST])}
+
+    O = Mpo(N)
+    for n in O.sweep():
+        transfer = _transfer_started(n, columns, remainders, Iind[n])
+        now = np.arange(first[n], first[n + 1])  # terms that start at site n
+        for act, mask in remainders.split(nodes[now]):
+            transfer.append((zero, act, np.array([0]), remainders.nxt[nodes[now[mask]]], amps[now[mask]]))
+
+        ended, crossing = [], []
+        for tl, act, old, new, amp in transfer:
+            for part, mask in ((ended, new == 0), (crossing, new != 0)):
+                if mask.any():
+                    part.append((tl, act, old[mask], new[mask], None) if amp is None else (tl, act, old, new[mask], amp[mask]))
+        #
+        # Blocks of MPO tensor; block-rows: 0 for rows of J, 1 for all applied; block-columns: 0 for REST, 1 for crossing, 2 for all applied.
+        identity = local_ops.dressed(Iind[n], zero).transpose(axes=(0, 1, 3, 2))
+        empty = zeros(config=config, legs=[J.get_legs(axes=0), one.get_legs(axes=1)], dtype=J.yastn_dtype)
+        blocks = {(0, 2): ncon([empty, identity], [[-0, 1], [1, -1, -2, -3]])}  # keeps legs consistent if there are no terms
+        if ended:
+            blocks[0, 2] = blocks[0, 2] + _apply_transfer(J, ended, local_ops)[0]
+        if n > O.first:
+            blocks[1, 2] = identity
+        if n < O.last:
+            rest = empty.copy()
+            rest[zero + zero][0, 0] = 1
+            blocks[0, 0] = ncon([rest, identity], [[-0, 1], [1, -1, -2, -3]])
+
+        nJ, columns = one, {zero: np.array([REST])}
+        if crossing and opts_svd.get('D_total') != 0:
+            C, cols = _apply_transfer(J, crossing, local_ops)
+            # the norm of identity is kept in MPO tensors, so that J has the coefficients of normalized operators
+            norm = identity.norm().item()
+            U, S, V = svd_with_truncation(C / norm, axes=((0, 1, 2), 3), sU=1, **opts_svd)
+            if S.norm() > 0:
+                blocks[0, 1] = norm * U
+                SV = S @ V
+                nJ = block({(0, 0): one, (1, 1): SV}).drop_leg_history()
+                columns.update((t, cols[t]) for t in SV.get_legs(axes=1).t if t != zero)  # some charges might have been truncated
+                if zero in SV.get_legs(axes=1).t:
+                    columns[zero] = np.append(columns[zero], cols[zero])
+        J = nJ
+        O[n] = block(blocks, common_legs=(1, 2)).drop_leg_history().transpose(axes=(0, 1, 3, 2))
     return O

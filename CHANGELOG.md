@@ -13,6 +13,7 @@ returned by `yastn.linalg.svd_with_truncation`, are Python numbers. Some of them
   Several terms with complex operators and real amplitudes give a complex MPO; previously, they raised an error.
 - `yastn.tn.mps.generate_mpo` is much faster and uses less memory for many terms, e.g., for all-to-all 2-site terms and hundreds of sites.
   Terms that vanish, e.g., with a product of two fermionic creation operators at the same site, are allowed; previously, they could raise an error. If all terms vanish or cancel out, the result is a zero MPO with bond dimensions equal to one.
+- `yastn.tn.mps.generate_mpo`: new argument `triangular`. With `True`, MPO tensors have a block-triangular form with exact identities in the corners.
 - `yastn.tn.mps.mps_from_tensor`: the default is `canonize='first'`, as documented; previously, it was `'last'`.
 - `yastn.tn.mps.measure_1site`, `measure_2site`, and `measure_nsite` raise `YastnError` for sites outside of the MPS. `measure_1site` and `measure_2site` also raise it
   if there is no operator for the single requested site or bond; previously, they returned an empty dictionary.

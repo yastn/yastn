@@ -105,6 +105,17 @@ All terms that act only to the right of the cut have the same left part, which i
 with a weight equal to the norm of their amplitudes. This does not change the singular values, and the matrix that is decomposed
 stays small also for a large number of terms, e.g., for all-to-all two-site interactions.
 
+**Block-triangular form.** Some algorithms, e.g., constructions of MPOs for time evolution, start with a Hamiltonian MPO of the form
+
+.. math::
+    \begin{pmatrix} 1 & C & D \\ 0 & A & B \\ 0 & 0 & 1 \end{pmatrix},
+
+where the first state of the virtual leg means that no operator has been applied yet, and the last one that all operators have been applied.
+MPO tensors obtained from the above procedure do not have it, as SVD mixes those states with others.
+Use :code:`mps.generate_mpo(I, terms, triangular=True)` to keep them outside the SVD, which then acts only on the terms that cross the bond.
+The identities and zeros are then exact, also if the MPO is truncated.
+For tensors with symmetries, the two states have, respectively, index 0 and -1 in the sector of zero charge.
+
 
 Generator class for MPO/MPS (beta)
 ----------------------------------
