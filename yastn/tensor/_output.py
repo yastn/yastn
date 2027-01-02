@@ -125,30 +125,6 @@ def _match_meta(a, d, meta) -> bool:
     return a.struct == (_struct.from_dict(struct) if isinstance(struct, dict) else struct)
 
 
-# def save_to_hdf5(a, file, path) -> None:
-#     """
-#     Export tensor into hdf5 type file.
-
-#     Complementary function is :meth:`yastn.load_from_hdf5`.
-
-#     Parameters
-#     ----------
-#     a : yastn.Tensor
-#         tensor to export.
-#     """
-#     a = a.consume_transpose()
-#     _d = a.config.backend.to_numpy(a._data)
-#     hfs = tuple(tuple(hf) for hf in a.hfs)
-#     file.create_dataset(path+'/isdiag', data=[int(a.isdiag)])
-#     file.create_group(path+'/mfs/'+str(a.mfs))
-#     file.create_group(path+'/hfs/'+str(hfs))
-#     file.create_dataset(path+'/n', data=a.struct.n)
-#     file.create_dataset(path+'/s', data=a.struct.s)
-#     file.create_dataset(path+'/ts', data=a.struct.t)
-#     file.create_dataset(path+'/Ds', data=a.struct.D)
-#     file.create_dataset(path+'/matrix', data=_d)
-
-
 ############################
 #    output information    #
 ############################
@@ -444,6 +420,8 @@ def to_raw_tensor(a) -> 'numpy.ndarray' | 'torch.tensor':
     that block.
 
     The type of the returned tensor depends on the backend, i.e. ``numpy.ndarray`` or ``torch.tensor``.
+    It shares memory with ``a``. Lazy transpose of ``a`` gives a permuted view, which is not contiguous in memory.
+    Fused legs in ``mode='meta'`` are ignored, i.e., the output has all native legs.
     In case of diagonal tensor, the output is a 1D array.
     """
     bl = get_blocks(a.config.sym, a.struct)

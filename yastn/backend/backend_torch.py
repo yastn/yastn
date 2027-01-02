@@ -41,7 +41,7 @@ __all__= ['DTYPE', 'get_dtype', 'get_yastn_dtype',
     'nvtx', 'cuda_is_available', 'get_device', 'is_cpu_device', 'move_to',
     'grad', 'requires_grad_', 'requires_grad', 'detach', 'detach_', 'clone', 'copy', 'checkpoint',
     'random_seed', 'randint',
-    'to_numpy', 'get_shape', 'get_size', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
+    'to_numpy', 'get_shape', 'get_size', 'get_strides', 'is_contiguous', 'diag_create', 'diag_get', 'real', 'is_complex', 'conj',
     'imag', 'max_abs', 'maximum', 'norm_matrix', 'delete', 'insert',
     'expm', 'first_element', 'item', 'sum_elements', 'norm', 'entropy',
     'zeros', 'ones', 'rand', 'to_tensor', 'to_mask', 'square_matrix_from_dict',
@@ -128,7 +128,16 @@ def copy(x):
 
 
 def to_numpy(x):
-    return x if isinstance(x, (int, float, complex)) else x.numpy(force=True).copy()
+    if isinstance(x, (int, float, complex)):
+        return x
+    try:
+        return x.numpy(force=True).copy()
+    except RuntimeError as err:
+        if torch._C._functorch.is_functorch_wrapped_tensor(x):
+            raise RuntimeError("Data cannot be converted to NumPy inside torch.func transforms, e.g., torch.func.vjp. "
+                               "In particular, Krylov methods, including policy='krylov' in svd, "
+                               "support only torch.autograd.") from err
+        raise
 
 
 def get_shape(x):
@@ -137,6 +146,14 @@ def get_shape(x):
 
 def get_size(x):
     return x.numel()
+
+
+def get_strides(x):
+    return x.stride()
+
+
+def is_contiguous(x):
+    return x.is_contiguous()
 
 
 def diag_create(x, p=0):
@@ -176,7 +193,9 @@ def insert(x, start, values):
 
 
 def expm(x):
-    return torch.matrix_exp(x)
+    # For a norm of x below 1, torch.matrix_exp truncates the Taylor series too early: small elements far from the diagonal
+    # are inaccurate or zero. A shift by the identity makes the norm larger.
+    return torch.matrix_exp(x + torch.eye(x.shape[-1], dtype=x.dtype, device=x.device)) / np.e
 
 
 def permute_dims(x, old_shape, axes):
@@ -399,7 +418,13 @@ def dtype_to_complex(data):
     return tmp.dtype
 
 
-def svd(data, meta, sizes, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
+def svd(data, meta=None, sizes=None, fullrank_uv=False, ad_decomp_reg=1.0e-12, diagnostics=None, driver=None, **kwargs):
+    if meta is None:  # a single dense matrix; reduced SVD
+        if data.device.type == 'mps':
+            U, S, Vh = torch.linalg.svd(data.cpu(), full_matrices=False)
+            return U.to(data.device), S.to(data.device), Vh.to(data.device)
+        # as in kernel_svd; gesvdj, the default on cuda, is slower for small matrices, and less accurate
+        return torch.linalg.svd(data, full_matrices=False, driver='gesvd' if data.is_cuda else None)
     return kernel_svd.apply(data, meta, sizes, fullrank_uv, ad_decomp_reg, driver, diagnostics)
 
 
@@ -579,16 +604,17 @@ def eigvals(data, meta, sizeS, **kwargs):
     return Sdata
 
 
-def qr(data, meta, sizes):
-    Qdata = torch.zeros((sizes[0],), dtype=data.dtype, device=data.device)
-    Rdata = torch.zeros((sizes[1],), dtype=data.dtype, device=data.device)
-    
+def qr(data, meta=None, sizes=None):
     def _loc_qr(block):
         if block.device.type == 'mps':
             Q, R = torch.linalg.qr(block.cpu())
             return Q.to(block.device), R.to(block.device)
         return torch.linalg.qr(block)
-    
+
+    if meta is None:  # a single dense matrix; reduced QR
+        return _loc_qr(data)
+    Qdata = torch.zeros((sizes[0],), dtype=data.dtype, device=data.device)
+    Rdata = torch.zeros((sizes[1],), dtype=data.dtype, device=data.device)
     for slo, Do, slQ, DQ, slR, DR in meta:
         Q, R = _loc_qr(data[slo].view(Do))
         sR = torch.sign(real(R.diag()))
@@ -649,12 +675,15 @@ def allclose(Adata, Bdata, rtol, atol):
     return torch.allclose(Adata.to(dtype=dtype), Bdata.to(dtype=dtype), rtol=rtol, atol=atol)
 
 
-def add(datas, metas, Dsize):
-    dtype = reduce(torch.promote_types, (data.dtype for data in datas))
-    newdata = torch.zeros(Dsize, dtype=dtype, device=datas[0].device)
-    for data, meta in zip(datas, metas):
+def add(datas, metas, Dsize, amplitudes=None):
+    """ Linear combination of datas; amplitude can be None. Scaled block by block, to limit memory for temporary arrays. """
+    if amplitudes is None:
+        amplitudes = [None] * len(datas)
+    dtypes = (data.dtype if amp is None else (data[:0] * amp).dtype for data, amp in zip(datas, amplitudes))
+    newdata = torch.zeros(Dsize, dtype=reduce(torch.promote_types, dtypes), device=datas[0].device)
+    for data, meta, amp in zip(datas, metas, amplitudes):
         for sl_c, sl_a in meta:
-            newdata[sl_c] = newdata[sl_c] + data[sl_a]
+            newdata[sl_c].add_(data[sl_a] if amp is None else data[sl_a] * amp)
     return newdata
 
 

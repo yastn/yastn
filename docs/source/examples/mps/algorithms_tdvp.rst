@@ -8,8 +8,8 @@ Algorithms: TDVP
     import yastn.tn.mps as mps
     config_kwargs = {"backend": "np"}
 
-This tests employs ``mpo_hopping_Hterm`` function defined in :ref:`examples/mps/build:building mpo using hterm`,
-and auxlliary functions defined below.
+This example employs ``mpo_hopping_Hterm`` function defined in :ref:`examples/mps/build:building mpo using hterm`,
+and auxiliary functions defined below.
 
 Sudden quench in a free-fermionic model
 ---------------------------------------
@@ -35,3 +35,25 @@ Quench across a quantum critical point in a transverse Ising chain
 
 .. literalinclude:: /../../tests/mps/test_tdvp.py
         :pyobject: test_tdvp_KZ_quench
+
+
+Amplitude damping in a spin chain
+---------------------------------
+
+Evolution of a purification with :code:`yastn.tn.mps.tdvp_Kraus_()`, where amplitude damping is given by Kraus operators,
+compared with the exact solution of the Lindblad equation.
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: test_tdvp_Kraus_lindblad
+
+The example employs auxiliary functions to build Kraus operators and the purification,
+and to calculate the exact reference for a few sites.
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: amplitude_damping_channel
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: purification_from_mps
+
+.. literalinclude:: /../../tests/mps/test_tdvp_Kraus.py
+        :pyobject: lindblad_reference

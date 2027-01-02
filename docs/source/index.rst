@@ -12,6 +12,7 @@ together with MPS and PEPS implementations powered by symmetric tensor.
 
    yastn.quickstart
    yastn.tensor
+   yastn.krylov
    yastn.mps
    yastn.fpeps
 

@@ -13,6 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
+""" Initialization of MPS and MPO: product states and operators, random states, and conversion from a dense tensor. """
 from __future__ import annotations
 
 import numpy as np
@@ -26,17 +27,21 @@ def product_mps(vectors, N=None) -> MpsMpoOBC:
     r"""
     Generate an MPS with bond-dimension 1 from a list of vectors that get assigned to consecutive MPS sites.
 
-    If ``N`` is provided, vectors are cyclicly iterated to fill in ``N`` MPS sites.
+    If ``N`` is provided, vectors are cyclically iterated to fill in ``N`` MPS sites.
 
     Parameters
     ----------
-    vectors: Sequence[yastn.Tensor] | yastn.Tensor
+    vectors : Sequence[yastn.Tensor] | yastn.Tensor
         Tensors will be attributed to consecutive MPS sites.
         They can have non-zero charges that will be converted into matching MPS virtual legs.
         Each tensor should have ``ndim=1``.
+    N : int | None
+        Number of MPS sites. By default, it is equal to the number of provided ``vectors``.
 
-    N: Optional[int]
-        number of MPS sites. By default, it is equal to the number of provided `vectors`.
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPS with bond dimension 1.
     """
     return _product_MpsMpoOBC(vectors, N=N, nr_phys=1)
 
@@ -45,19 +50,24 @@ def product_mpo(operators, N=None) -> MpsMpoOBC:
     r"""
     Generate an MPO with bond-dimension 1 from a list of operators that get assigned to consecutive MPO sites.
 
-    If ``N`` is provided, operators are cyclicly iterated to fill in ``N`` MPO sites.
+    If ``N`` is provided, operators are cyclically iterated to fill in ``N`` MPO sites.
 
     Parameters
     ----------
-    operators: Sequence[yastn.Tensor] | yastn.Tensor
-        Tensors will be attributed to consecutive MPS sites.
+    operators : Sequence[yastn.Tensor] | yastn.Tensor
+        Tensors will be attributed to consecutive MPO sites.
         They can have non-zero charges, that will be converted into matching MPO virtual legs.
         Fermionic operators are multiplied in the order of the sites, the first acting last,
         as for a single term of :meth:`generate_mpo`.
         Each tensor should have ``ndim=2``.
 
-    N: Optional[int]
-        number of MPO sites. By default, it is equal to the number of provided `operators`.
+    N : int | None
+        Number of MPO sites. By default, it is equal to the number of provided ``operators``.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPO with bond dimension 1.
 
     Example
     -------
@@ -82,8 +92,8 @@ def product_mpo(operators, N=None) -> MpsMpoOBC:
 
 
 def _product_MpsMpoOBC(vectors, N=None, nr_phys=1) -> MpsMpoOBC:
-    """ handles product mpo and mps"""
-    try:  # handle inputing single bare Tensor
+    """ Handles product MPO and MPS. """
+    try:  # handle a single bare Tensor as input
         vectors = list(vectors)
     except TypeError:
         vectors = [vectors]
@@ -94,9 +104,9 @@ def _product_MpsMpoOBC(vectors, N=None, nr_phys=1) -> MpsMpoOBC:
     psi = MpsMpoOBC(N=N, nr_phys=nr_phys)
 
     if nr_phys == 1 and any(vec.ndim != 1 for vec in vectors):
-        raise YastnError("Vector should have ndim = 1.")
+        raise YastnError("product_mps: vector should have ndim = 1.")
     if nr_phys == 2 and any(vec.ndim != 2 for vec in vectors):
-        raise YastnError("Operator should have ndim = 2.")
+        raise YastnError("product_mpo: operator should have ndim = 2.")
 
     Nv = len(vectors)
     if Nv != N:
@@ -122,26 +132,32 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
 
     Parameters
     ----------
-    I: MpsMpoOBC
+    I : yastn.tn.mps.MpsMpoOBC
         MPS or MPO that defines local Hilbert spaces.
-    n: int | tuple[int] | Sequence[number] | Sequence[tulpe[numbers]] | None
+    n : int | tuple[int, ...] | Sequence[Number] | Sequence[tuple[Number, ...]] | None
         Total charge of MPS, which equals the charge on the first virtual leg of MPS.
-        Virtual charge bond dimensions along the MPS are drawn from a normal distribution with specified mean.
-        ``n`` can be a list that provides the means for all virtual legs (with zero charge on the last leg).
+        Bond dimensions of charge sectors on virtual legs follow a normal distribution with specified mean.
+        ``n`` can be a list that provides the means for all ``N + 1`` virtual legs (with zero charge on the last leg).
         If ``n`` is a single charge, the means change linearly along the chain from ``n`` to 0.
         If None, which is the default, the MPS charge is set to zero.
-    D_total: int
-        Largest bond dimension. Note that due to the local (and potentially random) nature of the procedure,
+    D_total : int
+        Largest bond dimension. Note that due to the local nature of the procedure,
         the desired total bond dimension might not be reached on some bonds, in particular, for higher symmetries.
-    sigma: int
+    sigma : float
         The standard deviation of the normal distribution.
-    distribution: tuple[float, float] | str
+    distribution : tuple[float, float] | str
         Passed to :meth:`yastn.rand`. Range of random numbers, or a string 'normal' for normal distribution.
         The default is (-1, 1).
-    dtype: str
+    dtype : str
         Passed to :meth:`yastn.rand`. Number format, i.e., ``'float64'`` or ``'complex128'``.
-    kwargs: dict
-        Further parameters passed to :meth:`yastn.gaussian_leg`.
+    kwargs : dict
+        Further parameters passed to :meth:`yastn.gaussian_leg`. By default, bond dimensions of charge sectors
+        are repeatable and only tensor elements are random; use ``method='rand'`` to draw them randomly.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        Random MPS (not normalized).
 
     Example
     -------
@@ -177,31 +193,21 @@ def random_mps(I, n=None, D_total=8, sigma=1, distribution=(-1, 1), dtype='float
     elif an.size == config.sym.NSYM * (I.N + 1):
         n_profile = an.reshape(I.N + 1, config.sym.NSYM)
     else:
-        raise YastnError("Wrong number of elements in 'n'. It should be a charge on the first virtual leg, or list of charges on all len(I) + 1 virtual legs.")
+        raise YastnError("random_mps: wrong number of elements in 'n'. It should be a charge on the first virtual leg, "
+                         "or list of charges on all len(I) + 1 virtual legs.")
 
     nr = tuple(np.round(n_profile[I.N]).astype(np.int64).tolist())
     if nr != config.sym.zero():
-        raise YastnError("The charge on the last virtual leg should be zero.")
+        raise YastnError("random_mps: the charge on the last virtual leg should be zero.")
     n0 = np.round(n_profile[0]).astype(np.int64)
     fn0 = config.sym.fuse(n0.reshape(1, 1, config.sym.NSYM), (1,), 1).ravel()
     n0, fn0 = tuple(n0.tolist()), tuple(fn0.tolist())
     if n0 != fn0:
-        raise YastnError("Charge on the first virtual leg is not consistent with tensor symmetry.")
+        raise YastnError("random_mps: charge on the first virtual leg is not consistent with tensor symmetry.")
 
     psi = Mps(I.N)
-    lr = Leg(config, s=1, t=(nr,), D=(1,))
-    for site in psi.sweep(to='first'):
-        lp = I[site].get_legs(axes=1)  # ket leg of MPS/MPO
-        nl = n_profile[site]  # mean n changes linearly along the chain
-        if site != psi.first:
-            ll = gaussian_leg(config, s=-1, n=nl, D_total=D_total, sigma=sigma, legs=[lp, lr], **kwargs)
-        else:
-            ll = Leg(config, s=-1, t=(n0,), D=(1,))
-        psi.A[site] = rand(config, distribution=distribution, legs=[ll, lp, lr], dtype=dtype)
-        lr = psi.A[site].get_legs(axes=0).conj()
-    if sum(lr.D) == 1:
-        return psi
-    raise YastnError("Random mps is a zero state. Check parameters, or try running again in this is due to randomness of the initialization.")
+    _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **kwargs)
+    return psi
 
 
 def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **kwargs) -> MpsMpoOBC:
@@ -214,41 +220,65 @@ def random_mpo(I, D_total=8, sigma=1, distribution=(-1, 1), dtype='float64', **k
 
     Parameters
     ----------
-    I: MpsMpoOBC
+    I : yastn.tn.mps.MpsMpoOBC
         MPS or MPO that defines local spaces.
-    D_total: int
-        Largest bond dimension. Note that due to the random and local nature of the procedure,
+    D_total : int
+        Largest bond dimension. Note that due to the local nature of the procedure,
         the desired total bond dimension might not be reached on some bonds,
         in particular, for higher symmetries.
-    sigma: int
-        Standard deviation of a normal distribution from which dimensions of charge sectors are drawn.
-    distribution: tuple[float, float] | str
+    sigma : float
+        Standard deviation of the normal distribution followed by bond dimensions of charge sectors.
+    distribution : tuple[float, float] | str
         Passed to :meth:`yastn.rand`. Range of random numbers, or a string 'normal' for normal distribution.
         The default is (-1, 1).
-    dtype: str
+    dtype : str
         Passed to :meth:`yastn.rand`. Number format, i.e., ``'float64'`` or ``'complex128'``.
-    kwargs: dict
-        Further parameters passed to :meth:`yastn.gaussian_leg`.
+    kwargs : dict
+        Further parameters passed to :meth:`yastn.gaussian_leg`. By default, bond dimensions of charge sectors
+        are repeatable and only tensor elements are random; use ``method='rand'`` to draw them randomly.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        Random MPO with zero total charge.
+    """
+    n0 = I.config.sym.zero()
+    n_profile = [n0] * (I.N + 1)
+    psi = Mpo(I.N)
+    _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **kwargs)
+    return psi
+
+
+def _fill_random_(psi, I, n_profile, n0, D_total, sigma, distribution, dtype, **kwargs):
+    r"""
+    Fill MPS/MPO ``psi`` with random tensors, sweeping from the last site, with physical legs following ``I``.
+
+    The virtual leg on the left of each site is drawn with :meth:`yastn.gaussian_leg` around the mean charge
+    ``n_profile[site]``;
+    the first virtual leg has charge ``n0`` and the last one zero charge.
+    For MPO, bra legs are taken from MPO ``I``, or are conjugated ket legs of MPS ``I``.
     """
     config = I.config
-    n0 = config.sym.zero()
-    psi = Mpo(I.N)
-
-    lr = Leg(config, s=1, t=(n0,), D=(1,),)
+    lr = Leg(config, s=1, t=(config.sym.zero(),), D=(1,))
     for site in psi.sweep(to='first'):
-        lp = I[site].get_legs(axes=1)
-        lpc = I[site].get_legs(axes=3) if I[site].ndim == 4 else lp.conj()
+        lp = I[site].get_legs(axes=1)  # ket leg of MPS/MPO
+        legs = [lp, lr]
+        if psi.nr_phys == 2:
+            legs.append(I[site].get_legs(axes=3) if I[site].ndim == 4 else lp.conj())
         if site != psi.first:
-            ll = gaussian_leg(config, s=-1, n=n0, D_total=D_total, sigma=sigma, legs=[lp, lr, lpc], **kwargs)
+            ll = gaussian_leg(config, s=-1, n=n_profile[site], D_total=D_total, sigma=sigma, legs=legs, **kwargs)
         else:
-            ll = Leg(config, s=-1, t=(n0,), D=(1,),)
-        psi.A[site] = rand(config, distribution=distribution, legs=[ll, lp, lr, lpc], dtype=dtype)
+            ll = Leg(config, s=-1, t=(n0,), D=(1,))
+        psi.A[site] = rand(config, distribution=distribution, legs=[ll, *legs], dtype=dtype)
         lr = psi.A[site].get_legs(axes=0).conj()
-    if sum(lr.D) == 1:
-        return psi
-    raise YastnError("Random mpo is a zero state. Check parameters, or try running again in this is due to randomness of the initialization.")
+    if sum(lr.D) != 1:
+        kind = 'mps' if psi.nr_phys == 1 else 'mpo'
+        raise YastnError(f"random_{kind}: random {kind} is a zero state. Check parameters, "
+                         "or try running again if this is due to randomness of the initialization.")
 
 
+# Legacy: random_dense_mps and random_dense_mpo are kept with one-line docstrings and are not in Sphinx.
+# Do not expand their docs or mark them as deprecated.
 def random_dense_mps(N, D, d, **kwargs) -> MpsMpoOBC:
     r"""Generate random MPS with physical dimension d and virtual dimension D."""
     I = product_mpo(Qdit(d=d, **kwargs).I(), N)
@@ -261,36 +291,7 @@ def random_dense_mpo(N, D, d, **kwargs) -> MpsMpoOBC:
     return random_mpo(I, D_total=D)
 
 
-# def load_from_hdf5(config, file, my_address) -> MpsMpoOBC:
-#     r"""
-#     Create MPS/MPO from HDF5 file.
-
-#     Parameters
-#     ----------
-#     config: module | _config(NamedTuple)
-#         :ref:`YASTN configuration <tensor/configuration:yastn configuration>`
-
-#     file: File
-#         A `pointer` to a file opened by the user
-
-#     my_address: str
-#         Name of a group in the file, where the Mps is saved, e.g., './state/'
-#     """
-
-#     nr_phys = int(file[my_address].get('nr_phys')[()])
-#     N = file[my_address].get('N')
-#     N = len(file[my_address+'/A'].keys()) if N is None else int(N[()])
-#     out_Mps = MpsMpoOBC(N, nr_phys=nr_phys)
-
-#     factor = file[my_address].get('factor')
-#     if factor:
-#         out_Mps.factor = factor[()]
-#     for n in range(out_Mps.N):
-#         out_Mps.A[n] = load_from_hdf5_tensor(config, file, my_address+'/A/'+str(n))
-#     return out_Mps
-
-
-def mps_from_tensor(ten, nr_phys=1, canonize='last', opts_svd=None) -> MpsMpoOBC:
+def mps_from_tensor(ten, nr_phys=1, canonize='first', opts_svd=None) -> MpsMpoOBC:
     r"""
     Generate MPS from a tensor if ``nr_phys=1`` (the default)
     and MPO for ``nr_phys=2``
@@ -313,14 +314,27 @@ def mps_from_tensor(ten, nr_phys=1, canonize='last', opts_svd=None) -> MpsMpoOBC
 
     Parameters
     ----------
-    canonize: str
-        'first', 'last', or 'balance'. The default is 'first'.
-        Canonize to 'first' or 'last' site.
-        For 'balance', square roots of singular values are attached symmetrically to left and right tensors.
-    opts_svd: dict | None
-        Truncate MPS/MPO by passing svd_opts to :meth:`yastn.linalg.truncation_mask`.
+    ten : yastn.Tensor
+        Tensor with ``N * nr_phys`` legs. For an MPO, the ket and bra legs of each site are consecutive,
+        as in the diagram above.
+    nr_phys : int
+        Number of physical legs per site: 1 for MPS (the default) or 2 for MPO.
+    canonize : str
+        ``'first'`` (the default), ``'last'``, or ``'balance'``.
+        Canonize to the first or the last site.
+        For ``'balance'``, square roots of singular values are attached symmetrically to left and right tensors.
+        Note that :meth:`yastn.tn.mps.mpo_from_tensor` uses ``'balance'`` by default.
+    opts_svd : dict | None
+        Truncate MPS/MPO by passing ``opts_svd`` to :meth:`yastn.linalg.svd_with_truncation`.
         The default is None, which sets truncation tolerance to 1e-14.
+
+    Returns
+    -------
+    yastn.tn.mps.MpsMpoOBC
+        MPS or MPO representing ``ten``.
     """
+    if canonize not in ('first', 'last', 'balance'):
+        raise YastnError(f"mps_from_tensor: canonize should be 'first', 'last', or 'balance'; got {canonize!r}.")
     N = ten.ndim // nr_phys
     psi = MpsMpoOBC(N, nr_phys=nr_phys)
     ten = ten.add_leg(axis=0, s=-1).add_leg(axis=-nr_phys, s=1)
@@ -356,6 +370,8 @@ def mps_from_tensor(ten, nr_phys=1, canonize='last', opts_svd=None) -> MpsMpoOBC
 def mpo_from_tensor(ten, canonize='balance', opts_svd=None) -> MpsMpoOBC:
     r"""
     Generate MPO from a tensor.
+
     Shortcut for :meth:`yastn.tn.mps.mps_from_tensor` with ``nr_phys=2``.
+    Note that, unlike there, the default is ``canonize='balance'``.
     """
     return mps_from_tensor(ten, nr_phys=2, canonize=canonize, opts_svd=opts_svd)

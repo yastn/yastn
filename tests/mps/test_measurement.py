@@ -177,7 +177,7 @@ def test_mps_spectrum_ghz(config_kwargs, sym, tol=1e-12):
     entropies = psi.get_entropy()
     assert len(entropies) == N + 1 and isinstance(entropies, list)
     #
-    # by default calculate von Neuman entropy (base-2 log)
+    # by default calculate von Neumann entropy (base-2 log)
     #
     assert all(abs(ent - (np.log2(6) - 4/3)) < tol for ent in entropies[1:-1])
     assert abs(entropies[0]) < tol and abs(entropies[-1]) < tol
@@ -197,7 +197,7 @@ def test_mps_spectrum_ghz(config_kwargs, sym, tol=1e-12):
 
 @pytest.mark.parametrize('sym', ['dense', 'Z3', 'U1'])
 def test_mpo_spectrum(config_kwargs, sym, tol=1e-12):
-    """ Test measuring Schmidt spectrum and entropy of mps. """
+    """ Test measuring Schmidt spectrum and entropy of mpo. """
     N = 8
     ops = yastn.operators.Spin1(sym=sym, **config_kwargs)
     #
@@ -231,7 +231,7 @@ def test_mpo_spectrum(config_kwargs, sym, tol=1e-12):
     assert psi.get_bond_dimensions() == bds
     #
     # schmidt values are stored as diagonal yastn.Tensors
-    #s
+    #
     assert all(sv.isdiag and sv.get_shape() == (bd, bd) for sv, bd in zip(schmidt_spectra, bds))
     #
     # mps.get_Schmidt_values is used by mps.get_entropy
@@ -270,10 +270,10 @@ def test_measure_fermions_and_unbalanced(config_kwargs, sym, tol=1e-12):
     #
     # psi3 is not normalized;  measure_2site, measure_1site, measure_nsite do not normalise the state.
     #
-    psi3_cp_c_psi3 = np.array([[ 1.0, 0.0, -1.0, 0.0],
-                               [ 0.0, 2.0,  0.0, 0.0],
+    psi3_cp_c_psi3 = np.array([[1.0, 0.0, -1.0, 0.0],
+                               [0.0, 2.0,  0.0, 0.0],
                                [-1.0, 0.0,  1.0, 0.0],
-                               [ 0.0, 0.0,  0.0, 2.0]])
+                               [0.0, 0.0,  0.0, 2.0]])
     #
     en33 = mps.measure_1site(psi3, ops.n(), psi3)  # all sites
     ecpc33 = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='a')  # all pairs of sites
@@ -314,9 +314,9 @@ def test_measure_fermions_and_unbalanced(config_kwargs, sym, tol=1e-12):
     psi1 = v0100 + v0010 + v0001
     assert abs(mps.vdot(psi1, psi1) - 3.0) < tol
     #
-    psi1_c_c_psi3 = np.array([[ 0.0, -1.0,  0.0,  1.0],
-                              [ 1.0,  0.0, -1.0,  1.0],
-                              [ 0.0,  1.0,  0.0, -1.0],
+    psi1_c_c_psi3 = np.array([[0.0, -1.0,  0.0,  1.0],
+                              [1.0,  0.0, -1.0,  1.0],
+                              [0.0,  1.0,  0.0, -1.0],
                               [-1.0, -1.0,  1.0,  0.0]])
     #
     ecc13 = mps.measure_2site(psi1, ops.c(), ops.c(), psi3, bonds='a')
@@ -359,32 +359,32 @@ def test_measure_syntax_raises(config_kwargs):
     assert all(k in out for k in [(1, 0), (2, 1), (3, 2), (0, 3)]) and len(out) == 4
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='r-3r-2')  # step -3 and -2
-    assert all(k in out for k in [(3, 0), (3, 1), (2, 0)])  and len(out) == 3
+    assert all(k in out for k in [(3, 0), (3, 1), (2, 0)]) and len(out) == 3
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='<=')  # i <= j
-    assert all(k[0] <= k[1] for k in out ) and len(out) == N * (N + 1) // 2
+    assert all(k[0] <= k[1] for k in out) and len(out) == N * (N + 1) // 2
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds='>=')  # i >= j
-    assert all(k[0] >= k[1] for k in out ) and len(out) == N * (N + 1) // 2
+    assert all(k[0] >= k[1] for k in out) and len(out) == N * (N + 1) // 2
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3)  # i < j  (default)
-    assert all(k[0] < k[1] for k in out ) and len(out) == N * (N - 1) // 2
+    assert all(k[0] < k[1] for k in out) and len(out) == N * (N - 1) // 2
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=(0, 2))
     assert abs(out + 1.0) < 1e-12  # out is a number
     #
     out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=[(0, 2)])
-    assert abs(out[(0, 2)] + 1.0) < 1e-12 and len(out) == 1 # out is a dict
+    assert abs(out[(0, 2)] + 1.0) < 1e-12 and len(out) == 1  # out is a dict
     #
     out = mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=[(0, 2)])
-    assert len(out) == 0 # empty dict
+    assert len(out) == 0  # empty dict
     #
-    out = mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=(0, 2))
-    assert len(out) == 0 # empty dict as well
+    out = mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=(np.int64(0), np.int64(2)))
+    assert abs(out + 1.0) < 1e-12  # numpy integers also give a single bond
     #
     #  measure_1site syntax
     #
-    out = mps.measure_1site(psi3, ops.n(), psi3, sites=[0, 0, 4, 5])  # repeated or out-of-bound sites are dropped
+    out = mps.measure_1site(psi3, ops.n(), psi3, sites=[0, 0])  # repeated sites are dropped
     assert len(out) == 1
     #
     out = mps.measure_1site(psi3, {1: ops.n()}, psi3, sites=[0, 2])
@@ -393,25 +393,47 @@ def test_measure_syntax_raises(config_kwargs):
     out = mps.measure_1site(psi3, ops.n(), psi3, sites=1)
     assert isinstance(out.item(), float)
     #
+    out = mps.measure_1site(psi3, ops.n(), psi3, sites=np.int64(1))  # numpy integer is a single site
+    assert isinstance(out.item(), float)
+    #
     #  measure_1site measure_2site raises
     #
     with pytest.raises(yastn.YastnError,
-                       match="In mps.measure_1site, all operators in O should have the same charge."):
+                       match="measure_1site: .*same charge"):
         mps.measure_1site(psi3, {1: ops.n(), 2: ops.c()}, psi3)
     with pytest.raises(yastn.YastnError,
-                       match="In mps.measure_2site, all operators in O should have the same charge."):
+                       match="measure_2site: all operators in O .*same charge"):
         mps.measure_2site(psi3, {1: ops.n(), 2: ops.c()}, ops.cp(), psi3)
     with pytest.raises(yastn.YastnError,
-                       match="In mps.measure_2site, all operators in P should have the same charge."):
+                       match="measure_2site: all operators in P .*same charge"):
         mps.measure_2site(psi3, ops.cp(), {1: ops.n(), 2: ops.c()}, psi3)
+    with pytest.raises(yastn.YastnError, match="measure_2site: .* should not be an empty dict"):
+        mps.measure_2site(psi3, {}, ops.c(), psi3)
     with pytest.raises(yastn.YastnError,
-                       match="Number of operators and sites should match."):
+                       match="measure_1site: O has no operator at site 2"):
+        mps.measure_1site(psi3, {1: ops.n()}, psi3, sites=2)
+    with pytest.raises(yastn.YastnError,
+                       match="measure_1site: site 4 is outside of the MPS"):
+        mps.measure_1site(psi3, ops.n(), psi3, sites=4)
+    with pytest.raises(yastn.YastnError, match="measure_1site: sites .* outside of the MPS"):
+        mps.measure_1site(psi3, ops.n(), psi3, sites=[0, 4])
+    with pytest.raises(yastn.YastnError, match="measure_2site: bonds .* outside of the MPS"):
+        mps.measure_2site(psi3, ops.cp(), ops.c(), psi3, bonds=[(0, 1), (0, 4)])
+    with pytest.raises(yastn.YastnError, match="measure_nsite: sites .* outside of the MPS"):
+        mps.measure_nsite(psi3, ops.cp(), ops.c(), ket=psi3, sites=(0, -1))
+    with pytest.raises(yastn.YastnError,
+                       match="measure_2site: O or P has no operator at the sites of bond"):
+        mps.measure_2site(psi3, {1: ops.cp()}, ops.c(), psi3, bonds=(0, 2))
+    with pytest.raises(yastn.YastnError,
+                       match="measure_nsite: number of operators and sites"):
         mps.measure_nsite(psi3, ops.cp(), ket=psi3, sites=(1, 2))
 
 
 @pytest.mark.parametrize("nr_phys", [1, 2])
 def test_rdm(config_kwargs, nr_phys, tol=1e-12):
-    """ Initialize small MPS and measure fermionic correlators. Additionally text measure_2site syntax. """
+    """
+    Reduced density matrices of 2 and 4 sites of a fermionic MPS or MPO reproduce expectation values of fermionic operators.
+    """
 
     ops = yastn.operators.SpinlessFermions(sym='Z2', **config_kwargs)
     N = 12
@@ -450,6 +472,150 @@ def test_rdm(config_kwargs, nr_phys, tol=1e-12):
             res = yastn.einsum('abcdefgh,badcfehg', rho, f).item()
             ref = mps.vdot(psi, O, psi)
             assert abs(res - ref) < 1e-12
+    #
+    # rdm is normalized also when psi is not
+    #
+    phi = 2 * psi
+    phi[4] = 3 * phi[4]
+    assert abs(mps.vdot(phi, phi) - 36) < 1e-10
+    for sites in [(4,), (5, 3), (7, 5, 3, 9)]:
+        assert (mps.rdm(phi, *sites) - mps.rdm(psi, *sites)).norm() < tol
+    #
+    for sites in [(3, 3), (2, N), (-1, 4)]:
+        with pytest.raises(yastn.YastnError):
+            mps.rdm(psi, *sites)
+            # rdm: repeated site or some sites outside of psi.
+
+
+@pytest.mark.parametrize("nr_phys", [1, 2])
+@pytest.mark.parametrize("sym", ["U1", "U1xU1xZ2"])
+def test_rdm_1site_2site(config_kwargs, sym, nr_phys, tol=1e-12):
+    """
+    All 1-site and 2-site reduced density matrices of a state that is neither normalized nor canonical.
+    """
+    N = 5
+    if sym == "U1":
+        ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
+        opn, n = [(ops.n(),)], 2
+        opc = [(ops.c(), ops.cp()), (ops.cp(), ops.c()), (ops.n(), ops.n())]
+    else:
+        ops = yastn.operators.SpinfulFermions(sym=sym, **config_kwargs)
+        opn, n = [(ops.n('u'),), (ops.n('d'),)], (2, 3, 1)
+        opc = [(ops.c('u'), ops.cp('u')), (ops.cp('d'), ops.c('d')), (ops.n('u'), ops.n('d'))]
+    I = mps.product_mpo(ops.I(), N)
+    if nr_phys == 1:
+        psi = mps.random_mps(I, n=n, D_total=8, dtype='complex128')
+    else:
+        psi = mps.random_mpo(I, D_total=8, dtype='complex128')
+    psi = 3 * psi
+    norm2 = mps.vdot(psi, psi)
+    assert abs(psi.factor - 3) < tol and abs(norm2 - 1) > 0.1
+    #
+    rho1 = mps.rdm_1site(psi)
+    assert list(rho1) == list(range(N))
+    for i, rho in rho1.items():
+        assert rho.is_consistent()
+        assert abs(yastn.einsum('aa', rho).item() - 1) < tol
+        assert (rho - mps.rdm(psi, i)).norm() < tol
+    for O, in opn:
+        ref = mps.measure_1site(psi, O, psi)
+        for i, rho in rho1.items():
+            assert abs(yastn.einsum('ab,ba', rho, O).item() - ref[i] / norm2) < tol
+    #
+    rho2 = mps.rdm_2site(psi, bonds='<>')
+    assert set(rho2) == {(i, j) for i in range(N) for j in range(N) if i != j}
+    for (i, j), rho in rho2.items():
+        assert rho.is_consistent()
+        assert abs(yastn.einsum('aabb', rho).item() - 1) < tol
+        assert (rho - mps.rdm(psi, i, j)).norm() < tol
+    for O, P in opc:
+        ref = mps.measure_2site(psi, O, P, psi, bonds='<>')
+        OP = yastn.fkron(O, P)
+        for bond, rho in rho2.items():
+            assert abs(yastn.einsum('abcd,badc', rho, OP).item() - ref[bond] / norm2) < tol
+
+
+def test_rdm_1site_2site_syntax_raises(config_kwargs, tol=1e-12):
+    """ Selecting sites and bonds in rdm_1site and rdm_2site. """
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    N = 4
+    psi = mps.random_mps(mps.product_mpo(ops.I(), N), n=2, D_total=4)
+    #
+    assert set(mps.rdm_1site(psi, sites=[2, 0, 2])) == {0, 2}  # repeated sites are dropped
+    assert len(mps.rdm_1site(psi, sites=[])) == 0
+    for site in (1, np.int64(1)):  # a single site gives a tensor
+        assert (mps.rdm_1site(psi, sites=site) - mps.rdm(psi, 1)).norm() < tol
+    #
+    for bonds, ref in [('<', {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)}),
+                       ('>', {(1, 0), (2, 0), (3, 0), (2, 1), (3, 1), (3, 2)}),
+                       ('r1', {(0, 1), (1, 2), (2, 3)}),
+                       ('r1p', {(0, 1), (1, 2), (2, 3), (3, 0)}),
+                       ('r-2', {(2, 0), (3, 1)}),
+                       ([(0, 2), (3, 1), (2, 0)], {(0, 2), (3, 1), (2, 0)})]:
+        rho2 = mps.rdm_2site(psi, bonds=bonds)
+        assert set(rho2) == ref
+        assert all((rho - mps.rdm(psi, *bond)).norm() < tol for bond, rho in rho2.items())
+    assert set(mps.rdm_2site(psi)) == set(mps.rdm_2site(psi, bonds='<'))  # default
+    for bond in [(0, 2), (2, 0), (np.int64(2), np.int64(0))]:  # a single bond gives a tensor
+        assert (mps.rdm_2site(psi, bonds=bond) - mps.rdm(psi, *bond)).norm() < tol
+    #
+    for sites in (4, -1, [0, 4]):
+        with pytest.raises(yastn.YastnError, match="rdm_1site: sites .* outside of the MPS"):
+            mps.rdm_1site(psi, sites=sites)
+    for bonds in ((0, 4), [(0, 1), (-1, 2)]):
+        with pytest.raises(yastn.YastnError, match="rdm_2site: bonds .* outside of the MPS"):
+            mps.rdm_2site(psi, bonds=bonds)
+    for bonds in ((1, 1), [(0, 1), (2, 2)], '=', 'a'):
+        with pytest.raises(yastn.YastnError, match="rdm_2site: .* two different sites"):
+            mps.rdm_2site(psi, bonds=bonds)
+
+
+@pytest.mark.parametrize("sym", ["U1", "U1xU1xZ2"])
+def test_mutual_information_2site(config_kwargs, sym, tol=1e-10):
+    """ Mutual information between pairs of sites. """
+    if sym == "U1":
+        ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
+        v0, v1, n = ops.vec_n(0), ops.vec_n(1), 2
+    else:
+        ops = yastn.operators.SpinfulFermions(sym=sym, **config_kwargs)
+        v0, v1, n = ops.vec_n((1, 0)), ops.vec_n((0, 1)), (2, 2, 0)
+    #
+    # product state has no correlations; maximally entangled pair has 2 bits
+    MI = mps.mutual_information_2site(mps.product_mps([v0, v1, v1, v0]))
+    assert set(MI) == {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)}
+    assert all(abs(x) < tol for x in MI.values())
+    pair = mps.product_mps([v0, v1]) + mps.product_mps([v1, v0])
+    assert abs(mps.mutual_information_2site(pair, bonds=(0, 1)) - 2) < tol
+    #
+    # pure state of 4 sites, neither normalized nor canonical; for complementary pairs S_ij = S_kl
+    I = mps.product_mpo(ops.I(), 4)
+    psi = 3 * mps.random_mps(I, n=n, D_total=16, dtype='complex128')
+    MI = mps.mutual_information_2site(psi, bonds='<>')
+    assert len(MI) == 12
+    S1 = {i: yastn.entropy(yastn.eigh(rho, axes=(0, 1))[0]) for i, rho in mps.rdm_1site(psi).items()}
+    for (i, j), (k, l) in [((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))]:
+        assert abs((S1[i] + S1[j] - MI[i, j]) - (S1[k] + S1[l] - MI[k, l])) < tol
+    for (i, j), x in MI.items():
+        assert -tol < x < 2 * min(S1[i], S1[j]) + tol
+        assert abs(x - MI[j, i]) < tol
+        assert abs(x - mps.mutual_information_2site(psi, bonds=(i, j))) < tol  # a single bond gives a number
+    # across the middle bond, S_01 is the entanglement entropy
+    assert abs(S1[0] + S1[1] - MI[0, 1] - psi.get_entropy()[2]) < tol
+    #
+    # purification of the maximally mixed state; ancillas are traced out
+    MI = mps.mutual_information_2site(I, bonds='r1')
+    assert set(MI) == {(0, 1), (1, 2), (2, 3)}
+    assert all(abs(x) < tol for x in MI.values())
+    #
+    # ancillas carrying correlations: mutual information follows from rdm
+    phi = mps.random_mpo(I, D_total=8, dtype='complex128')
+    for (i, j), x in mps.mutual_information_2site(phi, bonds=[(0, 2), (3, 1)]).items():
+        S = [yastn.entropy(yastn.eigh(mps.rdm(phi, *s), axes=ax)[0])
+             for s, ax in [((i,), (0, 1)), ((j,), (0, 1)), ((i, j), ((0, 2), (1, 3)))]]
+        assert abs(x - (S[0] + S[1] - S[2])) < tol
+    #
+    with pytest.raises(yastn.YastnError, match="rdm_2site: bonds .* outside of the MPS"):
+        mps.mutual_information_2site(psi, bonds=(0, 4))
 
 
 if __name__ == '__main__':

@@ -17,24 +17,19 @@
 import pytest
 import yastn
 import yastn.tn.mps as mps
+try:
+    from ._model_utils import heisenberg_nn
+except ImportError:  # running the file directly
+    from _model_utils import heisenberg_nn
 
 tol = 1e-12  # pylint: disable=invalid-name
-
-
-def _heisenberg(ops, N):
-    I = mps.product_mpo(ops.I(), N)  # noqa: E741
-    terms = [mps.Hterm(0.5, [i, i + 1], [ops.sp(), ops.sm()]) for i in range(N - 1)]
-    terms += [mps.Hterm(0.5, [i, i + 1], [ops.sm(), ops.sp()]) for i in range(N - 1)]
-    terms += [mps.Hterm(1.0, [i, i + 1], [ops.sz(), ops.sz()]) for i in range(N - 1)]
-    return I, mps.generate_mpo(I, terms)
 
 
 @pytest.mark.parametrize("key", [None, "reverse"])
 def test_mps_mpo_to_nonsymmetric(config_kwargs, key):
     """ Overlaps and expectation values are the same after converting MPS and MPO. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
-    I, H = _heisenberg(ops, N=6)  # noqa: E741
+    I, _, H = heisenberg_nn(ops, N=6)  # noqa: E741
     psi = mps.random_mps(I, n=0, D_total=8)
     psi.canonize_(to='first')  # canonical form makes the legs of neighboring tensors consistent
 
@@ -56,8 +51,7 @@ def test_mps_mpo_to_nonsymmetric(config_kwargs, key):
 def test_mps_to_nonsymmetric_fused(config_kwargs):
     """ Hard-fused physical legs keep their fusion; fused virtual legs raise an error. """
     ops = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    ops.random_seed(seed=0)
-    _, H = _heisenberg(ops, N=4)
+    _, _, H = heisenberg_nn(ops, N=4)
     # MPO legs are (left, ket, right, bra); fused ket and bra legs give MPS with a hard-fused physical leg
     phi = mps.Mps(N=H.N)
     for n in H.sweep():
@@ -80,7 +74,7 @@ def test_mps_to_nonsymmetric_fused(config_kwargs):
     Hv = H.shallow_copy()
     Hv.A[0] = H[0].add_leg(axis=3, s=-1).fuse_legs(axes=(0, 1, (2, 3), 4), mode='hard')
     with pytest.raises(yastn.YastnError,
-                       match="to_nonsymmetric\\(\\) is not supported for fused virtual legs."):
+                       match=r"MpsMpoOBC.to_nonsymmetric\(\) is not supported for fused virtual legs"):
         Hv.to_nonsymmetric()
 
 
@@ -90,7 +84,7 @@ def test_mps_to_nonsymmetric_fermionic(config_kwargs):
     I = mps.product_mpo(ops.I(), N=4)  # noqa: E741
     psi = mps.random_mps(I, n=2, D_total=4)
     with pytest.raises(yastn.YastnError,
-                       match="to_nonsymmetric\\(\\) is not supported for fermionic config"):
+                       match=r"MpsMpoOBC.to_nonsymmetric\(\) is not supported for fermionic config"):
         psi.to_nonsymmetric()
 
 

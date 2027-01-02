@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 from __future__ import annotations
-import logging
 from typing import Sequence
 
 from ._env_ctm import EnvCTM, proj_corners
@@ -24,7 +23,6 @@ from .._geometry import Lattice
 from .._peps import Peps2Layers
 from ....tensor import Leg, YastnError, tensordot
 
-logger = logging.Logger('ctmrg')
 
 class EnvFlip:
     """Read-only view: tensors are flipped on access."""

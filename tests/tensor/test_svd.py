@@ -260,7 +260,80 @@ def test_svd_truncate_lowrank(config_kwargs):
     assert yastn.norm(a1 - a2) < tol
 
 
-@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', pytest.param('randomized', marks=randomized_test)])
+def test_svd_return_discarded(config_kwargs):
+    """Check the discarded weight returned by svd_with_truncation."""
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    legs = [yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3)),
+            yastn.Leg(config_U1, s=1, t=(-1, 0), D=(2, 3)),
+            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 2, 3)),
+            yastn.Leg(config_U1, s=-1, t=(-1, 0, 1), D=(1, 2, 3))]
+    a = yastn.rand(config=config_U1, n=1, legs=legs)
+    U, S, V = yastn.linalg.svd(a, axes=((0, 1), (2, 3)), sU=-1)
+
+    # Fix the singular values explicitly, so that the discarded weight is known.
+    vals = {}
+    for t, D in zip(S.get_blocks_charge(), S.get_blocks_shape()):
+        vals[t] = [2. ** (-ii - sum(t[:1]) - 1) for ii in range(D[0])]
+        S.set_block(ts=t, Ds=D[0], val=vals[t])
+    a = yastn.ncon([U, S, V], [(-1, -2, 1), (1, 2), (2, -3, -4)])
+    all_vals = sorted((x for v in vals.values() for x in v), reverse=True)
+    norm_all = sum(x ** 2 for x in all_vals) ** 0.5
+
+    for D_total in (1, 4, 7, len(all_vals), 100):
+        opts = {'D_total': D_total}
+        U1, S1, V1 = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), sU=-1, **opts)
+        U2, S2, V2, discarded = yastn.linalg.svd_with_truncation(a, axes=((0, 1), (2, 3)), sU=-1, **opts,
+                                                                 return_discarded=True)
+        assert all(yastn.norm(x - y) < tol for x, y in [(U1, U2), (S1, S2), (V1, V2)])
+        ref = sum(x ** 2 for x in all_vals[D_total:]) ** 0.5 / norm_all
+        assert abs(discarded - ref) < tol
+        assert yastn.norm(a - U2 @ S2 @ V2) / yastn.norm(a) < ref + tol
+
+    # Also as a Tensor method, with the new leg placed elsewhere.
+    U, S, V, discarded = a.svd_with_truncation(axes=((0, 1), (2, 3)), sU=-1, Uaxis=0, Vaxis=2, tol=0.3,
+                                               return_discarded=True)
+    assert U.ndim == 3 and V.ndim == 3 and 0 < discarded < 1
+
+    # The discarded weight of a zero tensor is 0.
+    a0 = yastn.zeros(config=config_U1, n=1, legs=legs)
+    _, S0, _, discarded = yastn.linalg.svd_with_truncation(a0, axes=((0, 1), (2, 3)), D_total=2, return_discarded=True)
+    assert discarded == 0
+
+
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', 'krylov', pytest.param('randomized', marks=randomized_test)])
+def test_svd_partial_D_total(config_kwargs, policy):
+    """ For partial SVD in svd_with_truncation, D_total sets the number of computed values if D_block and k_block are not given. """
+    config = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config, s=1, t=(0, 1), D=(40, 40))
+    U, S, V = yastn.linalg.svd(yastn.rand(config=config, legs=[leg, leg.conj()]))
+    # largest values are in block (0, 0); values 5 and 6 are close to each other
+    S.set_block(ts=(0, 0), Ds=40, val=[1.5 ** -n if n != 5 else 1.0001 * 1.5 ** -6 for n in range(40)])
+    S.set_block(ts=(-1, -1), Ds=40, val=[1.5 ** (-n - 6.5) for n in range(40)])
+    a = U @ S @ V
+
+    def kept(**kwargs):
+        _, S, _ = yastn.linalg.svd_with_truncation(a, axes=(0, 1), **kwargs)
+        return S
+
+    opts = {'block_arnoldi': {'svds_thresh': 1},  # employ the partial solver also in small blocks
+            'randomized': {'q': 30, 'niter': 4}}.get(policy, {})
+    for trunc, num in (({'D_total': 4}, 4),  # all in one block
+                       ({'D_total': 12}, 12),
+                       ({'D_total': 12, 'tol': 1e-2}, 12),
+                       ({'D_total': 12, 'D_block': {(0,): 2, (-1,): 3}}, 5),  # D_block has precedence
+                       ({'D_total': 6, 'eps_multiplet': 1e-2}, 5),  # the multiplet is truncated down
+                       ({'D_total': 7, 'eps_multiplet': 1e-2}, 7)):
+        ref, res = kept(**trunc), kept(policy=policy, **trunc, **opts)
+        assert res.size == ref.size == num
+        assert yastn.norm(res - ref) < 1e-6
+    assert kept(D_total=12, k_block=3, policy=policy, **opts).size == 6  # k_block has precedence
+
+    for trunc in ({}, {'tol': 1e-2}, {'D_total': 4, 'largest_gap': True}, {'D_total': 4, 'mask_f': yastn.truncation_mask}):
+        with pytest.raises(yastn.YastnError, match="requires passing argument D_block or k_block"):
+            kept(policy=policy, **trunc)
+
+
+@pytest.mark.parametrize('policy', ['lowrank', 'block_arnoldi', 'krylov', pytest.param('randomized', marks=randomized_test)])
 @pytest.mark.parametrize('sym, ts', [('U1', (-2, -1, 0, 1, 2)), ('Z3', (0, 1, 2))])
 def test_svd_partial_dict_D_block(config_kwargs, sym, ts, policy):
     """Charges in dict D_block refer to charges of S, for partial and full SVD, and all signatures."""

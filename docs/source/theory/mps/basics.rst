@@ -16,7 +16,7 @@ To form a **matrix product state**, SVD at first divides `0`-th site from `1-to-
 then `0-to-1` from `2-to-(N-1)`-th, and so on until the state is decomposed into a product of `N` tensors.
 
 .. math::
-    \Psi^{\sigma_0,\sigma_1\dots \sigma_{N-1}} \in \mathcal{H}_0 \otimes \mathcal{H}_1 \cdots \otimes \mathcal{H}_{N-1} \xrightarrow{SVD}{\sum_{j_0,j_1\dots j_{N-1}} \, A^{\sigma_0}_{,j_0} A^{\sigma_1}_{j_0,j_1} \dots A^{\sigma_{N-2}}_{j_{N-2},j_{N-1}} A^{\sigma_{N-1}}_{j_{N-1},}}
+    \Psi^{\sigma_0,\sigma_1\dots \sigma_{N-1}} \in \mathcal{H}_0 \otimes \mathcal{H}_1 \cdots \otimes \mathcal{H}_{N-1} \xrightarrow{SVD}{\sum_{j_0,j_1\dots j_{N-2}} \, A^{\sigma_0}_{,j_0} A^{\sigma_1}_{j_0,j_1} \dots A^{\sigma_{N-2}}_{j_{N-3},j_{N-2}} A^{\sigma_{N-1}}_{j_{N-2},}}
 
 A single tensor :math:`A_j` is a rank-3 array of size :math:`D_{j-1,j}{\times}d_j{\times}D_{j,j+1}`,
 where :math:`d_j` is the dimension of local Hilbert space, i.e., a *physical* dimension,
@@ -90,7 +90,7 @@ terminal bond dimensions are :math:`D_{-1,0}=1` and :math:`D_{N-1,N}=1`.
 
         # MPO for N=5 sites with open boundary conditions
 
-           d_0           d_1           d_2           d_3           d_4
+           d^0           d^1           d^2           d^3           d^4
            _|_           _|_           _|_           _|_           _|_
         1-|___|-D_{0,1}-|___|-D_{1,2}-|___|-D_{2,3}-|___|-D_{3,4}-|___|-1
             |             |             |             |             |
@@ -109,7 +109,7 @@ Canonical form
 The practical success of matrix product states is closely tied to their canonical forms,
 accompanied by exact and efficient procedures to transform between them.
 The canonical form is defined with respect to a specific position in the MPS.
-Let us focus on a canonical form with respect to the *j*-to-*j+1*-th bond of the MPS,
+Let us focus on a canonical form with respect to the bond between sites *j-1* and *j* of the MPS,
 which we represent diagrammatically below.
 
 ::
@@ -193,7 +193,7 @@ The overlap can be efficiently calculated for any pair of vectors and operator i
 References
 ----------
 
-1. "Matrix product states, projected entangled pair states, and variational renormalization group methods for quantum spin systems", F. Verstraete, J.I. Cirac, V. Murga, `Advances in Physics 57, 143-224 (2009) <https://arxiv.org/pdf/0907.2796>`_
+1. "Matrix product states, projected entangled pair states, and variational renormalization group methods for quantum spin systems", F. Verstraete, J.I. Cirac, V. Murga, `Advances in Physics 57, 143-224 (2008) <https://arxiv.org/pdf/0907.2796>`_
 2. "The density-matrix renormalization group in the age of matrix product states" U. Schollwoeck, `Annals of Physics 326, 96-192 (2011) <https://arxiv.org/pdf/1008.3477.pdf>`_
 3. "The Tensor Networks Anthology: Simulation techniques for many-body quantum lattice systems" P. Silvi, F. Tschirsich, M. Gerster, J. Jünemann, D. Jaschke, M. Rizzi, S. Montangero, `SciPost Phys. Lect. Notes 8 (2019) <https://scipost.org/SciPostPhysLectNotes.8>`_
 4. "Tensor network contractions: Methods and applications to quantum many-body systems" S.-J. Ran, E. Tirrito, C. Peng, X. Chen, L. Tagliacozzo, G. Su, M. Lewenstein `Lecture Notes in Physics, Volume 964, (2020) <https://link.springer.com/book/10.1007/978-3-030-34489-4>`_

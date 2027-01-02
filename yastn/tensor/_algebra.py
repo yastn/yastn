@@ -62,7 +62,7 @@ def __sub__(a, b) -> 'Tensor':
     return out
 
 
-def add(*tensors, amplitudes=None, lazy_threshold=None, **kwargs) -> 'Tensor':
+def add(*tensors, amplitudes=None, lazy_threshold=None) -> 'Tensor':
     r"""
     Linear combination of tensors with given amplitudes, :math:`\sum_i amplitudes[i] tensors[i]`.
 
@@ -82,13 +82,13 @@ def add(*tensors, amplitudes=None, lazy_threshold=None, **kwargs) -> 'Tensor':
         fraction of the blocks allowed by the merged legs, the result stores only the filled ones.
         ``None`` takes the value from the tensors' config.
     """
-    if amplitudes is not None:
-        if len(tensors) != len(amplitudes):
-            raise YastnError("Number of tensors and amplitudes do not match.")
-        tensors = [v * amp if amp is not None else v for v, amp in zip(tensors, amplitudes)]
+    if amplitudes is None:
+        amplitudes = [None] * len(tensors)
+    elif len(tensors) != len(amplitudes):
+        raise YastnError("Number of tensors and amplitudes do not match.")
 
     if len(tensors) == 1:
-        return tensors[0]
+        return tensors[0] if amplitudes[0] is None else tensors[0] * amplitudes[0]
 
     tensors, hfs = _pre_addition(*tensors)
     structs = [a.struct for a in tensors]
@@ -96,9 +96,9 @@ def add(*tensors, amplitudes=None, lazy_threshold=None, **kwargs) -> 'Tensor':
         lazy_threshold = tensors[0].config.lazy_threshold
     metas, size, struct_new = _meta_addition(tensors[0].config.sym, *structs, lazy_threshold=lazy_threshold)
     if active_flop_tracer() is not None:  # tracing: keep the struct change, skip the data op
-        data = sum(v._data[:0] for v in tensors)
+        data = sum(v._data[:0] if amp is None else v._data[:0] * amp for v, amp in zip(tensors, amplitudes))
     else:
-        data = tensors[0].config.backend.add([v._data for v in tensors], metas, size)
+        data = tensors[0].config.backend.add([v._data for v in tensors], metas, size, amplitudes)
     out = tensors[0]._replace(hfs=hfs, struct=struct_new, data=data)
     return out
 

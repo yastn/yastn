@@ -5,7 +5,10 @@ Multiplication by a scalar
 ---------------------------
 
 MPS/MPO can be multiplied by a scalar using regular :code:`*` and :code:`/` operators,
-i.e., :code:`B = a * A`, :code:`B = A * a` or :code:`B = A / a`.
+i.e., :code:`B = a * A`, :code:`B = A * a` or :code:`B = A / a`, and negated, :code:`B = -A`.
+The result is a shallow copy of :code:`A`. The absolute value of the scalar is accumulated in the real
+and positive attribute :code:`B.factor`, which separates the norm from the canonical form of tensors,
+and its phase (sign) multiplies the tensor at the first site.
 
 
 Conjugation and transpose
@@ -40,7 +43,7 @@ To add many MPS/MPOs :math:`A_0, A_1,\dots` at once, use :code:`yastn.tn.mps.add
 
 .. autofunction:: yastn.tn.mps.add
 
-Following example show an addition of two MPSs:
+The following example shows an addition of two MPSs:
 
 ::
 
