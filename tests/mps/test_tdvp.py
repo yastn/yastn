@@ -674,5 +674,10 @@ def test_tdvp_expmv_info(config_kwargs, method):
     assert (out.info[0]['expmv']['krylov_steps'] == 0) == (method == '2site')
 
 
+def test_evolve_alias():
+    """ evolve_ is another name of tdvp_ """
+    assert mps.evolve_ is mps.tdvp_
+
+
 if __name__ == '__main__':
     pytest.main([__file__, "-vs", "--durations=0"])

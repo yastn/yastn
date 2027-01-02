@@ -26,3 +26,5 @@ from ._measure import rdm, rdm_1site, rdm_2site, mutual_information_2site
 from ._mps_obc import MpsMpoOBC, MpoPBC, Mps, Mpo, add, multiply
 from ._projection_error import projection_error
 from ._tdvp import tdvp_, tdvp_Kraus_
+
+evolve_ = tdvp_  # alias; not all methods are TDVP, e.g., method='krylov'

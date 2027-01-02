@@ -8,7 +8,7 @@ By default, :code:`H` is not assumed to be hermitian; for a hermitian :code:`H`,
 This applies to all methods described below.
 The state :code:`psi` is given as MPS or MPO.
 
-A high-level function organizing TDVP simulations is :code:`yastn.tn.mps.tdvp_()`.
+A high-level function organizing TDVP simulations is :code:`yastn.tn.mps.tdvp_()`, also available as :code:`yastn.tn.mps.evolve_()`.
 See examples at :ref:`examples/mps/algorithms_tdvp:sudden quench in a free-fermionic model` and
 :ref:`examples/mps/algorithms_tdvp:quench across a quantum critical point in a transverse ising chain`.
 
@@ -28,6 +28,11 @@ The method can be changed in between the snapshots yielded by :code:`tdvp_()`, u
 switching from :code:`'krylov'` to :code:`'2site'` once the bond dimension has grown.
 
 .. autofunction:: yastn.tn.mps.tdvp_
+
+.. function:: yastn.tn.mps.evolve_(psi, H, ...)
+
+    Alias of :meth:`yastn.tn.mps.tdvp_`, with the same arguments. The name reflects that
+    ``method='krylov'`` is a global time step, and not a TDVP sweep.
 
 TDVP with Kraus operators
 -------------------------

@@ -1,3 +1,7 @@
+02-01-2027
+- new `yastn.tn.mps.evolve_`, an alias of `yastn.tn.mps.tdvp_`.
+
+
 01-01-2027
 - Statistics reported by `yastn.tn.mps.dmrg_`, `tdvp_`, `compression_`, `zipper`, `projection_error`, and `truncate_`, and the discarded weight
 returned by `yastn.linalg.svd_with_truncation`, are Python numbers. Some of them were scalars of the backend, e.g., 0-dimensional torch tensors.
