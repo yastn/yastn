@@ -419,13 +419,12 @@ def tensordot_nonabelian(Adata, Bdata, plan, steps_a=(), steps_b=()):
         # Keep a zero derivative for both inputs, including empty tensors.
         return (Adata.new_zeros(plan.size, dtype=dtype)
                 + Adata[:0].sum() + Bdata[:0].sum())
-    from ._recoupling import recoupling_sequence_plan, unfuse_sequence_plan
+    from ._recoupling import recoupling_sequence_plan, can_compose_recoupling
     recouplings = []
     for steps, slices, shapes in ((steps_a, plan.slices_a, plan.shapes_a),
                                   (steps_b, plan.slices_b, plan.shapes_b)):
         if steps:
-            outputs = tuple((start, shape) for (start, _), shape in zip(slices, shapes))
-            if unfuse_sequence_plan(tuple(('recouple', order, meta) for order, meta in steps), outputs) is None:
+            if not can_compose_recoupling(steps, slices, packed_shapes=shapes):
                 return None
             recouplings.append(recoupling_sequence_plan(steps))
         else:

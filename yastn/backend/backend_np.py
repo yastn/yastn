@@ -715,6 +715,35 @@ def dot(Adata, Bdata, meta_dot, Dsize):
     return newdata
 
 
+def recouple_dot_sum(Adata, Bdata, meta_dot, Areshape, Breshape, Asteps, Bsteps, Dsize):
+    """Apply F/R maps only to the two reduced blocks needed by each product."""
+    from ._recoupling import recoupling_sequence_plan, composed_recoupling_terms
+
+    dtype = np.promote_types(Adata.dtype, Bdata.dtype)
+
+    def operand(data, layout, steps):
+        plan = recoupling_sequence_plan(steps) if steps else None
+
+        def block(index):
+            sl, shape, rows, cols = layout[index]
+            if plan is None:
+                return data[sl].reshape(rows, cols)
+            result = np.zeros(shape, dtype=dtype)
+            for source, old_shape, coef in composed_recoupling_terms(plan, sl.start):
+                values = data[source:source + result.size].reshape(old_shape)
+                result += coef * values.transpose(plan[0])
+            return result.reshape(rows, cols)
+        return block
+
+    left = operand(Adata, Areshape, Asteps)
+    right = operand(Bdata, Breshape, Bsteps)
+    result = np.zeros(Dsize, dtype=dtype)
+    for sl, shape, ia, ib, weight in meta_dot:
+        target = result[sl].reshape(shape)
+        target += weight * np.dot(left(ia), right(ib))
+    return result
+
+
 def transpose_dot_sum(Adata, Bdata, meta_dot, Areshape, Breshape, Aorder, Border, Dsize):
     dtype = np.promote_types(Adata.dtype, Bdata.dtype)
     newdata = np.zeros(Dsize, dtype=dtype)

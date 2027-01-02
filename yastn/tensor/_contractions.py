@@ -241,21 +241,34 @@ def _tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, block_sum=False,
     if block_sum is not False:
         return _tensordot_block_sum(a, b, nout_a, nin_a, nin_b, nout_b, hfs_c, mfs_c, block_sum, lazy_threshold)
 
-    # Put every non-Abelian contraction into the canonical gluing geometry:
+    if a.config.tensordot_policy not in ('fuse_to_matrix', 'fuse_contracted', 'no_fusion'):
+        raise YastnError("Tensordot policy not recognized. It should be 'fuse_to_matrix', 'fuse_contracted', or 'no_fusion'.")
+    if lazy_threshold is None:
+        lazy_threshold = a.config.lazy_threshold
+
+    if (a.config.sym.SYM_ID in ('SU2', 'SU2xU1')
+            and a.config.backend.BACKEND_ID in ('np', 'torch')
+            and a.config.tensordot_policy != 'no_fusion'):
+        fused = _tensordot_fused_nonabelian(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold)
+        if fused is not None:
+            return fused._replace(mfs=mfs_c, hfs=hfs_c)
+
+    # Put the remaining non-Abelian contractions into canonical gluing order:
     # outgoing-a, contracted-a and contracted-b, outgoing-b.  For Abelian
     # tensors this is merely a backend transpose; in a branching category it
     # is the F/R recoupling that exposes the two contracted subtrees.
     if not getattr(a.config.sym, 'IS_ABELIAN', True):
         order_a = nout_a + nin_a
         order_b = nin_b + nout_b
-        if (a.config.backend.BACKEND_ID in ('torch', 'torch_cutensor')
+        # Explicit no_fusion prioritizes working memory even for small inputs.
+        stream = (a.config.tensordot_policy == 'no_fusion'
+                  and a.config.backend.BACKEND_ID in ('np', 'torch'))
+        if ((stream or (a.config.backend.BACKEND_ID in ('torch', 'torch_cutensor')
+                        and max(a.size, b.size) >= _NONABELIAN_RECOUPLE_MIN_SIZE))
                 and getattr(a.config.backend, 'recouple_dot_sum', None) is not None
-                and max(a.size, b.size) >= _NONABELIAN_RECOUPLE_MIN_SIZE
                 and active_flop_tracer() is None
-                and a.config.tensordot_policy in ('fuse_to_matrix', 'fuse_contracted', 'no_fusion')
                 and (order_a != tuple(range(a.ndim_n)) or order_b != tuple(range(b.ndim_n)))):
-            threshold = a.config.lazy_threshold if lazy_threshold is None else lazy_threshold
-            data, struct_out = _tensordot_recoupled(a, b, nout_a, nin_a, nin_b, nout_b, threshold)
+            data, struct_out = _tensordot_recoupled(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold)
             if data is not None:
                 return a._replace(data=data, struct=struct_out, mfs=mfs_c, hfs=hfs_c, trans=None)
         if order_a != tuple(range(a.ndim_n)):
@@ -267,12 +280,6 @@ def _tensordot(a, b, axes, conj=(0, 0), lazy_threshold=None, *, block_sum=False,
         nin_a = tuple(range(na, na + nc))
         nin_b = tuple(range(nc))
         nout_b = tuple(range(nc, nc + nb))
-
-    if a.config.tensordot_policy not in ['fuse_to_matrix', 'fuse_contracted', 'no_fusion']:
-        raise YastnError("Tensordot policy not recognized. It should be 'fuse_to_matrix', 'fuse_contracted', or 'no_fusion'.")
-
-    if lazy_threshold is None:
-        lazy_threshold = a.config.lazy_threshold
 
     # A branching fusion category cannot use the Abelian reshape/fuse kernels:
     # they assume one effective charge per tuple of input charges.  The
@@ -393,6 +400,46 @@ def _tensordot_block_sum(a, b, nout_a, nin_a, nin_b, nout_b, hfs_c, mfs_c, block
         raise YastnError("Contraction slices have incompatible output fusion histories.")
     a.config.backend.accumulate_dot_blocks_(data, a.data, b.data, meta, ra, rb, *steps, offsets)
     return a._replace(data=data, struct=struct, mfs=mfs_c, hfs=hfs_c, trans=None)
+
+
+def _tensordot_fused_nonabelian(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
+    """Expose the contracted subtree on both sides, keeping its irrep channels.
+
+    For matrix fusion also group each outgoing subtree and undo just that
+    layer on the result. The inner product still needs the CG gluing weight.
+    """
+    from ._merging import _fuse_disjoint_nonabelian_groups
+
+    matrix = a.config.tensordot_policy == 'fuse_to_matrix'
+    # Empty groups and charged roots need the general channel-aware gluing.
+    # A single contracted leg is already in the fuse_contracted layout.
+    if (not nout_a or not nout_b or not nin_a or a.n != a.config.sym.zero()
+            or b.n != b.config.sym.zero() or (not matrix and len(nin_a) == 1)
+            or not a.size or not b.size):
+        return None
+    if any(a.struct.legs[i] != b.struct.legs[j].conj() for i, j in zip(nin_a, nin_b)):
+        return None
+
+    def prepare(tensor, groups):
+        # Groups already refer to storage axes, including pending transposes.
+        tensor = tensor._replace(trans=None, mfs=None)
+        if all(len(group) == 1 for group in groups):
+            return _apply_fusion_tree_transpose(tensor, tuple(g[0] for g in groups))
+        return _fuse_disjoint_nonabelian_groups(tensor, groups)
+
+    left = (nout_a,) if matrix else tuple((i,) for i in nout_a)
+    right = (nout_b,) if matrix else tuple((i,) for i in nout_b)
+    x = prepare(a, left + (nin_a,))
+    y = prepare(b, (nin_b,) + right)
+    if x.struct.legs[-1] != y.struct.legs[0].conj() or x.hfs[-1] != y.hfs[0].conj():
+        # A mask can remove different channels on the two sides.
+        return None
+    data, struct = _tensordot_nf(x, y, tuple(range(len(left))), (len(left),),
+                                (0,), tuple(range(1, len(right) + 1)), lazy_threshold)
+    hfs = x.hfs[:-1] + y.hfs[1:]
+    result = a._replace(data=data, struct=struct, hfs=hfs, mfs=((1,),) * len(hfs), trans=None)
+    undo = tuple(i for i, group in enumerate(left + right) if len(group) > 1)
+    return result.unfuse_legs(undo) if undo else result
 
 
 def _canonical_contraction_inputs(a, b, nout_a, nin_a, nin_b, nout_b):

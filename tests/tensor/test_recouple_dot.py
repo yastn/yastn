@@ -1,7 +1,6 @@
 """Contractions recouple requested blocks without full input intermediates."""
 import pytest
 import yastn
-from yastn.tensor import _contractions as contractions
 
 torch = pytest.importorskip('torch')
 from yastn.backend import backend_torch
@@ -9,8 +8,9 @@ from yastn.backend._backend_torch_backwards import _MatrixBlocks
 
 
 @pytest.fixture(autouse=True)
-def streamed_contractions(monkeypatch):
-    monkeypatch.setattr(contractions, '_NONABELIAN_RECOUPLE_MIN_SIZE', 0)
+def streamed_contractions(config_kwargs):
+    # These tests target the streamed reduced-block kernel, not hard fusion.
+    config_kwargs['tensordot_policy'] = 'no_fusion'
 
 
 @pytest.mark.parametrize('sym', ['SU2', 'SU2xU1'])
@@ -164,7 +164,7 @@ def test_recoupled_composition_fallback(config_kwargs, monkeypatch):
 
 
 def test_recoupled_allocation_bound(monkeypatch):
-    config = yastn.make_config(backend='torch', sym='SU2')
+    config = yastn.make_config(backend='torch', sym='SU2', tensordot_policy='no_fusion')
     leg = yastn.Leg(config, t=(0, 1, 2), D=(3, 3, 1))  # D=12.
     a = yastn.rand(config, legs=(leg, leg.conj()) * 2)
     b = yastn.rand_like(a)

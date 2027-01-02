@@ -60,7 +60,30 @@ def composed_recoupling_terms(plan, destination):
 _UNFUSE_COMPOSITION_MAX_WORK_RATIO = 4
 
 
+def can_compose_recoupling(steps, outputs, *, packed_shapes=None):
+    """Check the work limit for a contraction, including repeated packed outputs."""
+    return _composition_allowed(steps, outputs, packed_shapes, _UNFUSE_COMPOSITION_MAX_WORK_RATIO)
+
+
+@register_cache(key='recoupling_cost')
+@lru_cache(maxsize=16)
+def _composition_allowed(steps, outputs, packed_shapes, max_ratio):
+    # The contraction kernels have their own indexes. Keep only the decision,
+    # including negative results, and never cache tensor values or devices.
+    if packed_shapes is not None:
+        # Reuse the two immutable tables in the TAPP plan as keys. Avoid
+        # materializing another tuple per product on both hits and misses.
+        outputs = ((start, shape) for (start, _), shape in zip(outputs, packed_shapes))
+    records = (('recouple', order, meta) for order, meta in steps)
+    return _unfuse_plan(records, outputs, max_ratio, build_index=False)
+
+
 def unfuse_sequence_plan(steps, outputs):
+    """Index operations, declining compositions whose path count explodes."""
+    return _unfuse_plan(steps, outputs, _UNFUSE_COMPOSITION_MAX_WORK_RATIO, build_index=True)
+
+
+def _unfuse_plan(steps, outputs, max_ratio, *, build_index):
     """Index operations, declining compositions whose path count explodes.
 
     This conservative bound ignores cancellations and identical source views.
@@ -70,20 +93,23 @@ def unfuse_sequence_plan(steps, outputs):
     counts, sequential_work = None, 0
     for kind, parameter, records in steps:
         incoming, next_counts = {}, {}
-        for destination, *record in records:
-            incoming.setdefault(destination, []).append(tuple(record))
-            source = record[0]
+        for record in records:
+            destination, source = record[:2]
+            if build_index:
+                incoming.setdefault(destination, []).append(record[1:])
             count = 1 if counts is None else counts.get(source, 0)
             next_counts[destination] = next_counts.get(destination, 0) + count
-            shape = record[1] if kind == 'recouple' else record[2]
+            shape = record[2] if kind == 'recouple' else record[3]
             sequential_work += prod(shape)
-        indexed.append((kind, parameter, incoming))
+        if build_index:
+            indexed.append((kind, parameter, incoming))
         counts = next_counts
     composed_work = (sum(prod(shape) * counts.get(destination, 0) for destination, shape in outputs)
                      if counts is not None else 0)
-    if composed_work > _UNFUSE_COMPOSITION_MAX_WORK_RATIO * sequential_work:
-        return None
-    return tuple(indexed)
+    allowed = composed_work <= max_ratio * sequential_work
+    if not build_index:
+        return allowed
+    return tuple(indexed) if allowed else None
 
 
 def unfuse_sequence_blocks(plan, outputs):

@@ -1107,12 +1107,12 @@ def accumulate_dot_blocks_(out, a, b, meta, ra, rb, steps_a, steps_b, offsets):
 
 def recouple_dot_sum(Adata, Bdata, meta_dot, Areshape, Breshape, Asteps, Bsteps, Dsize):
     """Recouple only the blocks requested by the contraction's bounded cache."""
-    from ._recoupling import recoupling_sequence_plan, unfuse_sequence_plan
+    from ._recoupling import recoupling_sequence_plan, can_compose_recoupling
     plans = []
     for steps, reshape in ((Asteps, Areshape), (Bsteps, Breshape)):
         if steps:
             outputs = tuple((sl.start, shape) for sl, shape, _, _ in reshape)
-            if unfuse_sequence_plan(tuple(('recouple', order, meta) for order, meta in steps), outputs) is None:
+            if not can_compose_recoupling(steps, outputs):
                 return None
             plans.append(recoupling_sequence_plan(steps))
         else:
