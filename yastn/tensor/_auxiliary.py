@@ -326,7 +326,6 @@ def get_blocks(sym, struct) -> _blocks:
     return _blocks(t=tblocks, D=Dblocks, slc=slices, size=size, nblocks=nblocks, coords=iblocks)
 
 
-
 @nsys_profile
 def locate_rows(tset, query):
     """
@@ -458,7 +457,7 @@ def _charge_histogram(sym, legs):
     products of dimensions. Counts are int64 when they cannot overflow and exact Python ints
     (object arrays) otherwise. No legs give the single zero charge with weights ``(1, 1)``.
     """
-    bound = prod(sum(leg.D) for leg in legs) # >= every el (and cnt) entry
+    bound = prod(sum(leg.D) for leg in legs)  # >= every el (and cnt) entry
     dtype = np.int64 if bound < 2 ** 62 else object
     rows = np.zeros((1, sym.NSYM), dtype=np.int64)
     cnt, el = np.ones(1, dtype=dtype), np.ones(1, dtype=dtype)

@@ -393,7 +393,7 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
     tracer = active_flop_tracer()
     if tracer is not None:
         # FLOP tracing: count this rank's bin with the single-process engine (structures
-        # only, nothing moved to the device), then add the other ranks' counts. 
+        # only, nothing moved to the device), then add the other ranks' counts.
         # Use Python ints, so large totals stay exact.
         meta = {"ig_list": ig_list, "out_ig": out_ig, "unroll": unroll, "optimize": optimize,
                 "swap": swap, "ncon_kwargs": kwargs, "per_combo_path": per_combo_path,
@@ -406,7 +406,8 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
         dist.all_gather_object(counts, (tracer.gemm - gemm0, tracer.sum - sum0), group=group)
         tracer.gemm = gemm0 + sum(c[0] for c in counts)
         tracer.sum = sum0 + sum(c[1] for c in counts)
-        data = cfg.backend.zeros((0,), dtype=tensors[0].yastn_dtype, device=device)
+        dtype = reduce(torch.promote_types, (t._data.dtype for t in tensors))
+        data = torch.zeros((0,), dtype=dtype, device=device)
         return Tensor.from_dict({**full_struct, "data": data, "size": 0}, config=cfg)
 
     # Split each input into (data on this rank's device, picklable meta).

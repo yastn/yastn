@@ -186,8 +186,8 @@ def trace_flops():
       so the full per-pair meta is built, with memory linear in the number of block pairs.
 
     Sliced :func:`yastn.tensor.oe_blocksparse.contract_with_unroll` counts each combo on
-    structures only, after the same per-combo prefilter that the contraction runs. With ``distributed=True``, 
-    each rank counts its own combos and the counts are summed across ranks. 
+    structures only, after the same per-combo prefilter that the contraction runs. With ``distributed=True``,
+    each rank counts its own combos and the counts are summed across ranks.
     Multiprocessing (``devices``) is refused while tracing.
     """
     tracer = _FlopTracer()  # created here, discarded on exit -- not a global

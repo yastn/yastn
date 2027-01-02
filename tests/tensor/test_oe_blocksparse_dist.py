@@ -170,12 +170,12 @@ def _backward_diff_without_blocks(cfg):
     return max(float(yastn.norm(g - r)) for g, r in zip(*grads))
 
 
-def _traced_mismatch(cfg, spec):
+def _traced_mismatch(cfg, spec, fuse, dtypes):
     """FLOP tracing with distributed=True: every rank must report the serial count of the
     whole contraction (each rank counts its bin, the counts are summed) and the serial
-    output struct, with empty data. Returns a description of the mismatch, or ''."""
+    output struct and dtype, with empty data. Returns a description of the mismatch, or ''."""
     import yastn
-    (A, B, C), legs = _build(cfg)
+    (A, B, C), legs = _build(cfg, fuse, dtypes)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     with yastn.trace_flops() as ref:
@@ -186,19 +186,21 @@ def _traced_mismatch(cfg, spec):
         return f"counts {(tr.gemm, tr.sum)} != serial {(ref.gemm, ref.sum)}"
     if distrib.struct != serial.struct:
         return "struct differs from serial"
+    if distrib.yastn_dtype != serial.yastn_dtype:
+        return "dtype differs from serial"
     if distrib.config.backend.get_size(distrib.data) != 0:
         return "data not empty"
     return ""
 
 
-def _sharded_prefilter_mismatch(cfg, spec, rank, world):
+def _sharded_prefilter_mismatch(cfg, spec, fuse, dtypes, rank, world):
     """The prefilter sharded over ranks and gathered (as the distributed driver does it) must
     equal the unsharded call. Returns a description of the mismatch, or ''."""
     import torch.distributed as dist
     import yastn
     from yastn.tensor.oe_blocksparse import _metadata_filter_combos
     from yastn.tensor._oe_blocksparse_dist import _merge_prefilter_shards
-    (A, B, C), legs = _build(cfg)
+    (A, B, C), legs = _build(cfg, fuse, dtypes)
     net = (A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     path, _ = yastn.get_contraction_path(*net)
     unroll = spec(legs)
@@ -267,10 +269,10 @@ def _run_spmd():
     # FLOP tracing across ranks (lazy 0: counted from charge histograms), and the sharded prefilter
     cfg0 = yastn.make_config(sym='U1', backend='torch', default_device=device,
                              default_dtype='float64', tensordot_policy='no_fusion', lazy_threshold=0)
-    for label, spec, *_ in _CASES:
+    for label, *case in _CASES:
         try:
-            for what, msg in (("traced", _traced_mismatch(cfg0, spec)),
-                              ("prefilter", _sharded_prefilter_mismatch(cfg0, spec, rank, world))):
+            for what, msg in (("traced", _traced_mismatch(cfg0, *case)),
+                              ("prefilter", _sharded_prefilter_mismatch(cfg0, *case, rank, world))):
                 if msg:
                     failures.append(f"[{label}] {what}: {msg}")
             if rank == 0:

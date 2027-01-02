@@ -831,8 +831,10 @@ def _traced_vs_pair_plan(a, b, axes, monkeypatch):
     full = a.struct.mask.array is None and b.struct.mask.array is None
     assert [tag for tag, _ in calls] == ['full' if full else 'sector']
     meta_dot, reshape_a, _, _, struct_c = _contractions._meta_tensordot_nf(*calls[0][1], lazy_threshold=0)
-    assert (tr.gemm, tr.sum) == _contractions._flops_tensordot_nf(meta_dot, reshape_a, 'complex' in a.yastn_dtype)
-    assert out.struct == struct_c == yastn.tensordot(a, b, axes=axes, lazy_threshold=0).struct
+    assert (tr.gemm, tr.sum) == _contractions._flops_tensordot_nf(meta_dot, reshape_a, a.is_complex() or b.is_complex())
+    ref = yastn.tensordot(a, b, axes=axes, lazy_threshold=0)
+    assert out.struct == struct_c == ref.struct
+    assert out.yastn_dtype == ref.yastn_dtype
     assert out.config.backend.get_size(out.data) == 0
     return tr.gemm, tr.sum
 
@@ -861,11 +863,11 @@ def test_flop_sector_formula_matches_pair_plan(config_kwargs, monkeypatch):
     c = yastn.rand(config=cU1, legs=[l1.conj(), l2, l3.conj(), l4], n=-1)
     _traced_vs_pair_plan(a, c, ((0, 1, 2, 3), (0, 1, 2, 3)), monkeypatch)
 
-    # complex dtype: gemm x4 and sum x2 relative to real
+    # complex dtype of any of the tensors: gemm x4 and sum x2 relative to real
     ac, bc = a.to(dtype='complex128'), b.to(dtype='complex128')
     real = _traced_vs_pair_plan(a, b, ((1, 3), (2, 0)), monkeypatch)
-    cplx = _traced_vs_pair_plan(ac, bc, ((1, 3), (2, 0)), monkeypatch)
-    assert cplx == (4 * real[0], 2 * real[1])
+    for x, y in ((ac, bc), (a, bc), (ac, b)):
+        assert _traced_vs_pair_plan(x, y, ((1, 3), (2, 0)), monkeypatch) == (4 * real[0], 2 * real[1])
 
     # masked input: a lazy tensordot keeps only the produced blocks, a subset of the allowed ones
     lx = yastn.Leg(cU1, s=1, t=(0,), D=(1,))
@@ -904,17 +906,17 @@ _CHARGE_POOLS = {'dense': [()],
                  'U1xU1xZ2': [(a, b, c) for a in range(-2, 3) for b in range(-2, 3) for c in (0, 1)]}
 
 
-def _random_leg(rng, sym, nmax=4, s=None):
+def _random_leg(sym, nmax=4, s=None):
     """ LegBasic with a random subset of charges of ``sym`` and random dimensions. """
     from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
     pool = _CHARGE_POOLS[sym.SYM_ID]
-    t = tuple(sorted(rng.sample(pool, rng.randint(0, min(nmax, len(pool))))))
-    D = tuple(rng.randint(1, 4) for _ in t)
-    return LegBasic(s=rng.choice((1, -1)) if s is None else s, t=t, D=D)
+    t = tuple(sorted(random.sample(pool, random.randint(0, min(nmax, len(pool))))))
+    D = tuple(random.randint(1, 4) for _ in t)
+    return LegBasic(s=random.choice((1, -1)) if s is None else s, t=t, D=D)
 
 
-def _random_n(rng, sym):
-    return rng.choice(_CHARGE_POOLS[sym.SYM_ID][:4] if sym.SYM_ID == 'U1xU1xZ2' else _CHARGE_POOLS[sym.SYM_ID])
+def _random_n(sym):
+    return random.choice(_CHARGE_POOLS[sym.SYM_ID][:4] if sym.SYM_ID == 'U1xU1xZ2' else _CHARGE_POOLS[sym.SYM_ID])
 
 
 _FLOP_SYMS = ('none', 'Z2', 'Z3', 'U1', 'U1xU1xZ2')
@@ -927,21 +929,20 @@ def test_trimmed_struct_nolazy_matches_get_trimmed_struct():
     from yastn.tensor._auxiliary import get_trimmed_struct, _struct  # pylint: disable=import-outside-toplevel
     from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
     from yastn.tensor._contractions import _trimmed_struct_nolazy  # pylint: disable=import-outside-toplevel
-    rng = random.Random(11)
     nempty = 0
     for sym in (yastn.make_config(sym=x).sym for x in _FLOP_SYMS):
         for _ in range(80):
-            legs = tuple(_random_leg(rng, sym) for _ in range(rng.randint(0, 5)))
-            struct = _struct(legs=legs, n=_random_n(rng, sym))
+            legs = tuple(_random_leg(sym) for _ in range(random.randint(0, 5)))
+            struct = _struct(legs=legs, n=_random_n(sym))
             sub_legs = None
-            if legs and rng.random() < 0.5:
+            if legs and random.random() < 0.5:
                 sub_legs = []
                 for leg in legs:
-                    t = {x for x in leg.t if rng.random() < 0.7}
-                    if sym.NSYM and rng.random() < 0.2:
+                    t = {x for x in leg.t if random.random() < 0.7}
+                    if sym.NSYM and random.random() < 0.2:
                         t.add((9,) * sym.NSYM)  # absent from the full leg
                     t = tuple(sorted(t))
-                    sub_legs.append(LegBasic(s=leg.s, t=t, D=tuple(rng.randint(1, 4) for _ in t)))
+                    sub_legs.append(LegBasic(s=leg.s, t=t, D=tuple(random.randint(1, 4) for _ in t)))
             ref = get_trimmed_struct(sym, struct, sub_legs)
             assert _trimmed_struct_nolazy(sym, struct, sub_legs) == ref
             nempty += any(len(leg.t) == 0 for leg in ref.legs)
@@ -953,10 +954,9 @@ def test_charge_histogram_exact():
     (Python ints) when the weights exceed int64. """
     from yastn.tensor._auxiliary import _charge_histogram  # pylint: disable=import-outside-toplevel
     from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
-    rng = random.Random(5)
     for sym in (yastn.make_config(sym=x).sym for x in _FLOP_SYMS):
         for _ in range(20):
-            legs = [_random_leg(rng, sym) for _ in range(rng.randint(0, 4))]
+            legs = [_random_leg(sym) for _ in range(random.randint(0, 4))]
             ref = {}
             nz = [[(t, d) for t, d in zip(leg.t, leg.D)] for leg in legs]
             for combo in itertools.product(*nz):
@@ -980,24 +980,23 @@ def test_flop_histogram_matches_sector_formula():
     from yastn.tensor._auxiliary import _struct  # pylint: disable=import-outside-toplevel
     from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
     from yastn.tensor import _contractions as C  # pylint: disable=import-outside-toplevel
-    rng = random.Random(3)
     nzero = 0
     for sym in (yastn.make_config(sym=x).sym for x in _FLOP_SYMS):
         for _ in range(60):
-            nc, na, nb = rng.randint(0, 3), rng.randint(0, 3), rng.randint(0, 3)
-            legs_c = [_random_leg(rng, sym) for _ in range(nc)]
+            nc, na, nb = random.randint(0, 3), random.randint(0, 3), random.randint(0, 3)
+            legs_c = [_random_leg(sym) for _ in range(nc)]
             legs_cb = []  # b's contracted legs: conjugate, sharing some charges with matching D
             for leg in legs_c:
-                tD = {t: d for t, d in zip(leg.t, leg.D) if rng.random() < 0.8}
-                other = _random_leg(rng, sym)
+                tD = {t: d for t, d in zip(leg.t, leg.D) if random.random() < 0.8}
+                other = _random_leg(sym)
                 tD.update({t: d for t, d in zip(other.t, other.D) if t not in leg.t})
                 t = tuple(sorted(tD))
                 legs_cb.append(LegBasic(s=-leg.s, t=t, D=tuple(tD[x] for x in t)))
-            legs_a = legs_c + [_random_leg(rng, sym) for _ in range(na)]
-            legs_b = legs_cb + [_random_leg(rng, sym) for _ in range(nb)]
-            pa, pb = rng.sample(range(nc + na), nc + na), rng.sample(range(nc + nb), nc + nb)
-            sa = _struct(legs=tuple(legs_a[pa.index(i)] for i in range(nc + na)), n=_random_n(rng, sym))
-            sb = _struct(legs=tuple(legs_b[pb.index(i)] for i in range(nc + nb)), n=_random_n(rng, sym))
+            legs_a = legs_c + [_random_leg(sym) for _ in range(na)]
+            legs_b = legs_cb + [_random_leg(sym) for _ in range(nb)]
+            pa, pb = random.sample(range(nc + na), nc + na), random.sample(range(nc + nb), nc + nb)
+            sa = _struct(legs=tuple(legs_a[pa.index(i)] for i in range(nc + na)), n=_random_n(sym))
+            sb = _struct(legs=tuple(legs_b[pb.index(i)] for i in range(nc + nb)), n=_random_n(sym))
             args = (sym, sa, sb, tuple(pa[nc:]), tuple(pa[:nc]), tuple(pb[:nc]), tuple(pb[nc:]))
             ref = C._meta_flops_tensordot_nf.__wrapped__(*args)
             assert C._meta_flops_tensordot_nolazy.__wrapped__(*args) == ref
@@ -1160,8 +1159,32 @@ def test_flop_tracing_sliced_prefilter_fallback(config_kwargs, monkeypatch, capl
     assert fallback > 0
 
 
+def test_flop_tracing_addition_and_block(config_kwargs):
+    """ Under tracing, sums and block tensors have a proper struct and dtype, also if only one of
+    the tensors is complex, so that their later contractions are counted correctly. """
+    cfg = yastn.make_config(sym='U1', **_nf_kwargs(config_kwargs))
+    l1 = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    l2 = yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    a = yastn.rand(cfg, legs=[l1, l1.conj()], dtype='float64')
+    b = yastn.rand(cfg, legs=[l2, l2.conj()], dtype='complex128')
+    funs = (lambda x, y: x + y, lambda x, y: x - y, lambda x, y: yastn.add(x, y, x, amplitudes=(1, 2, None)),
+            lambda x, y: yastn.block({(0, 0): x, (1, 1): y}))
+    for fun in funs:
+        for x, y in ((a, a), (a, b), (b, a)):
+            ref = fun(x, y)
+            with yastn.trace_flops() as tr:
+                out = fun(x, y)
+                assert tr.total == 0
+                _ = out @ out
+            assert out.struct == ref.struct and out.yastn_dtype == ref.yastn_dtype
+            assert out.config.backend.get_size(out.data) == 0
+            with yastn.trace_flops() as tr_ref:
+                _ = ref @ ref
+            assert tr.gemm == tr_ref.gemm > 0
+
+
 @pytest.mark.skipif("'torch' not in config.getoption('--backend')",
-                                reason="Uses torch.autograd.gradcheck().")
+                    reason="torch.distributed is used by the distributed driver.")
 def test_metadata_filter_combos_sharded(config_kwargs):
     """ The prefilter evaluated on disjoint shards of the combos and merged equals one call over
     all combos (as the distributed driver does it). """
@@ -1200,7 +1223,7 @@ def test_flop_tracing_rejects_parallel_dispatch(config_kwargs):
 
     with yastn.trace_flops():
         with pytest.raises(yastn.YastnError, match="FLOP tracing"):
-            yastn.contract_with_unroll(*net, unroll=unroll, devices=[str(A.device), 'cuda:0'],
+            yastn.contract_with_unroll(*net, unroll=unroll, devices=['cpu', 'cuda:0'],
                                        mp_workers_per_device=1)
 
     # same-device singleton is demoted to serial and traced

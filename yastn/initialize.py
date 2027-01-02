@@ -438,7 +438,7 @@ def block(tensors, common_legs=None) -> Tensor:
             meta.append((sln, Dn, pa, sla, Da, Dslcs))
 
     if active_flop_tracer() is not None:  # tracing: keep the struct of the block tensor, skip the data op
-        data = tn0.config.backend.zeros((0,), dtype=tn0.yastn_dtype, device=tn0.device)
+        data = tn0.config.backend.merge_super_blocks(tensors, [], 0)  # empty data of a proper dtype
     else:
         data = tn0.config.backend.merge_super_blocks(tensors, meta, bl_new.size)
     out = tn0._replace(struct=struct_new, data=data, hfs=tuple(hfs))

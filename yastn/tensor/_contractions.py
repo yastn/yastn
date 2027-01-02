@@ -215,7 +215,7 @@ def _tensordot_nf(a, b, nout_a, nin_a, nin_b, nout_b, lazy_threshold):
     Perform tensordot directly by permuting blocks and accumulating the result.
 
     This function supports metadata-only FLOP tracing via :func:`yastn.trace_flops`.
-    The data GEMMs are skipped and their FLOPs accumulated. Without lazy trimming 
+    The data GEMMs are skipped and their FLOPs accumulated. Without lazy trimming
     (``lazy_threshold`` None or 0) the output keeps every allowed
     block. If both operands carry every allowed block of their legs (no ``struct.mask``), FLOPs
     follow from leg charge histograms (:func:`_meta_flops_tensordot_nolazy`), at a cost independent
@@ -548,7 +548,7 @@ def _meta_flops_tensordot_nf(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout
 def _meta_flops_tensordot_nolazy(sym, struct_a, struct_b, nout_a, nin_a, nin_b, nout_b):
     r"""
     :func:`_meta_flops_tensordot_nf` for operands that both carry every allowed block of their
-    legs, i.e. ``struct.mask.array is None`` or equivalently lazy threshold=0. 
+    legs, i.e. ``struct.mask.array is None`` or equivalently lazy threshold=0.
     It is computed from per-leg charge histograms without enumerating blocks.
 
     After leg matching, let ``Q`` be the fused charge of ``a``'s contracted legs (with ``a``'s
