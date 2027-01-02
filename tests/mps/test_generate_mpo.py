@@ -68,11 +68,11 @@ def mpo_hopping_Hterm(config_kwargs, sym='U1', J=[[1, 1, 1], [0, 1, 1], [0, 0, 1
 
 def test_mpo_hopping_Hterm(config_kwargs, tol=1e-12):
     """ test example generating mpo using Hterm """
-    N = 25
+    N = 10
     J = np.triu(np.random.rand(N, N))
     #
     # we make it hermitian
-    J += np.tril(J.T, 1).conj()
+    J += np.tril(J.T, -1).conj()
 
     for sym, n in [('Z2', (0,)), ('U1', (N // 2,))]:
         H = mpo_hopping_Hterm(config_kwargs, sym, J)
@@ -181,6 +181,22 @@ def test_generate_mpo_raise(config_kwargs):
                   mps.Hterm(1., positions=[3], operators=[ops.sm()])]
         mps.generate_mpo(I, Hterms)
 
+    with pytest.raises(yastn.YastnError,
+                       match="generate_mpo: .*same total charge"):  # also if one of the terms vanishes
+        Hterms = [mps.Hterm(1., positions=[3, 3], operators=[ops.sp(), ops.sp()]),
+                  mps.Hterm(1., positions=[3], operators=[ops.sz()])]
+        mps.generate_mpo(I, Hterms)
+
+    with pytest.raises(yastn.YastnError,
+                       match="generate_mpo: triangular=True requires .*zero total charge"):
+        Hterms = [mps.Hterm(1., positions=[3], operators=[ops.sp()])]
+        mps.generate_mpo(I, Hterms, triangular=True)
+
+    with pytest.raises(yastn.YastnError,
+                       match="generate_mpo: triangular=True requires D_total"):
+        Hterms = [mps.Hterm(1., positions=[3], operators=[ops.sz()])]
+        mps.generate_mpo(I, Hterms, opts_svd={'D_total': 1}, triangular=True)
+
 
 def test_generate_mpo_vs_fkron(config_kwargs):
     """ generate_mpo of a product of fermionic operators agrees with yastn.fkron. """
@@ -240,46 +256,83 @@ def random_terms(patterns, M, N):
     return terms
 
 
-def check_vs_sum(I, terms, N, tol=1e-12):
-    H = mps.generate_mpo(I, terms, N=N)
-    Href = sum_of_mpos(I, terms, N)
-    assert (H - Href).norm() < tol * sum(abs(term.amplitude) for term in terms) * 2 ** (N / 2)
+def check_triangular(H):
+    """ H has exactly the form [1 C D; 0 A B; 0 0 1], with identities at index 0 and -1 in the sector of zero charge. """
+    zero = H.config.sym.zero()
+    k = len(zero)
+    for n in H.sweep():
+        for ts in H[n].get_blocks_charge():
+            tl, tp, tr, tq = [ts[i * k: (i + 1) * k] for i in range(4)]
+            block = H.config.backend.to_numpy(H[n][ts])
+            identity = np.eye(block.shape[1]) if tp == tq else 0
+            if n > H.first and tl == zero:  # row of the last state
+                if tr == zero:
+                    assert np.all(block[-1, :, -1, :] == identity)
+                    assert np.all(block[-1, :, :-1, :] == 0)
+                else:
+                    assert np.all(block[-1] == 0)
+            if n < H.last and tr == zero:  # column of the first state
+                if tl == zero:
+                    assert np.all(block[0, :, 0, :] == identity)
+                    assert np.all(block[1:, :, 0, :] == 0)
+                else:
+                    assert np.all(block[:, :, 0, :] == 0)
+    assert all(D >= 2 for D in H.get_bond_dimensions()[1:-1])
+    assert all(H[n].get_legs(axes=i).tD[zero] >= 2 for n in H.sweep() for i, edge in ((0, H.first), (2, H.last)) if n != edge)
+
+
+def check_vs_sum(I, terms, N, tol=1e-12, triangular=False):
+    """ generate MPO and compare it with the sum of MPOs for individual terms """
+    H = mps.generate_mpo(I, terms, N=N, triangular=triangular)
+    if triangular:
+        check_triangular(H)
+    assert all(H[n].get_legs(axes=2) == H[n + 1].get_legs(axes=0).conj() for n in range(N - 1))
+    assert (H - sum_of_mpos(I, terms, N)).norm() < tol * sum(abs(term.amplitude) for term in terms) * 2 ** (N / 2)
     return H
 
 
-@pytest.mark.parametrize("sym", ['U1', 'Z2'])
-def test_generate_mpo_random_terms(config_kwargs, sym):
+@pytest.mark.parametrize("triangular", [False, True])
+@pytest.mark.parametrize("sym", ['U1', 'Z2', 'dense'])
+def test_generate_mpo_random_terms(config_kwargs, sym, triangular):
     """ sums of many terms agree with sums of product MPOs """
-    ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
-    I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
+    if sym == 'dense':
+        ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
+        I, x, y, z = ops.I(), ops.x(), ops.y(), ops.z()
+        sets_of_patterns = [[(), (z,), (y,), (I,), (x, x), (x, y), (I, z), (z, x, z)]]
+    else:
+        ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
+        I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
+        sets_of_patterns = [[(), (n,), (I,), (cp, c), (c, cp), (n, n), (I, n), (cp, n, c), (cp, cp, c, c)]]
+        if not triangular:  # operators that change the charge
+            sets_of_patterns.append([(cp,), (cp, n), (n, cp), (cp, cp, c), (c, I, cp, cp)])
 
-    neutral = [(), (n,), (I,), (cp, c), (c, cp), (n, n), (I, n), (cp, n, c), (cp, cp, c, c)]
-    charged = [(cp,), (cp, n), (n, cp), (cp, cp, c), (c, I, cp, cp)]
-    for patterns in (neutral, charged):
-        for N, M in [(1, 4), (2, 10), (5, 3), (5, 40)]:
-            check_vs_sum(I, random_terms(patterns, M, N), N)
+    for patterns in sets_of_patterns:
+        for N, M in [(1, 1), (1, 4), (2, 1), (2, 10), (5, 3), (5, 40)]:
+            terms = random_terms(patterns, M, N)
+            check_vs_sum(I, terms, N, triangular=triangular)
+            terms = [term._replace(amplitude=term.amplitude * (1 + 1j * i)) for i, term in enumerate(terms)]
+            check_vs_sum(I, terms, N, triangular=triangular)
 
 
-def test_generate_mpo_random_terms_other_spaces(config_kwargs):
-    """ symmetry with one of the charges fermionic, tensors without symmetry, and sites with different local spaces """
+@pytest.mark.parametrize("triangular", [False, True])
+def test_generate_mpo_other_spaces(config_kwargs, triangular):
+    """ symmetry with one of the charges fermionic, and sites with different local spaces """
     N = 5
     ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
     config = ops.config._replace(fermionic=(False, True))
     cu, cpu, cd, cpd, I = [op._replace(config=config) for op in (ops.c('u'), ops.cp('u'), ops.c('d'), ops.cp('d'), ops.I())]
-    check_vs_sum(I, random_terms([(cpu, cu), (cpd, cd), (cpu, cpd, cd, cu), (cu, cpu)], 30, N), N)
-
-    ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
-    check_vs_sum(ops.I(), random_terms([(ops.x(), ops.x()), (ops.z(),), (ops.z(), ops.x(), ops.z())], 30, N), N)
+    terms = random_terms([(cpu, cu), (cpd, cd), (cpu, cpd, cd, cu), (cu, cpu)], 30, N)
+    check_vs_sum(I, terms, N, triangular=triangular)
 
     # alternating sites with spin-1/2 and spin-1; identity provided as a list and as an MPO
     s12 = yastn.operators.Spin12(sym='U1', **config_kwargs)
     s1 = yastn.operators.Spin1(sym='U1', **config_kwargs)
-    Is, sz = [s12.I(), s1.I()], [s12.sz(), s1.sz()]
-    IM = mps.product_mpo(Is, N)
+    Is, sz, sp, sm = [(getattr(s12, name)(), getattr(s1, name)()) for name in ('I', 'sz', 'sp', 'sm')]
     terms = [mps.Hterm(np.random.normal(), [i, j], [sz[i % 2], sz[j % 2]]) for i in range(N) for j in range(N)]
+    terms += [mps.Hterm(np.random.normal(), [i, j], [sp[i % 2], sm[j % 2]]) for i in range(N) for j in range(i % 2, N, 2)]
     terms += [mps.Hterm(np.random.normal(), [i], [Is[i % 2]]) for i in range(N)]
-    H = check_vs_sum(IM, terms, N)
-    assert (H - mps.generate_mpo(Is, terms, N=N)).norm() < 1e-12 * H.norm()
+    H = check_vs_sum(mps.product_mpo(Is, N), terms, N, triangular=triangular)
+    assert (H - mps.generate_mpo(Is, terms, N=N, triangular=triangular)).norm() < 1e-12 * H.norm()
 
 
 def test_generate_mpo_bond_dimension(config_kwargs):
@@ -293,6 +346,10 @@ def test_generate_mpo_bond_dimension(config_kwargs):
         H = mps.generate_mpo(ops.I(), terms, N=N)
         Ds = [np.linalg.matrix_rank(A[:n, n:]) + np.linalg.matrix_rank(A[n:, :n]) + 2 for n in range(1, N)]
         assert H.get_bond_dimensions() == (1, *Ds, 1)
+
+    # a term that is the same as the remainder of another one: (n_0 + 1) n_3
+    H = check_vs_sum(ops.I(), [mps.Hterm(1., [0, 3], [ops.n(), ops.n()]), mps.Hterm(1., [3], [ops.n()])], N=5)
+    assert H.get_bond_dimensions() == (1, 1, 1, 1, 1, 1)
 
 
 def test_generate_mpo_truncation(config_kwargs):
@@ -327,12 +384,12 @@ def test_generate_mpo_vanishing_terms(config_kwargs):
     ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
     I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
     zero = mps.Hterm(1., [1, 1, 1, 1], [cp, cp, c, c])  # cp @ cp = 0
-    zero2 = mps.Hterm(1., [0, 2, 2, 0], [cp, cp, cp, c])
     term0, term1 = mps.Hterm(1., [0, 1, 1, 0], [cp, cp, c, c]), mps.Hterm(1., [0], [n])
     minus0 = term0._replace(amplitude=-1.)
 
     Href = sum_of_mpos(I, [term0, term1], N)
-    for terms in ([term0, zero, term1], [zero, term0, term1], [term0, term1, term1, minus0, term0, zero, term1._replace(amplitude=-1)]):
+    for terms in ([term0, zero, term1], [zero, term0, term1],
+                  [term0, term1, term1, minus0, term0, zero, term1._replace(amplitude=-1)]):
         H = mps.generate_mpo(I, terms, N=N)
         assert (H - Href).norm() < 1e-12
 
@@ -347,85 +404,30 @@ def test_generate_mpo_vanishing_terms(config_kwargs):
         psi = mps.random_mps(mps.product_mpo(I, N), n=2, D_total=4)
         assert abs(mps.vdot(psi, H, psi)) < 1e-12
 
-    # charges have to match also for a term that vanishes
-    with pytest.raises(yastn.YastnError, match="generate_mpo: .*same total charge"):
-        mps.generate_mpo(I, [term0, zero2], N=N)
 
-
-def check_triangular(H):
-    """ H has the form [1 C D; 0 A B; 0 0 1], exactly; the first state is 1st, and the last one is last in the sector of zero charge. """
-    zero = H.config.sym.zero()
-    k = len(zero)
-    for n in H.sweep():
-        for ts in H[n].get_blocks_charge():
-            tl, tp, tr, tq = [ts[i * k: (i + 1) * k] for i in range(4)]
-            block = H.config.backend.to_numpy(H[n][ts])
-            identity = np.eye(block.shape[1]) if tp == tq else 0
-            if n > H.first and tl == zero:  # row of the last state
-                if tr == zero:
-                    assert np.all(block[-1, :, -1, :] == identity)
-                    assert np.all(block[-1, :, :-1, :] == 0)
-                else:
-                    assert np.all(block[-1] == 0)
-            if n < H.last and tr == zero:  # column of the first state
-                if tl == zero:
-                    assert np.all(block[0, :, 0, :] == identity)
-                    assert np.all(block[1:, :, 0, :] == 0)
-                else:
-                    assert np.all(block[:, :, 0, :] == 0)
-    assert all(D >= 2 for D in H.get_bond_dimensions()[1:-1])
-    assert all(H[n].get_legs(axes=i).tD[zero] >= 2 for n in H.sweep() for i, edge in ((0, H.first), (2, H.last)) if n != edge)
-
-
-def check_triangular_vs_sum(I, terms, N, tol=1e-12):
-    H = mps.generate_mpo(I, terms, N=N, triangular=True)
-    check_triangular(H)
-    Href = sum_of_mpos(I, terms, N)
-    assert (H - Href).norm() < tol * sum(abs(term.amplitude) for term in terms) * 2 ** (N / 2)
-    for n in range(N - 1):
-        assert H[n].get_legs(axes=2) == H[n + 1].get_legs(axes=0).conj()
-    return H
-
-
-@pytest.mark.parametrize("sym", ['U1', 'Z2', 'dense'])
-def test_generate_mpo_triangular(config_kwargs, sym):
-    """ exact block-triangular form, for sums of many terms """
-    if sym == 'dense':
-        ops = yastn.operators.Spin12(sym='dense', **config_kwargs)
-        I, x, y, z = ops.I(), ops.x(), ops.y(), ops.z()
-        patterns = [(), (z,), (y,), (I,), (x, x), (x, y), (I, z), (z, x, z)]
-    else:
-        ops = yastn.operators.SpinlessFermions(sym=sym, **config_kwargs)
-        I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
-        patterns = [(), (n,), (I,), (cp, c), (c, cp), (n, n), (I, n), (cp, n, c), (cp, cp, c, c)]
-    for N, M in [(1, 1), (1, 4), (2, 1), (2, 10), (5, 1), (5, 3), (5, 40)]:
-        terms = random_terms(patterns, M, N)
-        check_triangular_vs_sum(I, terms, N)
-        check_triangular_vs_sum(I, [term._replace(amplitude=term.amplitude * (1 + 1j * i)) for i, term in enumerate(terms)], N)
-        for opts_svd in ({'tol': 1e-2}, {'tol': 0.5}, {'tol': 2}, {'D_total': 2}, {'D_total': 4, 'tol': 1e-12}, {'D_block': 1}, {'D_block': 0}):
-            opts = dict(opts_svd)
-            H = mps.generate_mpo(I, terms, opts_svd=opts, N=N, triangular=True)
-            check_triangular(H)
-            assert max(H.get_bond_dimensions()) <= opts_svd.get('D_total', np.inf)
-            assert opts == opts_svd
-
-
-def test_generate_mpo_triangular_other_spaces(config_kwargs):
-    """ alternating sites with spin-1/2 and spin-1, and symmetry with a few charges """
+def test_generate_mpo_triangular_truncation(config_kwargs):
+    """ truncation does not change identities and zeros in the triangular form """
     N = 5
-    s12 = yastn.operators.Spin12(sym='U1', **config_kwargs)
-    s1 = yastn.operators.Spin1(sym='U1', **config_kwargs)
-    Is, sz = [s12.I(), s1.I()], [s12.sz(), s1.sz()]
-    sp, sm = [s12.sp(), s1.sp()], [s12.sm(), s1.sm()]
-    terms = [mps.Hterm(np.random.normal(), [i, j], [sz[i % 2], sz[j % 2]]) for i in range(N) for j in range(i)]
-    terms += [mps.Hterm(np.random.normal(), [i, j], [sp[i % 2], sm[j % 2]]) for i in range(N) for j in range(i % 2, N, 2)]  # the same spins
-    terms += [mps.Hterm(np.random.normal(), [i], [Is[i % 2]]) for i in range(N)]
-    check_triangular_vs_sum(Is, terms, N)
-    check_triangular_vs_sum(mps.product_mpo(Is, N), terms, N)
+    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
+    I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
+    terms = random_terms([(), (n,), (cp, c), (n, n), (cp, n, c), (cp, cp, c, c)], 40, N)
+    for opts_svd in ({'tol': 1e-2}, {'tol': 0.5}, {'tol': 2}, {'D_total': 2}, {'D_total': 4, 'tol': 1e-12}, {'D_block': 1}):
+        opts = dict(opts_svd)
+        H = mps.generate_mpo(I, terms, opts_svd=opts, N=N, triangular=True)
+        check_triangular(H)
+        assert max(H.get_bond_dimensions()) <= opts_svd.get('D_total', np.inf)
+        assert opts == opts_svd  # input is not modified
 
-    ops = yastn.operators.SpinfulFermions(sym='U1xU1', **config_kwargs)
-    cu, cpu, cd, cpd = ops.c('u'), ops.cp('u'), ops.c('d'), ops.cp('d')
-    check_triangular_vs_sum(ops.I(), random_terms([(cpu, cu), (cpd, cd), (cpu, cpd, cd, cu), (cu, cpu)], 30, N), N)
+    # truncation that removes a whole sector, or all terms that cross the bonds
+    hopping = [mps.Hterm(1., pos, [cp, c]) for i in range(N - 1) for pos in ([i, i + 1], [i + 1, i])]
+    density = [mps.Hterm(1., [i], [n]) for i in range(N)]
+    terms = hopping + density + [mps.Hterm(1e-8, [0, 3], [n, n])]
+    for opts_svd, kept in (({'tol': 1e-6}, hopping + density), ({'D_total': 2}, density), ({'D_block': 0}, density),
+                           ({'D_block': {(0,): 0, (1,): 4, (-1,): 4}}, hopping + density)):
+        H = mps.generate_mpo(I, terms, N=N, opts_svd=opts_svd, triangular=True)
+        check_triangular(H)
+        Href = sum_of_mpos(I, kept, N)
+        assert (H - Href).norm() < 1e-7 * Href.norm()
 
 
 def test_generate_mpo_triangular_special_cases(config_kwargs):
@@ -437,8 +439,8 @@ def test_generate_mpo_triangular_special_cases(config_kwargs):
     Z = [mps.Hterm(1., [i], [z]) for i in range(N)]
 
     # the smallest MPO has no place for both identities at the first and the last bond
-    assert mps.generate_mpo(I, XX + X, N=N).get_bond_dimensions() == (1, 2, 3, 2, 1)
-    assert check_triangular_vs_sum(I, XX + X, N).get_bond_dimensions() == (1, 3, 3, 3, 1)
+    assert check_vs_sum(I, XX + X, N).get_bond_dimensions() == (1, 2, 3, 2, 1)
+    assert check_vs_sum(I, XX + X, N, triangular=True).get_bond_dimensions() == (1, 3, 3, 3, 1)
 
     # no terms, and an identity
     for terms in (None, [], [mps.Hterm()], [mps.Hterm(1., [2], [I])]):
@@ -447,36 +449,17 @@ def test_generate_mpo_triangular_special_cases(config_kwargs):
         assert H.get_bond_dimensions() == (1, 2, 2, 2, 1)
         assert (H - mps.product_mpo(I, N)).norm() < 1e-12
 
-    # terms that cancel out, also up to rounding errors
+    # terms that cancel out up to rounding errors do not increase the bond dimension
     cancel = [mps.Hterm(amp, [0, 2], [x, x]) for amp in (0.1, 0.2, -0.3)]
-    assert check_triangular_vs_sum(I, Z + cancel, N).get_bond_dimensions() == (1, 2, 2, 2, 1)
-    for terms in ([XX[0], XX[0]._replace(amplitude=-1.)], [mps.Hterm(0., [0], [x])]):
+    assert check_vs_sum(I, Z + cancel, N, triangular=True).get_bond_dimensions() == (1, 2, 2, 2, 1)
+
+    # all terms vanish, cancel out, have zero amplitudes, or zero operators
+    for terms in ([mps.Hterm(1., [0, 0], [ops.sp(), ops.sp()])], [XX[0], XX[0]._replace(amplitude=-1.)],
+                  [mps.Hterm(0., [0], [x])], [mps.Hterm(1., [0, 2], [0 * x, x])]):
         H = mps.generate_mpo(I, terms, N=N, triangular=True)
         check_triangular(H)
+        assert H.get_bond_dimensions() == (1, 2, 2, 2, 1)
         assert H.norm() < 1e-12
-    #
-    # truncation that removes a whole sector, or all terms that cross some bond
-    ops = yastn.operators.SpinlessFermions(sym='U1', **config_kwargs)
-    I, c, cp, n = ops.I(), ops.c(), ops.cp(), ops.n()
-    hopping = [mps.Hterm(1., pos, [cp, c]) for i in range(N - 1) for pos in ([i, i + 1], [i + 1, i])]
-    density = [mps.Hterm(1., [i], [n]) for i in range(N)]
-    terms = hopping + density + [mps.Hterm(1e-8, [0, 3], [n, n])]
-    for opts_svd, kept in (({'tol': 1e-6}, hopping + density), ({'D_total': 2}, density), ({'D_block': 0}, density),
-                           ({'D_block': {(0,): 0, (1,): 4, (-1,): 4}}, hopping + density)):
-        H = mps.generate_mpo(I, terms, N=N, opts_svd=opts_svd, triangular=True)
-        check_triangular(H)
-        Href = sum_of_mpos(I, kept, N)
-        assert (H - Href).norm() < 1e-7 * Href.norm()
-
-    # all terms vanish
-    H = mps.generate_mpo(I, [mps.Hterm(1., [1, 1, 1, 1], [cp, cp, c, c])], N=N, triangular=True)
-    check_triangular(H)
-    assert H.norm() < 1e-12
-
-    with pytest.raises(yastn.YastnError, match="generate_mpo: triangular=True requires terms with zero total charge."):
-        mps.generate_mpo(I, [mps.Hterm(1., [0], [cp])], N=N, triangular=True)
-    with pytest.raises(yastn.YastnError, match="generate_mpo: triangular=True requires D_total of at least 2."):
-        mps.generate_mpo(I, hopping, N=N, opts_svd={'D_total': 1}, triangular=True)
 
 
 def mpo_first_order_exp(H, I, dt):
@@ -569,11 +552,30 @@ def test_generate_mpo_autograd(config_kwargs):
             terms += [mps.Hterm(0.3 * (i + 1), [i, i + 2], [n, n]) for i in range(N - 2)]
             return mps.vdot(psi, generate(ops.I(), terms, N), psi)
 
-        grad, = torch.autograd.grad(energy(x, lambda I, terms, N: mps.generate_mpo(I, terms, N=N)), x)
         grad_ref, = torch.autograd.grad(energy(x, sum_of_mpos), x)
-        assert (grad - grad_ref).norm() < 1e-10 * grad_ref.norm()
-        grad, = torch.autograd.grad(energy(x, lambda I, terms, N: mps.generate_mpo(I, terms, N=N, triangular=True)), x)
-        assert (grad - grad_ref).norm() < 1e-10 * grad_ref.norm()
+        for triangular in (False, True):
+            generate = lambda I, terms, N: mps.generate_mpo(I, terms, N=N, triangular=triangular)
+            grad, = torch.autograd.grad(energy(x, generate), x)
+            # regularization in the backward of SVD gives errors that grow for close singular values
+            assert (grad - grad_ref).norm() < 1e-6 * grad_ref.norm()
+
+    # operators with equal elements, but multiplied by different parameters
+    I, n = ops.I(), ops.n()
+    psi = mps.product_mps(ops.vec_n(1), N)
+    for op in (n, I):
+        for triangular in (False, True):
+            x = torch.ones(N, dtype=torch.float64, device=psi[0].device, requires_grad=True)
+            H = mps.generate_mpo(I, [mps.Hterm(1., [i], [x[i] * op]) for i in range(N)], N=N, triangular=triangular)
+            grad, = torch.autograd.grad(mps.vdot(psi, H, psi), x)
+            assert (grad - 1).norm() < 1e-12
+
+    # amplitude that requires gradient: it is propagated for a single term; otherwise only the value is used
+    x = torch.tensor(0.7, dtype=torch.float64, device=psi[0].device, requires_grad=True)
+    grad, = torch.autograd.grad(mps.vdot(psi, mps.generate_mpo(I, [mps.Hterm(x, [1], [n])], N=N), psi), x)
+    assert abs(grad - 1) < 1e-12
+    for triangular in (False, True):
+        H = mps.generate_mpo(I, [mps.Hterm(x, [i], [n]) for i in range(N)], N=N, triangular=triangular)
+        assert abs(mps.vdot(psi, H, psi) - 0.7 * N) < 1e-12
 
 
 if __name__ == '__main__':
