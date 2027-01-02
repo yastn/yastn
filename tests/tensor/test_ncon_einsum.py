@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 """ Test yastn.ncon() """
+import random
 import re
 import signal
 import warnings
@@ -802,6 +803,345 @@ def test_flop_tracing_ncon_gadget(config_kwargs):
     assert out.struct == ref.struct
     assert out.config.backend.get_size(out.data) == 0
     assert tr.gemm > 0
+
+
+def _spy_flop_paths(m):
+    """ Record, on monkeypatch context ``m``, the calls to the two non-lazy FLOP counters:
+    'full' (charge histograms) and 'sector' (per-sector sums over blocks). """
+    from yastn.tensor import _contractions  # pylint: disable=import-outside-toplevel
+    calls = []
+    for name, tag in (('_meta_flops_tensordot_nolazy', 'full'), ('_meta_flops_tensordot_nf', 'sector')):
+        fn = getattr(_contractions, name)
+        m.setattr(_contractions, name, lambda *args, fn=fn, tag=tag: calls.append((tag, args)) or fn(*args))
+    return calls
+
+
+def _traced_vs_pair_plan(a, b, axes, monkeypatch):
+    """ Trace one non-lazy tensordot and check the count and output struct against the per-pair
+    plan (:func:`_meta_tensordot_nf`) for the same call. Operands carrying every allowed block are
+    counted from charge histograms, a masked operand per charge sector. """
+    from yastn.tensor import _contractions  # pylint: disable=import-outside-toplevel
+    with monkeypatch.context() as m:
+        calls = _spy_flop_paths(m)
+        with yastn.trace_flops() as tr:
+            out = yastn.tensordot(a, b, axes=axes, lazy_threshold=0)
+    full = a.struct.mask.array is None and b.struct.mask.array is None
+    assert [tag for tag, _ in calls] == ['full' if full else 'sector']
+    meta_dot, reshape_a, _, _, struct_c = _contractions._meta_tensordot_nf(*calls[0][1], lazy_threshold=0)
+    assert (tr.gemm, tr.sum) == _contractions._flops_tensordot_nf(meta_dot, reshape_a, a.is_complex() or b.is_complex())
+    ref = yastn.tensordot(a, b, axes=axes, lazy_threshold=0)
+    assert out.struct == struct_c == ref.struct
+    assert out.yastn_dtype == ref.yastn_dtype
+    assert out.config.backend.get_size(out.data) == 0
+    return tr.gemm, tr.sum
+
+
+def test_flop_sector_formula_matches_pair_plan(config_kwargs, monkeypatch):
+    """ Without lazy trimming, FLOPs summed per contracted-charge sector equal the sum over
+    all (a-block, b-block) GEMM pairs, and the output struct is the same. """
+    kw = _nf_kwargs(config_kwargs)
+
+    # U1, two contracted legs, non-zero tensor charge, partially overlapping charges
+    cU1 = yastn.make_config(sym='U1', **kw)
+    l1 = yastn.Leg(cU1, s=1, t=(-1, 0, 1), D=(2, 3, 1))
+    l2 = yastn.Leg(cU1, s=1, t=(-1, 0, 1, 2), D=(1, 2, 2, 3))
+    l3 = yastn.Leg(cU1, s=-1, t=(0, 1, 2), D=(3, 1, 2))
+    l4 = yastn.Leg(cU1, s=1, t=(-2, 0, 1), D=(2, 2, 4))
+    a = yastn.rand(config=cU1, legs=[l1, l2.conj(), l3, l4.conj()], n=1)
+    b = yastn.rand(config=cU1, legs=[l4, l1, l2, l3.conj()])
+    gemm, _ = _traced_vs_pair_plan(a, b, ((1, 3), (2, 0)), monkeypatch)
+    assert gemm > 0
+    # complex dtype of any of the tensors: gemm x4 and sum x2 relative to real
+    ac, bc = a.to(dtype='complex128'), b.to(dtype='complex128')
+    real = _traced_vs_pair_plan(a, b, ((1, 3), (2, 0)), monkeypatch)
+    for x, y in ((ac, bc), (a, bc), (ac, b)):
+        assert _traced_vs_pair_plan(x, y, ((1, 3), (2, 0)), monkeypatch) == (4 * real[0], 2 * real[1])
+
+    # masked input: a lazy tensordot keeps only the produced blocks, a subset of the allowed ones
+    lx = yastn.Leg(cU1, s=1, t=(0,), D=(1,))
+    p = yastn.rand(config=cU1, legs=[l1, l1, lx.conj()])
+    q = yastn.rand(config=cU1, legs=[lx, l1, l1])
+    pq = yastn.tensordot(p, q, axes=(2, 0), lazy_threshold=1.0)
+    assert pq.size < yastn.tensordot(p, q, axes=(2, 0), lazy_threshold=0).size
+    assert pq.struct.mask.array is not None
+    r = yastn.rand(config=cU1, legs=[l1.conj(), l1.conj(), l2])
+    _traced_vs_pair_plan(pq, r, ((0, 2), (0, 1)), monkeypatch)  # counted per sector
+    _traced_vs_pair_plan(r, pq, ((0, 1), (0, 2)), monkeypatch)
+
+
+_CHARGE_POOLS = {'dense': [()],
+                 'Z2': [(0,), (1,)],
+                 'Z3': [(0,), (1,), (2,)],
+                 'U1': [(q,) for q in range(-3, 4)],
+                 'U1xU1xZ2': [(a, b, c) for a in range(-2, 3) for b in range(-2, 3) for c in (0, 1)]}
+
+
+def _random_leg(sym):
+    """ LegBasic with a random subset of charges of ``sym`` and random dimensions. """
+    from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
+    pool = _CHARGE_POOLS[sym.SYM_ID]
+    t = tuple(sorted(random.sample(pool, random.randint(0, min(4, len(pool))))))
+    D = tuple(random.randint(1, 4) for _ in t)
+    return LegBasic(s=random.choice((1, -1)), t=t, D=D)
+
+
+def _random_n(sym):
+    return random.choice(_CHARGE_POOLS[sym.SYM_ID][:4] if sym.SYM_ID == 'U1xU1xZ2' else _CHARGE_POOLS[sym.SYM_ID])
+
+
+_FLOP_SYMS = ('none', 'Z2', 'Z3', 'U1', 'U1xU1xZ2')
+
+
+def test_trimmed_struct_nolazy_matches_get_trimmed_struct():
+    """ Histogram trimming of a struct carrying every allowed block equals the block-enumerating
+    get_trimmed_struct, with and without sub-legs (fewer charges, other D, charges missing from
+    the full leg), for non-zero tensor charges and empty results. """
+    from yastn.tensor._auxiliary import get_trimmed_struct, _struct  # pylint: disable=import-outside-toplevel
+    from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
+    from yastn.tensor._contractions import _trimmed_struct_nolazy  # pylint: disable=import-outside-toplevel
+    nempty = 0
+    for sym in (yastn.make_config(sym=x).sym for x in _FLOP_SYMS):
+        for _ in range(80):
+            legs = tuple(_random_leg(sym) for _ in range(random.randint(0, 5)))
+            struct = _struct(legs=legs, n=_random_n(sym))
+            sub_legs = None
+            if legs and random.random() < 0.5:
+                sub_legs = []
+                for leg in legs:
+                    t = {x for x in leg.t if random.random() < 0.7}
+                    if sym.NSYM and random.random() < 0.2:
+                        t.add((9,) * sym.NSYM)  # absent from the full leg
+                    t = tuple(sorted(t))
+                    sub_legs.append(LegBasic(s=leg.s, t=t, D=tuple(random.randint(1, 4) for _ in t)))
+            ref = get_trimmed_struct(sym, struct, sub_legs)
+            assert _trimmed_struct_nolazy(sym, struct, sub_legs) == ref
+            nempty += any(len(leg.t) == 0 for leg in ref.legs)
+    assert nempty > 0
+
+
+def test_charge_histogram_exact():
+    """ _charge_histogram equals brute-force enumeration of charge combinations, and stays exact
+    (Python ints) when the weights exceed int64. """
+    from yastn.tensor._auxiliary import _charge_histogram  # pylint: disable=import-outside-toplevel
+    from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
+    sym = yastn.make_config(sym='U1').sym
+    big = [LegBasic(s=1, t=((0,), (1,)), D=(2 ** 40, 3))] * 3
+    t, cnt, el = _charge_histogram(sym, big)
+    assert t.ravel().tolist() == [0, 1, 2, 3] and cnt.tolist() == [1, 3, 3, 1]
+    assert el.tolist() == [2 ** 120, 3 * 3 * 2 ** 80, 3 * 9 * 2 ** 40, 27]
+
+
+def test_flop_histogram_matches_sector_formula():
+    """ FLOPs and output struct from charge histograms equal the per-sector sums over blocks, for
+    random operands: several contracted legs, outer products, scalars, non-zero tensor charges,
+    contracted legs whose charges only partly overlap, and permuted legs. """
+    from yastn.tensor._auxiliary import _struct  # pylint: disable=import-outside-toplevel
+    from yastn.tensor._legbasic import LegBasic  # pylint: disable=import-outside-toplevel
+    from yastn.tensor import _contractions as C  # pylint: disable=import-outside-toplevel
+    nzero = 0
+    for sym in (yastn.make_config(sym=x).sym for x in _FLOP_SYMS):
+        for _ in range(60):
+            nc, na, nb = random.randint(0, 3), random.randint(0, 3), random.randint(0, 3)
+            legs_c = [_random_leg(sym) for _ in range(nc)]
+            legs_cb = []  # b's contracted legs: conjugate, sharing some charges with matching D
+            for leg in legs_c:
+                tD = {t: d for t, d in zip(leg.t, leg.D) if random.random() < 0.8}
+                other = _random_leg(sym)
+                tD.update({t: d for t, d in zip(other.t, other.D) if t not in leg.t})
+                t = tuple(sorted(tD))
+                legs_cb.append(LegBasic(s=-leg.s, t=t, D=tuple(tD[x] for x in t)))
+            legs_a = legs_c + [_random_leg(sym) for _ in range(na)]
+            legs_b = legs_cb + [_random_leg(sym) for _ in range(nb)]
+            pa, pb = random.sample(range(nc + na), nc + na), random.sample(range(nc + nb), nc + nb)
+            sa = _struct(legs=tuple(legs_a[pa.index(i)] for i in range(nc + na)), n=_random_n(sym))
+            sb = _struct(legs=tuple(legs_b[pb.index(i)] for i in range(nc + nb)), n=_random_n(sym))
+            args = (sym, sa, sb, tuple(pa[nc:]), tuple(pa[:nc]), tuple(pb[:nc]), tuple(pb[nc:]))
+            ref = C._meta_flops_tensordot_nf.__wrapped__(*args)
+            assert C._meta_flops_tensordot_nolazy.__wrapped__(*args) == ref
+            meta_dot, reshape_a, _, _, struct_c = C._meta_tensordot_nf.__wrapped__(*args, lazy_threshold=0)
+            assert (*C._flops_tensordot_nf(meta_dot, reshape_a), struct_c) == (2 * ref[0], ref[1], ref[2])
+            nzero += ref[0] == 0
+    assert nzero > 0
+
+
+def test_flop_tracing_nonlazy_skips_pair_plan(config_kwargs, monkeypatch):
+    """ Tracing without lazy trimming never builds the per-pair plan; with lazy trimming it must,
+    since which output blocks are produced depends on the pairs. """
+    from yastn.tensor import _contractions  # pylint: disable=import-outside-toplevel
+    kw = _nf_kwargs(config_kwargs)
+    config_U1 = yastn.make_config(sym='U1', **kw)
+    l = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 2))
+    a = yastn.rand(config=config_U1, legs=[l, l, l.conj()])
+    b = yastn.rand(config=config_U1, legs=[l, l.conj(), l.conj()])
+
+    calls = []
+    pair_plan = _contractions._meta_tensordot_nf
+    monkeypatch.setattr(_contractions, '_meta_tensordot_nf',
+                        lambda *args, **kwargs: calls.append(kwargs['lazy_threshold']) or pair_plan(*args, **kwargs))
+    for lazy in (0, None):  # make_config replaces None by a backend default, so set it directly
+        cfg = config_U1._replace(lazy_threshold=lazy)
+        al, bl = a._replace(config=cfg), b._replace(config=cfg)
+        with yastn.trace_flops():
+            yastn.tensordot(al, bl, axes=((1, 2), (1, 0)))
+            yastn.ncon([al, bl, al], ((-0, 1, 2), (2, 3, 1), (3, -1, -2)))
+    assert calls == []
+
+    with yastn.trace_flops():
+        yastn.tensordot(a, b, axes=((1, 2), (1, 0)), lazy_threshold=1.0)
+    assert calls == [1.0]
+
+    yastn.tensordot(a, b, axes=((1, 2), (1, 0)), lazy_threshold=0)  # a real run needs the plan
+    assert calls == [1.0, 0]
+
+
+def _check_traced_vs_executed(fn, backend, monkeypatch):
+    """ Run ``fn`` for real, summing the FLOPs of the block GEMMs it executes, then traced, where
+    every data op on slices (masks, block gathers) must be skipped. Check that the counts and the
+    output struct agree, and return the spied FLOP-counter calls of the traced run. """
+    from yastn.tensor._contractions import _flops_tensordot_nf  # pylint: disable=import-outside-toplevel
+    executed = [0, 0]
+    dot_sum = backend.transpose_dot_sum
+
+    def counting(Adata, Bdata, meta_dot, Areshape, *args):
+        gemm, acc = _flops_tensordot_nf(meta_dot, Areshape)
+        executed[0] += gemm
+        executed[1] += acc
+        return dot_sum(Adata, Bdata, meta_dot, Areshape, *args)
+
+    def data_op(*args, **kwargs):
+        raise AssertionError("data op under FLOP tracing")
+
+    with monkeypatch.context() as m:
+        m.setattr(backend, 'transpose_dot_sum', counting)
+        ref = fn()
+    with monkeypatch.context() as m:
+        for name in ('apply_mask', 'gather_slices', 'transpose_dot_sum'):
+            m.setattr(backend, name, data_op)
+        calls = _spy_flop_paths(m)
+        with yastn.trace_flops() as tr:
+            out = fn()
+    assert executed[0] > 0
+    assert [tr.gemm, tr.sum] == executed
+    assert out.struct == ref.struct
+    assert out.config.backend.get_size(out.data) == 0
+    return calls
+
+
+def test_flop_tracing_matches_executed_gemms(config_kwargs, monkeypatch):
+    """ Traced FLOPs equal the FLOPs of the block GEMMs a real no_fusion run executes, for ncon and
+    contract_with_unroll: unrolled contracted legs (partials summed) and unrolled open legs (blocked).
+    Slices are handled on structures only. Without slicing, every step is counted from charge
+    histograms; with slicing, exactly the steps with a prefilter-trimmed (masked) operand are
+    counted per sector. """
+    kw = {**_nf_kwargs(config_kwargs), 'lazy_threshold': 0}
+    cfg = yastn.make_config(sym='U1', **kw)
+    l = yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(2, 3, 2))
+    k = yastn.Leg(cfg, s=1, t=(0, 1, 2), D=(2, 1, 2))
+    A = yastn.rand(cfg, legs=[l, l, l.conj(), k])
+    A3 = yastn.rand(cfg, legs=[l, l, l.conj()])
+    B = yastn.rand(cfg, legs=[l.conj(), k, l.conj()])
+    C = yastn.rand(cfg, legs=[l, k.conj(), l])
+    E = yastn.rand(cfg, legs=[l.conj(), l])
+    V = yastn.rand(cfg, legs=[l.conj()])
+
+    def check(fn, sliced=True):
+        calls = _check_traced_vs_executed(fn, cfg.backend, monkeypatch)
+        assert calls
+        for tag, args in calls:  # args: sym, struct_a, struct_b, ...
+            assert (tag == 'full') == (args[1].mask.array is None and args[2].mask.array is None)
+        tags = {tag for tag, _ in calls}
+        assert sliced or tags == {'full'}
+        return tags
+
+    # open legs 'g' (of A) and 'f' (of E); all others contracted
+    net = (A, ('a', 'b', 'c', 'g'), B, ('a', 'd', 'b'), C, ('c', 'd', 'e'), E, ('e', 'f'))
+    check(lambda: yastn.ncon([A, B, C, E], ((1, 2, 3, -0), (1, 4, 2), (3, 4, 5), (5, -1))), sliced=False)
+    check(lambda: yastn.contract_with_unroll(*net, ('g', 'f')), sliced=False)
+    closed = (A3, ('a', 'b', 'c'), B, ('a', 'd', 'b'), C, ('c', 'd', 'e'), V, ('e',), ())
+    check(lambda: yastn.contract_with_unroll(*closed, unroll={'a': 2, 'd': 2}))  # partials are added
+    check(lambda: yastn.contract_with_unroll(*net, ('g', 'f'), unroll={'f': 2}))  # open leg: blocked
+    check(lambda: yastn.contract_with_unroll(*net, ('g', 'f'), unroll={'g': 2, 'a': 2}))
+    check(lambda: yastn.contract_with_unroll(*net, ('f', 'g'), unroll={'g': 2, 'd': 2}))
+    # an input trimmed by the prefilter to a masked struct, as either operand of a step
+    trim = _prefilter_trim_network(cfg)
+    assert check(lambda: yastn.contract_with_unroll(*trim, unroll={'b': 3, 'c': 2})) == {'full', 'sector'}
+
+
+def _prefilter_trim_network(cfg):
+    """ A sliced network in which the per-combo prefilter trims an input to blocks that no
+    restriction of its legs describes, so the trimmed input carries a mask. A(x, y, a) carries
+    only blocks with x + y = 0 (its leg a has the single charge 0). B(x, y, b, v) carries every
+    block with x + y = b + v; the ones with x + y != 0 cannot meet an A-block and are dropped,
+    which keeps every charge of each leg but correlates b with v. """
+    X = yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(1, 2, 1))
+    Z = yastn.Leg(cfg, s=1, t=(0,), D=(2,))
+    W = yastn.Leg(cfg, s=1, t=(-2, -1, 0, 1, 2), D=(1, 2, 2, 1, 1))
+    A = yastn.rand(cfg, legs=[X, X, Z])
+    B = yastn.rand(cfg, legs=[X.conj(), X.conj(), W, X])
+    F = yastn.rand(cfg, legs=[W.conj(), X])
+    return (A, ('x', 'y', 'a'), B, ('x', 'y', 'b', 'v'), F, ('b', 'c'), ('a', 'c', 'v'))
+
+
+def test_flop_tracing_addition_and_block(config_kwargs):
+    """ Under tracing, sums and block tensors have a proper struct and dtype, also if only one of
+    the tensors is complex, so that their later contractions are counted correctly. """
+    cfg = yastn.make_config(sym='U1', **_nf_kwargs(config_kwargs))
+    l1 = yastn.Leg(cfg, s=1, t=(0, 1), D=(2, 3))
+    l2 = yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(1, 2, 3))
+    # hard-fused legs of a and b differ, which requires embedding them in a common leg
+    a, b = (yastn.rand(cfg, legs=[l, l, l.conj(), l.conj()], dtype=dtype).fuse_legs(axes=((0, 1), (2, 3)), mode='hard')
+            for l, dtype in ((l1, 'float64'), (l2, 'complex128')))
+    funs = (lambda x, y: x + y, lambda x, y: x - y, lambda x, y: yastn.add(x, y, x, amplitudes=(1, 2, None)),
+            lambda x, y: yastn.block({(0, 0): x, (1, 1): y}))
+    for fun in funs:
+        for x, y in ((a, a), (a, b), (b, a)):
+            ref = fun(x @ x, y @ y)
+            with yastn.trace_flops() as tr:
+                out = fun(x @ x, y @ y)  # products have no data
+                _ = out @ out
+            assert out.struct == ref.struct and out.yastn_dtype == ref.yastn_dtype
+            assert out.config.backend.get_size(out.data) == 0
+            with yastn.trace_flops() as tr_ref:
+                _ = x @ x, y @ y, ref @ ref
+            assert tr.total == tr_ref.total > 0
+
+
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')",
+                    reason="torch.distributed is used by the distributed driver.")
+def test_metadata_filter_combos_sharded(config_kwargs):
+    """ The prefilter evaluated on disjoint shards of the combos and merged equals one call over
+    all combos (as the distributed driver does it). """
+    from yastn.tensor import oe_blocksparse as ob  # pylint: disable=import-outside-toplevel
+    from yastn.tensor import _oe_blocksparse_dist as od  # pylint: disable=import-outside-toplevel
+    kw = {**_nf_kwargs(config_kwargs), 'lazy_threshold': 0}
+    cfg = yastn.make_config(sym='U1', **kw)
+    net = _prefilter_trim_network(cfg)
+    unroll = ob._validate_and_resolve_unroll(*net, unroll={'b': 3, 'c': 2, 'x': 2})
+    path, _ = ob.get_contraction_path(*net, unroll=unroll)
+    tensors, igs, out_ig = net[0:-1:2], list(net[1:-1:2]), net[-1]
+    ncombos = len(unroll['b']) * len(unroll['c']) * len(unroll['x'])
+    ref = ob._metadata_filter_combos(tensors, igs, out_ig, unroll, path, collect_dim_overrides=True)
+    assert 0 < len(ref[0]) < ncombos  # some combos skipped
+    assert any(any(v is not None for v in (pf or {}).values()) for pf in ref[1].values())  # some trimmed
+    for world in (2, 3):
+        shards = [ob._metadata_filter_combos(tensors, igs, out_ig, unroll, path, collect_dim_overrides=True,
+                                             combo_indices=range(r, ncombos, world)) for r in range(world)]
+        assert all(n % world == r for r, shard in enumerate(shards) for n in shard[0])
+        assert od._merge_prefilter_shards(shards) == ref
+
+
+def test_flop_tracing_rejects_parallel_dispatch(config_kwargs):
+    """ The tracer sees only the calling process, so dispatch of unrolled slices to worker
+    processes raises under tracing. Distributed counting is covered by test_oe_blocksparse_dist.py. """
+    kw = {**_nf_kwargs(config_kwargs), 'lazy_threshold': 0}
+    cfg = yastn.make_config(sym='U1', **kw)
+    l = yastn.Leg(cfg, s=1, t=(-1, 0, 1), D=(2, 3, 2))
+    A = yastn.rand(cfg, legs=[l, l.conj()])
+    B = yastn.rand(cfg, legs=[l, l.conj()])
+    net = (A, ('i', 'j'), B, ('j', 'k'), ('i', 'k'))
+    with yastn.trace_flops():
+        with pytest.raises(yastn.YastnError, match="FLOP tracing"):
+            yastn.contract_with_unroll(*net, unroll={'j': 2}, devices=['cpu', 'cuda:0'], mp_workers_per_device=1)
 
 
 def test_ncon_gadget_result_size(config_kwargs):

@@ -1,5 +1,11 @@
 29-12-2026
 - `gaussian_leg`, and thus `random_mps` and `random_mpo`, uses cyclic distance between charges for `Z3`; charges 1 and 2 are now equally distant from 0.
+- `trace_flops` supports `contract_with_unroll(distributed=True)`; FLOPs are summed across ranks. For `lazy_threshold=0`, FLOPs are counted without listing pairs of blocks.
+- CTMRG `devices`: each entry is a separate worker, so repeated entries are no longer merged. `'cuda:0*2'` stands for two workers sharing a GPU,
+  and `'host:port/cuda:0'` for a worker on another node, started there with `serve_workers`, see the documentation of fixed-point CTMRG. Both work only for the distributed CTMRG that supports autograd.
+- CTMRG: new option `predict_k_block`. With a partial SVD `policy`, the number of singular values computed by the workers in each block is, by default, predicted
+  from the previous projectors, as without workers; use `predict_k_block=False` to have it fixed by `k_block`.
+- `yastn.linalg.svd_with_truncation` warns if `largest_gap` is used with a partial SVD `policy`; use `eps_multiplet` there.
 
 
 28-12-2026

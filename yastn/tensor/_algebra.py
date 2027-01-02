@@ -43,7 +43,10 @@ def __add__(a, b) -> 'Tensor':
     (a, b), hfs = _pre_addition(a, b)
     metas, size, struct_new = _meta_addition(a.config.sym, a.struct, b.struct,
                                              lazy_threshold=a.config.lazy_threshold)
-    data = a.config.backend.add((a._data, b._data), metas, size)
+    if active_flop_tracer() is not None:  # tracing: keep the struct of the sum, skip the data op
+        data = a._data[:0] + b._data[:0]
+    else:
+        data = a.config.backend.add((a._data, b._data), metas, size)
     out = a._replace(hfs=hfs, struct=struct_new, data=data)
     return out
 
@@ -57,7 +60,10 @@ def __sub__(a, b) -> 'Tensor':
     (a, b), hfs = _pre_addition(a, b)
     metas, size, struct_new = _meta_addition(a.config.sym, a.struct, b.struct,
                                              lazy_threshold=a.config.lazy_threshold)
-    data = a.config.backend.sub(a._data, b._data, metas, size)
+    if active_flop_tracer() is not None:  # tracing: keep the struct of the difference, skip the data op
+        data = a._data[:0] - b._data[:0]
+    else:
+        data = a.config.backend.sub(a._data, b._data, metas, size)
     out = a._replace(hfs=hfs, struct=struct_new, data=data)
     return out
 

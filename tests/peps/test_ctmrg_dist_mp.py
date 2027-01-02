@@ -179,7 +179,7 @@ def test_dist_mp_does_not_mutate_caller_opts(mp_setup):
     assert set(opts_svd) == {'D_total', 'tol'}, f"caller's opts_svd was mutated: {opts_svd}"
 
 
-def test_dist_mp_requires_at_least_two_devices(config_kwargs):
+def test_dist_mp_invalid_devices(config_kwargs):
     _needs_torch_mp(config_kwargs)
     from yastn.tn.fpeps.envs._env_ctm_dist_mp import iterate_D_
 
@@ -189,6 +189,9 @@ def test_dist_mp_requires_at_least_two_devices(config_kwargs):
         iterate_D_(env, opts_svd={'D_total': 4}, max_sweeps=1, devices=['cpu'])
     with pytest.raises(yastn.YastnError, match='Devices list must be provided'):
         iterate_D_(env, opts_svd={'D_total': 4}, max_sweeps=1)
+    for devices in (['cuda:0', 'cuda:0'], ['cpu', 'h:1/cpu']):  # shared GPU, remote worker
+        with pytest.raises(yastn.YastnError, match='need the AD pool'):
+            iterate_D_(env, opts_svd={'D_total': 4}, max_sweeps=1, devices=devices)
 
 
 
