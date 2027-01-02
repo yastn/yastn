@@ -262,7 +262,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
         With ``policy='fullrank'`` and the torch backend, spread the independent per-block SVDs
         over these devices (one thread per device, larger blocks first); `U`, `S`, `V`
         are returned on the tensor's device and the backward is unchanged.
-        Ignored by other policies and by the NumPy backend.
+        Ignored by other policies, for ``compute_uv=False``, and by the NumPy backend.
 
     k_block: None (default) | int | dict
         When ``policy='lowrank'``, number of singular values to compute in each block.
@@ -279,6 +279,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     singular values.  When at most ``SVDGESDD.kept_triplets_max_fraction`` (default 0.5) of a block's
     singular triplets carry a cotangent, as after truncation, the same formula is evaluated from thin
     products of the kept triplets; set the fraction to 0 to always use the full formula.
+    The full formula is always used for higher derivatives (``create_graph=True``).
     """
     sym = a.config.sym
     POLICIES = ['fullrank', 'lowrank', 'randomized', 'block_arnoldi', 'block_propack', 'krylov']

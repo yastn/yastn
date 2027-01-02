@@ -412,8 +412,9 @@ class SVDGESDD(torch.autograd.Function):
 
 
         # Cotangents supported on a few singular triplets only (e.g. the kept part of a truncated SVD):
-        # the same dA from thin products, see _backward_kept_triplets.
-        if SVDGESDD.kept_triplets_max_fraction > 0:
+        # the same dA from thin products, see _backward_kept_triplets. Grad mode is enabled here only for higher
+        # derivatives (create_graph=True); they also need derivatives of dA over the cotangents that are zero.
+        if SVDGESDD.kept_triplets_max_fraction > 0 and not torch.is_grad_enabled():
             nz = torch.zeros(k, dtype=torch.bool, device=sigma.device)
             if gu is not None: nz |= (gu != 0).any(-2)  # != 0 keeps NaN cotangents in the support
             if gvh is not None: nz |= (gvh != 0).any(-1)

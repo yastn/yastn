@@ -176,12 +176,12 @@ def _backward_diff_without_blocks(cfg):
     return max(float(yastn.norm(g - r)) for g, r in zip(*grads))
 
 
-def _traced_mismatch(cfg, spec, fuse, dtypes):
+def _traced_mismatch(cfg, spec, fuse, dtypes, conj_view=False):
     """FLOP tracing with distributed=True: every rank must report the serial count of the
     whole contraction (each rank counts its bin, the counts are summed) and the serial
     output struct and dtype, with empty data. Returns a description of the mismatch, or ''."""
     import yastn
-    (A, B, C), legs = _build(cfg, fuse, dtypes)
+    (A, B, C), legs = _build(cfg, fuse, dtypes, conj_view)
     path, _ = yastn.get_contraction_path(
         A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
     with yastn.trace_flops() as ref:

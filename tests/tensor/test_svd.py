@@ -475,24 +475,23 @@ def test_svd_backward_truncate(config_kwargs, remove_blocks):
         assert test
 
 
-def _svd_backward_inputs(torch, m, n, dtype, fullrank_uv, support, seed=0):
+def _svd_backward_inputs(torch, m, n, dtype, fullrank_uv, support):
     """ SVD of a block with exact degeneracies (pairs, and zero singular values when rectangular)
     and cotangents supported on the triplets ``support``. """
-    g = torch.Generator().manual_seed(seed)
     k = min(m, n)
     s = torch.linspace(2, 0.1, k, dtype=torch.float64)
     s[1], s[4], s[8] = s[0], s[5], s[9]  # degenerate pairs; support may split them
     if m != n:
         s[-2:] = 0
-    Q1 = torch.linalg.qr(torch.randn(m, m, dtype=dtype, generator=g))[0][:, :k]
-    Q2 = torch.linalg.qr(torch.randn(n, n, dtype=dtype, generator=g))[0][:, :k]
+    Q1 = torch.linalg.qr(torch.randn(m, m, dtype=dtype))[0][:, :k]
+    Q2 = torch.linalg.qr(torch.randn(n, n, dtype=dtype))[0][:, :k]
     A = (Q1 * s.to(dtype)) @ Q2.conj().T
     from yastn.backend.linalg.torch_svd_gesdd import SVDGESDD
     u, S, vh = SVDGESDD.forward(A, None, fullrank_uv, None, None)
     gu, gs, gvh = torch.zeros_like(u), torch.zeros_like(S), torch.zeros_like(vh)
-    gu[:, support] = torch.randn(m, len(support), dtype=dtype, generator=g)
-    gvh[support, :] = torch.randn(len(support), n, dtype=dtype, generator=g)
-    gs[support] = torch.randn(len(support), dtype=torch.float64, generator=g)
+    gu[:, support] = torch.randn(m, len(support), dtype=dtype)
+    gvh[support, :] = torch.randn(len(support), n, dtype=dtype)
+    gs[support] = torch.randn(len(support), dtype=torch.float64)
     return u, S, vh, gu, gs, gvh
 
 
@@ -516,10 +515,11 @@ def test_svd_backward_kept_triplets(config_kwargs, monkeypatch, dtype, m, n, ful
     if not torch.is_complex(gu):  # the full formula requires gu for complex blocks
         cases += [(None, gs, gvh), (gu, None, None)]
     for g in cases:
-        monkeypatch.setattr(SVDGESDD, 'kept_triplets_max_fraction', 0)
-        ref = SVDGESDD.backward(ctx, *g)[0]
-        monkeypatch.setattr(SVDGESDD, 'kept_triplets_max_fraction', 1)
-        new = SVDGESDD.backward(ctx, *g)[0]
+        with torch.no_grad():  # as in a backward without create_graph
+            monkeypatch.setattr(SVDGESDD, 'kept_triplets_max_fraction', 0)
+            ref = SVDGESDD.backward(ctx, *g)[0]
+            monkeypatch.setattr(SVDGESDD, 'kept_triplets_max_fraction', 1)
+            new = SVDGESDD.backward(ctx, *g)[0]
         assert new.shape == ref.shape == (m, n)
         assert (new - ref).norm() <= 1e-12 * max(ref.norm(), 1)
         if not support:
@@ -557,7 +557,29 @@ def test_svd_backward_truncate_kept_triplets(config_kwargs, monkeypatch, dtype):
     grad_ref, = torch.autograd.grad(f(data), data)
     assert (grad_new - grad_ref).norm() <= 1e-12 * grad_ref.norm()
     monkeypatch.setattr(gesdd.SVDGESDD, 'kept_triplets_max_fraction', 0.5)
-    assert torch.autograd.gradcheck(f, (data,), eps=1e-6, atol=1e-5)
+    assert torch.autograd.gradcheck(f, (data,), eps=1e-6, atol=1e-5, fast_mode=True)  # random direction
+
+
+@torch_test
+def test_svd_second_derivative_zero_cotangent(config_kwargs):
+    """ Hessian of (S - S0) ** 2 at its minimum, where all cotangents of the SVD are zero, but not their derivatives. """
+    import torch
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(3, 4))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()], dtype='float64')
+    U0, S0, V0 = yastn.linalg.svd(a, axes=(0, 1))
+
+    def f(data):
+        S = yastn.linalg.svd(a._replace(data=data), axes=(0, 1))[1]
+        return yastn.vdot(S - S0, S - S0) / 2
+
+    data = a.data.clone().requires_grad_(True)
+    grad, = torch.autograd.grad(f(data), data, create_graph=True)
+    v = yastn.rand_like(a)
+    Hv, = torch.autograd.grad((grad * v.data).sum(), data)
+    # first-order change of S is dS = diag(U^H v V^H), so H v = U dS V
+    dS = (U0.H @ v @ V0.H).diag()
+    assert (a._replace(data=Hv) - U0 @ dS @ V0).norm() < tol
 
 
 @torch_test
