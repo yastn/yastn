@@ -120,7 +120,7 @@ def test_eigs_mismatches(config_kwargs):
     ff = LinearOperator(shape=(len(r1d), len(r1d)), matvec=f, dtype=np.float64)
 
     # Run eigs through the YASTN tensor interface.
-    # tol=0 is machine precision; for tol=1e-10, errors of eigenvalues occasionally exceed 1e-8, as the matrix is not symmetric.
+    # tol=0 is machine precision; the matrix is not normal, so errors of its eigenvalues can be much larger than tol.
     wy1, vy1d = eigs(ff, v0=r1d, k=5, which='LM', tol=0)  # scipy going though yastn.tensor
     assert all(min(abs(wn - w)) < tol for w in wy1)
     assert abs(max(abs(wn)) - max(abs(wy1))) < tol  # dominant eigenvector of transfer matrix has charge 0

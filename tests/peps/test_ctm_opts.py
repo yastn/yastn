@@ -293,6 +293,12 @@ def test_devices_normalized_to_tuple():
         'cuda:0', 'cuda:0', 'cuda:1', 'cuda:1')
     assert make_ctm_opts(devices=['cpu', 'cpu', 7]).devices == ('cpu', 'cpu', '7')
     assert make_ctm_opts().devices is None
+    # each entry is a worker; '*W' stands for W of them, also for workers on another node
+    o = make_ctm_opts(devices=['cuda*2', 'cuda:1', 'cuda:1', 'h:1/cuda:0*2', 'h:1/cuda', 'cpu*2'])
+    assert o.devices == ('cuda:0',) * 2 + ('cuda:1',) * 2 + ('h:1/cuda:0',) * 3 + ('cpu',) * 2
+    assert make_ctm_opts(o, max_sweeps=5).devices == o.devices
+    with pytest.raises(YastnError, match='positive'):
+        make_ctm_opts(devices=['cpu', 'cuda:0*0'])
     with pytest.raises(YastnError, match='devices'):
         make_ctm_opts(devices=[])
 

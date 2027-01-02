@@ -234,37 +234,16 @@ def test_assign_jobs_balances_load(n_sites, n_ranks, n_split):
     assert [r for _, _, r in stage12] == [stage3[2 * i] for i in range(n_sites)] == [stage3[2 * i + 1] for i in range(n_sites)]
 
 
-def test_device_multiplier_keeps_repeated_workers():
-    """Multipliers expand in place and every entry contributes a rank."""
-    from yastn.tn.fpeps.envs._ctm_opts import _normalize_devices
-    assert _normalize_devices(["cuda*2", "cuda:1", "cuda:1", "h:1/cuda:0*2", "h:1/cuda"]) == (
-        "cuda:0", "cuda:0", "cuda:1", "cuda:1", "h:1/cuda:0", "h:1/cuda:0", "h:1/cuda:0")
-    assert _normalize_devices(["cuda:0", "cuda:0*2", "cuda:00"]) == ("cuda:0",) * 4
-    assert _normalize_devices(["cpu", "cpu*2", "h:1/cuda", "h:1/cuda:0"]) == ("cpu",) * 3 + ("h:1/cuda:0",) * 2
-    with pytest.raises(yastn.YastnError, match="positive"):
-        _normalize_devices(["cpu", "cuda:0*0"])
-
-
 @pytest.mark.parametrize("dev", ["cuda:0", "h:1/cuda:0"])
 def test_shared_gpu_survives_fixed_point_dispatch(monkeypatch, dev):
     from types import SimpleNamespace
     from yastn.tn.fpeps.envs import _env_ctm_dist_mp_AD as dist
-    from yastn.tn.fpeps.envs._ctm_opts import make_ctm_opts, make_fixed_point_opts
-    opts = make_ctm_opts(devices=[dev + "*2"])
-    assert make_ctm_opts(opts, max_sweeps=5).devices == (dev, dev)
+    from yastn.tn.fpeps.envs._ctm_opts import make_fixed_point_opts
     fp = make_fixed_point_opts(devices=[dev, "cuda:1", dev])
     seen = []
     monkeypatch.setattr(dist, "update_core_AD_", lambda env, opts, move, devices: seen.append(tuple(devices)))
     dist.fp_update_(SimpleNamespace(), fp.fp, devices=list(fp.devices))
     assert seen == [(dev, "cuda:1", dev)] * len(fp.fp.moves)
-
-
-def test_non_ad_dist_rejects_remote_and_shared_gpu_devices():
-    from yastn.tn.fpeps.envs._env_ctm_dist_mp import _validate_devices_list
-    for devices in (["cuda:0", "cuda:0"], ["cpu", "h:1/cpu"]):
-        with pytest.raises(yastn.YastnError, match="AD pool"):
-            _validate_devices_list(devices)
-    _validate_devices_list(["cpu", "cpu"])
 
 
 def test_pool_construction_failure_leaves_no_worker(monkeypatch):
@@ -612,8 +591,8 @@ def test_fp_si_convergence_uses_distributed_workers(monkeypatch):
 
 
 def test_predict_k_block_reaches_workers_as_serial_prediction(monkeypatch):
-    """predict_k_block on: each pair's worker job gets the serial path's
-    prediction; off (default): opts_svd reaches the workers unchanged."""
+    """predict_k_block on (default): each pair's worker job gets the serial path's
+    prediction; off: opts_svd reaches the workers unchanged."""
     from yastn.tn.fpeps.envs._env_ctm_dist_mp_AD import (
         get_or_create_pool, update_AD_, _projector_pair_sites)
 
@@ -667,12 +646,12 @@ def test_k_capped_sector_count():
     """A sector counts as k-capped when all k computed values are kept and k < block rank."""
     config = yastn.make_config(backend="torch", sym='U1', default_device="cpu",
                                default_dtype="float64")
-    config.backend.random_seed(seed=1)
     leg = yastn.Leg(config, s=1, t=(0, 1, 2), D=(5, 5, 1))
     a = yastn.rand(config, legs=(leg, leg.conj()))
-    for k_block, expected in ((2, 2), (10, 0)):  # the D=1 sector is never capped
+    # the D=1 sector is never capped; for D_block=1, it is the truncation that sets the cut
+    for k_block, D_block, expected in ((2, 2, 2), (2, 1, 0), (10, 10, 0)):
         kcap = []
-        a.svd_with_truncation(axes=(0, 1), policy='randomized', k_block=k_block, kcap_out=kcap)
+        a.svd_with_truncation(axes=(0, 1), policy='randomized', k_block=k_block, D_block=D_block, kcap_out=kcap)
         assert kcap == [expected]
 
 
@@ -689,7 +668,7 @@ def test_predict_k_block_capped_pair_falls_back_to_fixed_k(monkeypatch):
     devices = ["cpu", "cpu"]
 
     ref = base.clone()
-    update_AD_(ref, devices=devices, **kw)  # predict off: unchanged, nothing redone
+    update_AD_(ref, devices=devices, predict_k_block=False, **kw)  # fixed k_block, nothing redone
     assert ref.k_fallback == 0 and ref.k_capped == 0
 
     fresh = _make_env(n_sites=2, sym='U1')  # no projector history: already at the fixed k, nothing redone

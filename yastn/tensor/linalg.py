@@ -137,27 +137,27 @@ def svd_with_truncation(a, axes=(0, 1),
         If True, blocks related by hermitian conjugation are truncated equally, truncating down to the intersecting part.
         The default is False.
 
+    kcap_out: None | list
+        If a list, the number of charge sectors whose truncation was set by a partial solver's
+        ``k_block`` (all computed values kept, below the block's rank) is appended to it.
+        The default is None.
+
     mask_f: None | function[yastn.Tensor] -> yastn.Tensor
         It is possible to provide a custom mask function, which provides a mechanism to pass such a function
         to many tensor network algorithms where the function truncation_mask is being called.
         If provided, it overrides the default function, and all other parameters are ignored.
         The default is None.
 
-    kcap_out: None | list
-        If a list, the number of charge sectors whose truncation was set by a partial solver's
-        ``k_block`` (all computed values kept, below the block's rank) is appended to it.
-        The default is None.
-
     Returns
     -------
     `U`, `S`, `V`
     """
-    verbosity = kwargs.get('verbosity', 0)
-    kcap_out = kwargs.pop('kcap_out', None)
     if largest_gap and policy != 'fullrank':
         warn(f"largest_gap with the partial SVD policy {policy!r}: each block's spectrum is known only down to "
              "its k-th value, so the gaps below can be spurious and move the cut past D_total; "
              "use eps_multiplet with partial SVD.", RuntimeWarning, stacklevel=2)
+    kcap_out = kwargs.pop('kcap_out', None)
+    verbosity = kwargs.get('verbosity', 0)
     U, S, V = svd(a, axes=axes, sU=sU, nU=nU, policy=policy, D_block=D_block,
                   fix_signs=fix_signs, svd_on_cpu=svd_on_cpu, **kwargs)
     Smask = truncation_mask(S, tol=tol, tol_block=tol_block,
@@ -167,11 +167,10 @@ def svd_with_truncation(a, axes=(0, 1),
                             hermitian=hermitian,
                             mask_f=mask_f,
                             verbosity=verbosity)
-
-    Uk, Sk, Vk = U, S, V
-    U, S, V = Smask.apply_mask(U, S, V, axes=(-1, 0, 0))
     if kcap_out is not None:
-        kcap_out.append(_count_k_capped(Uk, Sk, Vk, S))
+        kcap_out.append(_count_k_capped(U, S, V, Smask.apply_mask(S, axes=0)))
+
+    U, S, V = Smask.apply_mask(U, S, V, axes=(-1, 0, 0))
     U = U.moveaxis(source=-1, destination=Uaxis)
     V = V.moveaxis(source=0, destination=Vaxis)
     return U, S, V
