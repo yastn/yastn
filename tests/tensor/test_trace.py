@@ -122,6 +122,46 @@ def test_trace_basic(config_kwargs, remove_blocks):
     assert pytest.approx(b.item(), rel=tol) == 6
 
 
+def test_trace_lazy_trimmed(config_kwargs):
+    """ legs of a lazily-initialized result have only charges that appear in its blocks """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    a = yastn.Tensor(config=config_U1, s=(1, -1, 1, -1))
+    a.set_block(ts=(0, 0, 0, 0), Ds=(1, 1, 1, 1), val='ones')
+    a.set_block(ts=(0, 1, 3, 2), Ds=(1, 1, 1, 1), val='ones')  # not on the diagonal of traced legs
+    a.set_block(ts=(1, 0, 2, 3), Ds=(1, 1, 1, 1), val='ones')
+    a = a.remove_zero_blocks()
+
+    c = a.trace(axes=(0, 1), lazy_threshold=1)
+    assert c.get_blocks_charge() == ((0, 0),)
+    assert all(leg.t == ((0,),) for leg in c.get_legs())
+    #
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1, 2, 3), D=(1, 1, 1, 1))
+    d = yastn.eye(config=config_U1, legs=leg)
+    assert yastn.norm(d.broadcast(c, axes=0) - c) < tol
+    assert yastn.norm(d @ c - c) < tol
+
+
+def test_trace_lazy_threshold(config_kwargs):
+    """ blocks without contributions are not stored, if the fraction of filled blocks is below lazy_threshold """
+    thresholds = (0, 0.4, 0.5, 0.6, 1)
+    for lazy_threshold in thresholds:
+        for lazy_config in thresholds:
+            config_U1 = yastn.make_config(sym='U1', **{**config_kwargs, 'lazy_threshold': lazy_config})
+            #
+            # legs of the result allow 4 blocks, and 2 of them are filled; each with contributions from two blocks
+            filled, allowed = ((0, 0, 0, 0), (1, 2, 1, 2)), ((0, 0, 0, 0), (0, 2, 0, 2), (1, 0, 1, 0), (1, 2, 1, 2))
+            a = yastn.Tensor(config=config_U1, s=(1, -1, 1, 1, -1, -1))
+            for t in (0, 1):
+                for ts in filled:
+                    a.set_block(ts=(t, t, *ts), Ds=(1, 1, 1, 1, 1, 1), val='ones')
+            a = a.remove_zero_blocks()
+            c0 = a.trace(axes=(0, 1))  # from config
+            c1 = a.trace(axes=(0, 1), lazy_threshold=lazy_threshold)
+            assert c0.get_blocks_charge() == (filled if lazy_config > 0.5 else allowed)
+            assert c1.get_blocks_charge() == (filled if lazy_threshold > 0.5 else allowed)
+            assert yastn.norm(c0 - c1) < tol
+
+
 def test_trace_transpose_meta(config_kwargs):
     """ test trace with meta-fuse and transpose. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
@@ -249,29 +289,33 @@ def test_trace_exceptions(config_kwargs):
         b.trace(axes=(1, 2))
 
 
-@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.gradcheck().")
+@pytest.mark.skipif("'torch' not in config.getoption('--backend')", reason="Uses torch.autograd.")
+@pytest.mark.parametrize('dtype', ['float64', 'complex128'])
 @pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_trace_backward(config_kwargs, remove_blocks):
-    import torch
+def test_trace_backward(config_kwargs, remove_blocks, dtype):
+    """
+    Gradient of trace.
 
+    Trace is a linear function, hence for the gradient g of vdot(b, trace(a)) over a,
+    vdot(g, x) = vdot(b, trace(x)) for any tensor x.
+    """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
-    leg0 =  yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4))
-    a = yastn.rand(config=config_U1, legs=[leg0, leg0, leg0.conj(), leg0.conj()])
+    leg0 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(2, 3, 4))
+    leg1 = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(3, 1, 2))
+    a = yastn.rand(config=config_U1, legs=[leg0, leg1, leg1.conj(), leg0.conj()], dtype=dtype)
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    a.set_block(ts=(0, 0, 0, 0), val='rand')
+    af = a.fuse_legs(axes=((0, 1), (3, 2)), mode='hard')
 
-    target_block = (0, 0, 0, 0)
-    target_block_size = a[target_block].size()
-
-    def test_f(block):
-        a[target_block] = block
-        b = yastn.trace(a, axes=(1, 2))
-        return b.norm()
-
-    op_args = (torch.randn(target_block_size, dtype=a.get_dtype(), requires_grad=True),)
-    assert torch.autograd.gradcheck(test_f, op_args, eps=1e-6, atol=1e-4) #, check_undefined_grad=False)
+    for c, axes in [(a, (1, 2)), (a, (3, 0)), (a, ((0, 1), (3, 2))), (af, (0, 1))]:
+        c = c.clone().detach()
+        x = yastn.rand_like(c)
+        b = yastn.rand_like(c.trace(axes=axes))
+        c.requires_grad_(True)
+        yastn.vdot(b, c.trace(axes=axes)).real.backward()
+        ref = yastn.vdot(b, x.trace(axes=axes)).real
+        assert abs(ref) > tol
+        assert abs(yastn.vdot(c.grad(), x).real - ref) < tol * c.size
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
-    # pytest.main([__file__, "-vs", "--durations=0"])
+    pytest.main([__file__, "-vs", "--durations=0"])

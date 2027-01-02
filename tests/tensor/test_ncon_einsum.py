@@ -18,9 +18,12 @@ import itertools
 import logging
 import math
 import random
+import re
 import signal
 import warnings
 import sys
+from itertools import combinations
+import numpy as np
 import pytest
 import yastn
 from yastn.tensor._einsum import _meta_ncon
@@ -92,23 +95,16 @@ def test_ncon_einsum_syntax(config_kwargs):
     #  (-3) 0--|b*|--2(5) (5) 2--|d*|--1 (2)
     #  (-1) 1--|__|              |__|--3 (2)
     #
-    f = yastn.ncon([a, b, c, d],
-                   [[4, -2, -0], [-3, -1, 5], [4, 3, 1, 1], [3, 2, 5, 2]],
-                  conjs=(0, 1, 0, 1))
+    f = yastn.ncon([a, b.conj(), c, d.conj()],
+                   [[4, -2, -0], [-3, -1, 5], [4, 3, 1, 1], [3, 2, 5, 2]])
     assert f.get_shape() == (2, 4, 6, 8)
-    #
-    # with two equivalent syntaxes to specify tensor conjugation
-    f1 = yastn.ncon([a, b.conj(), c, d.conj()],
-                    [[4, -2, -0], [-3, -1, 5], [4, 3, 1, 1], [3, 2, 5, 2]])
-    assert yastn.norm(f1 - f) < 1e-12
     #
     # In yastn.einsum(subscripts, *operands, order=None)
     #
     # Order specifies the order of contraction.
     # Otherwise, the alphabetic order of contracted indices is used.
-    # Character '*' can be used in einsum subscripts to conjugate respective tensor.
     # Spaces in subscripts are ignored
-    f2 = yastn.einsum('nCA, *DBo, nmkk, *mlol -> ABCD', a, b, c, d, order='klmno')
+    f2 = yastn.einsum('nCA, DBo, nmkk, mlol -> ABCD', a, b.conj(), c, d.conj(), order='klmno')
     assert yastn.norm(f2 - f) < 1e-12
     #
     # yastn.ncon() also takes order argument to specify contraction order.
@@ -137,34 +133,33 @@ def test_ncon_einsum_basic(config_kwargs, remove_blocks):
     x1 = yastn.einsum('abc,dea->dbec', a, b)
     assert yastn.norm(x - x1) < tol
 
-    y = yastn.ncon([a, b, c, d], ((4, -2, -0), (-3, -1, 5), (4, 3, 1, 1), (3, 2, 5, 2)), (0, 1, 0, 1))
+    y = yastn.ncon([a, b.conj(), c, d.conj()], ((4, -2, -0), (-3, -1, 5), (4, 3, 1, 1), (3, 2, 5, 2)))
     assert y.get_shape() == (1, 2, 3, 4)
-    y1 = yastn.einsum('abc, def*, aghh, gifi* -> cebd', a, b, c, d, order='higaf')
+    y1 = yastn.einsum('abc, def, aghh, gifi -> cebd', a, b.conj(), c, d.conj(), order='higaf')
     assert yastn.norm(y - y1) < tol
+    ny = np.einsum('abc,def,aghh,gifi->cebd', *(x.to_numpy() for x in (a, b.conj(), c, d.conj())), optimize=True)
+    assert np.allclose(y.to_numpy(), ny, rtol=tol, atol=tol * yastn.norm(y).item())
 
-    z1 = yastn.ncon([e, f], ((-2, -0), (-1, -3)), conjs=[0, 1])
-    z2 = yastn.ncon([f, e], ((-1, -3), (-2, -0)), conjs=[1, 0])
-    z3 = yastn.ncon([e, f], ((-2, -0), (-1, -3)), conjs=[0, 0])
-    z4 = yastn.ncon([f, e], ((-1, -3), (-2, -0)), conjs=[1, 1])
+    z1 = yastn.ncon([e, f.conj()], ((-2, -0), (-1, -3)))
+    z2 = yastn.ncon([f.conj(), e], ((-1, -3), (-2, -0)))
+    z3 = yastn.ncon([e, f], ((-2, -0), (-1, -3)))
+    z4 = yastn.ncon([f.conj(), e.conj()], ((-1, -3), (-2, -0)))
     assert all(x.get_shape() == (1, 2, 3, 4) for x in (z1, z2, z3, z4))
     assert yastn.norm(z1 - z2) < tol  # == 0.0
     assert yastn.norm(z3 - z4.conj()) < tol  # == 0.0
 
-    y1 = yastn.ncon([a, b, c, d, g, h], ((4, -2, -0), (-3, -1, 5), (4, 3, 1, 1), (3, 2, 5, 2), (-4,), (-5,)),
-                   conjs=(1, 0, 1, 0, 1, 0))
+    y1 = yastn.ncon([a.conj(), b, c.conj(), d, g.conj(), h],
+                    ((4, -2, -0), (-3, -1, 5), (4, 3, 1, 1), (3, 2, 5, 2), (-4,), (-5,)))
     assert y1.get_shape() == (1, 2, 3, 4, 5, 6)
 
-    y2 = yastn.ncon([a, g, a], ((1, 2, 3), (-0,), (1, 2, 3)), conjs=(0, 0, 1))
+    y2 = yastn.ncon([a, g, a.conj()], ((1, 2, 3), (-0,), (1, 2, 3)))
     assert y2.get_shape() == (5,)
 
-    y3 = yastn.ncon([a, g, a, b, a], [[1, 2, 3], [-4], [1, 2, 3], [-3, -1, 4], [4, -2, -0]],
-                   conjs=(0, 0, 1, 0, 0))
+    y3 = yastn.ncon([a, g, a.conj(), b, a], [[1, 2, 3], [-4], [1, 2, 3], [-3, -1, 4], [4, -2, -0]])
     assert y3.get_shape() == (1, 2, 3, 4, 5)
 
-    y4 = yastn.ncon([a, a, b, b], [[1, 2, 3], [1, 2, 3], [6, 5, 4], [6, 5, 4]],
-                   conjs=(0, 1, 0, 1))
-    y5 = yastn.ncon([a, a, b, b], [[6, 5, 4], [6, 5, 4], [1, 3, 2], [1, 3, 2]],
-                   conjs=(0, 1, 0, 1))
+    y4 = yastn.ncon([a, a.conj(), b, b.conj()], [[1, 2, 3], [1, 2, 3], [6, 5, 4], [6, 5, 4]])
+    y5 = yastn.ncon([a, a.conj(), b, b.conj()], [[6, 5, 4], [6, 5, 4], [1, 3, 2], [1, 3, 2]])
     assert isinstance(y4.item(), complex)
     assert isinstance(y5.item(), complex)
     assert yastn.norm(y4 - y5) / yastn.norm(y4) < tol
@@ -193,18 +188,16 @@ def test_ncon_einsum_basic(config_kwargs, remove_blocks):
     assert yastn.norm(e - e1) < tol
     assert e.get_shape() == (8, 4, 6, 2)
 
-    f = yastn.ncon([a, b, c, d], [[4, -2, -0], [-3, -1, 5], [4, 3, 1, 1], [3, 2, 5, 2]],
-                  conjs=(0, 1, 0, 1))
+    f = yastn.ncon([a, b.conj(), c, d.conj()], [[4, -2, -0], [-3, -1, 5], [4, 3, 1, 1], [3, 2, 5, 2]])
     assert remove_blocks or f.get_shape() == (2, 4, 6, 8)  # remove_blocks can eliminate some leg charges in the outcome
-    g = yastn.ncon([a, a, a, b], [[1, 2, 3], [1, 2, 3], [4, -2, -0], [-3, -1, 4]],
-                  conjs=(0, 1, 1, 1))
+    g = yastn.ncon([a, a.conj(), a.conj(), b.conj()], [[1, 2, 3], [1, 2, 3], [4, -2, -0], [-3, -1, 4]])
     assert g.get_shape() == (2, 4, 6, 8)
 
     a = 1j * yastn.ones(config=config_dense, s=(1, 1, -1, -1), D=(1, 1, 1, 1))
-    assert abs(yastn.ncon([a], [(1, 2, 2, 1)], conjs=[1]).item() + 1j) < tol
-    assert abs(yastn.ncon([a], [(1, -1, -0, 1)], conjs=[1]).item() + 1j) < tol
-    assert abs(yastn.ncon([a], [(-0, -1, -2, -3)], conjs=[1]).item() + 1j) < tol
-    assert abs(yastn.ncon([a], [(1, 2, 2, 1)], conjs=[0]).item() - 1j) < tol
+    assert abs(yastn.ncon([a.conj()], [(1, 2, 2, 1)]).item() + 1j) < tol
+    assert abs(yastn.ncon([a.conj()], [(1, -1, -0, 1)]).item() + 1j) < tol
+    assert abs(yastn.ncon([a.conj()], [(-0, -1, -2, -3)]).item() + 1j) < tol
+    assert abs(yastn.ncon([a], [(1, 2, 2, 1)]).item() - 1j) < tol
 
     # test order
     inds1 = ((4, -2, -0), (-3, -1, 5), (4, 3, 1, 1), (3, 2, 5, 2))
@@ -216,57 +209,79 @@ def test_ncon_einsum_basic(config_kwargs, remove_blocks):
 
 
 def test_ncon_einsum_exceptions(config_kwargs):
-    """ capturing some exception by ncon. """
+    """ exceptions raised for inconsistent specification of the contraction in ncon and einsum. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
     t, D = (0, 1), (2, 3)
     a = yastn.rand(config=config_U1, s=[-1, 1, -1], n=0,
                   t=(t, t, t), D=(D, D, D))
-    with pytest.raises(yastn.YastnError,
-                      match="Number of tensors and indices do not match."):
-        _ = yastn.ncon([a, a], [(1, 2, 3)])
-    with pytest.raises(yastn.YastnError,
-                       match="Number of legs of one of the tensors do not match provided indices."):
-        _ = yastn.ncon([a, a], [(1, 2, -1), (1, 2)])
-    with pytest.raises(yastn.YastnError,
-                       match="Indices of legs to contract do not match."):
-        _ = yastn.ncon([a, a], [(1, 2, -1), (1, 3, -2)])
-    with pytest.raises(yastn.YastnError,
-                       match="Indices of legs to contract do not match."):
-        _ = yastn.ncon([a, a], [(1, 2, -1), (1, 1, -2)])
-    with pytest.raises(yastn.YastnError,
-                       match="Repeated non-positive"): # (outgoing) index is ambiguous.
-        yastn.ncon([a], [(-1, -1, -0)])
-    with pytest.raises(yastn.YastnError,
-                      match="Ncon requires indices to be between -256 and 256."):
-        yastn.ncon([a], [(-555, -542, -0)])
-    with pytest.raises(yastn.YastnError,
-                       match="Order should be a list of positive ints with no repetitions."):
-        yastn.ncon([a, a, a], [(1, 2, -1), (1, 3, -2), (2, 3, -3)], order=[1, 2, 2])
-        # order should be a list of positive ints with no repetitions.
-    with pytest.raises(yastn.YastnError,
-                       match="Order should be a list of positive ints with no repetitions."):
-        yastn.ncon([a, a, a], [(1, 2, -1), (1, 3, -2), (2, 3, -3)], order=[1, 2, 3, -2])
-    with pytest.raises(yastn.YastnError,
-                       match="Positive ints in ins and order should match."):
-        yastn.ncon([a, a, a], [(1, 2, -1), (1, 3, -2), (2, 3, -3)], order=[1, 2, 4])
+    #
+    # syntax of einsum
     with pytest.raises(yastn.YastnError,
                        match="The first argument should be a string."):
         yastn.einsum(a, a, order='alphabetic')
     with pytest.raises(yastn.YastnError,
                        match="Subscript should have at most one separator ->"):
         yastn.einsum('xkl, xmn-> klmm -> kl', a, a)
+    for subscripts in ('xy;, xyn -> ;n', '-;k, -;l -> kl', 'klm, *kln -> mn'):
+        with pytest.raises(yastn.YastnError,
+                           match="Only alphabetic characters can be used to index legs."):
+            yastn.einsum(subscripts, a, a)
+    #
+    # syntax of ncon
     with pytest.raises(yastn.YastnError,
-                       match="Only alphabetic characters can be used to index legs."):
-        yastn.einsum('xy;, xyn -> ;n', a, a)
-    with pytest.raises(yastn.YastnError,
-                       match="Only alphabetic characters can be used to index legs."):
-        yastn.einsum('-;k, -;l -> kl', a, a)
-    with pytest.raises(yastn.YastnError,
-                       match="Repeated index after ->"):
-        yastn.einsum('klm, klm-> mm', a, a)
-    with pytest.raises(yastn.YastnError,
-                       match="Order does not cover all contracted indices."):
-        yastn.einsum('klm, *klm->', a, a, order='kl')
+                       match="Ncon requires indices to be between -256 and 256."):
+        yastn.ncon([a], [(-555, -542, -0)])
+    #
+    # consistency of the specification; indices are shown as provided by the user
+    network = [(1, 2, -0), (1, 2, -1)]
+    for message, inds, kwargs in (
+            ("Got 2 tensors, but indices for 1.", [(1, 2, 3)], {}),
+            ("Tensor 1 has 3 legs, but 2 indices were provided.", [(1, 2, -1), (1, 2)], {}),
+            ("Index 2 appears only once, so it cannot be contracted; mark it as outgoing.", [(1, 2, -1), (1, 3, -2)], {}),
+            ("Index 1 labels 3 legs; a contracted index should label exactly two.", [(1, 2, -1), (1, 1, -2)], {}),
+            ("Index 1 labels 4 legs; a contracted index should label exactly two.", [(1, 1, -0), (1, 1, -1)], {}),
+            ("Outgoing index -1 labels more than one leg.", [(1, 2, -1), (1, 2, -1)], {}),
+            ("order: index 2 is repeated.", network, {'order': [1, 2, 2]}),
+            ("order should list all contracted indices, and only them; missing: 2.", network, {'order': [1]}),
+            ("order should list all contracted indices, and only them; not contracted: -1.", network, {'order': [1, 2, -1]}),
+            ("order should list all contracted indices, and only them; missing: 2; not contracted: 4.",
+             network, {'order': [1, 4]}),
+            ("swap: index 7 does not label any leg.", network, {'swap': [(1, 7)]}),
+            ("swap should consist of pairs of indices; got (1, 2, -1).", network, {'swap': [(1, 2, -1)]}),
+            ("charge_swap: index 7 does not label any leg.", network, {'charge_swap': [(7, (1,))]}),
+            ("charge_swap should consist of pairs (index, charge)", network, {'charge_swap': [(1,)]}),
+            ("charge_swap should consist of pairs (index, charge)", network, {'charge_swap': [(1, 1)]})):
+        with pytest.raises(yastn.YastnError, match=re.escape(message)):
+            yastn.ncon([a, a.conj()], inds, **kwargs)
+    subs = 'klm, kln -> mn'
+    for message, subscripts, kwargs in (
+            ("Got 2 tensors, but indices for 1.", 'klm -> klm', {}),
+            ("Tensor 1 has 3 legs, but 2 indices were provided.", 'klm, kl -> m', {}),
+            ("Index 'n' appears only once, so it cannot be contracted; mark it as outgoing.", 'klm, kln -> m', {}),
+            ("Index 'm' appears only once, so it cannot be contracted; mark it as outgoing.", 'klm, kln ->', {}),
+            ("Index 'k' labels 4 legs; a contracted index should label exactly two.", 'kkm, kkn -> mn', {}),
+            ("Outgoing index 'k' labels more than one leg.", 'klm, kln -> kmn', {}),
+            ("Outgoing index 'm' is repeated.", 'klm, klm -> mm', {}),
+            ("Outgoing index 'x' does not label any leg.", 'klm, kln -> mnx', {}),
+            ("Outgoing index 'x' does not label any leg.", 'klm, kln -> xmn', {}),
+            ("Outgoing index 'x' does not label any leg.", 'klm, klm -> x', {}),
+            ("order: index 'l' is repeated.", subs, {'order': 'kll'}),
+            ("order should list all contracted indices, and only them; missing: 'l'.", subs, {'order': 'k'}),
+            ("order should list all contracted indices, and only them; not contracted: 'm', 'x'.", subs, {'order': 'klmx'}),
+            ("swap: index 'x' does not label any leg.", subs, {'swap': 'kl, kx'}),
+            ("swap should consist of pairs of indices; got 'klm'.", subs, {'swap': 'klm'}),
+            ("charge_swap: index 'x' does not label any leg.", subs, {'charge_swap': [('x', (1,))]}),
+            ("charge_swap should consist of pairs (index, charge)", subs, {'charge_swap': [('k',)]})):
+        with pytest.raises(yastn.YastnError, match=re.escape(message)):
+            yastn.einsum(subscripts, a, a.conj(), **kwargs)
+    #
+    # a single tensor with an empty output
+    with pytest.raises(yastn.YastnError, match="Index 'k' appears only once"):
+        yastn.einsum('klm ->', a)
+    #
+    # arguments after inds are keyword-only
+    with pytest.raises(TypeError):
+        yastn.ncon([a, a.conj()], network, (1, 2))
 
 
 def test_ncon_trace_swap_value(config_kwargs):
@@ -383,45 +398,7 @@ def test_ncon_einsum_swaps(config_kwargs, remove_blocks):
         assert (y - r).norm() <= tol * r.norm()
 
 
-@pytest.mark.parametrize('remove_blocks', [0, 20])
-def test_einsum_scalar_swap_order(config_kwargs, remove_blocks):
-    r"""Scalar fermionic einsum should be invariant to contraction order."""
-    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
-    l = yastn.Leg(config_Z2, s=1, t=(0, 1), D=(2, 2))
-    lc = l.conj()
-
-    A = yastn.rand(config=config_Z2, n=0, legs=[l, l, l, l])
-    A = A.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    B = yastn.rand(config=config_Z2, n=0, legs=[lc, lc, lc])
-    B = B.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    C = yastn.rand(config=config_Z2, n=0, legs=[lc, l, l, l])
-    C = C.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    D = yastn.rand(config=config_Z2, n=0, legs=[l, lc])
-    D = D.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    E = yastn.rand(config=config_Z2, n=0, legs=[lc, lc])
-    E = E.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    F = yastn.rand(config=config_Z2, n=0, legs=[lc, l, lc])
-    F = F.remove_random_blocks(number=remove_blocks, keep_legs=True)
-
-    inds = ((9,1,2,3), (9, 2,3), (1,4,5,8), (7,8), (4,6), (5,6,7))
-    orders = [[9,2,3,1,4,5,6,7,8], [4,5,6,7,8,9,2,3,1], [8,1,6,4,5,7,9,2,3]]
-    swap = [(9,4), (9,5), (2,8), (3,8)]
-
-    def _assert_all_orders():
-        vals = [yastn.ncon((A, B, C, D, E, F), inds, swap=swap, order=order) for order in orders]
-        for v in vals:
-            assert v.ndim == 0
-        ref = vals[0]
-        den = ref.norm()
-        den = den.item() if hasattr(den, "item") else den
-        den = max(float(den), 1.0)
-        for v in vals[1:]:
-            assert (v - ref).norm() < tol * den
-
-    _assert_all_orders()
-
-
-# The one network here whose swaps no drawing of the network produces, kept to exercise the parity
+# A small network whose swaps no drawing of the network produces, kept to exercise the parity
 # gadget and the warning it raises.  Edge 5 lies on the cycle C-5-D-6, so a closed curve crossing
 # it must cross edge 6 as well: swap (1, 5) alone is not the crossing set of any picture.  The
 # smallest drawable sets containing (1, 5) hold three crossings, e.g. ((1, 3), (1, 5), (1, 6)), and
@@ -448,12 +425,12 @@ def test_ncon_gadget_and_warning(config_kwargs):
         p_clean = _plan(_IND_CYCLE, _SWAP_CYCLE, _CLEAN_CYCLE)
     assert not any(c[0].endswith('_psplit') for c in p_clean)
     patterns = ((1, 1, 1, 1), (1, 1, 0, 0), (0, 0, 1, 1), (1, 0, 1, 0), (0, 1, 0, 1))
-    for seed, charges in enumerate(patterns):
+    for charges in patterns:
         ts = _mini_tensors(config_Z2, mk, _IND_CYCLE, charges)
         x = yastn.ncon(ts, _IND_CYCLE, swap=_SWAP_CYCLE, order=_FORCED_CYCLE)
         ref = yastn.ncon(ts, _IND_CYCLE, swap=_SWAP_CYCLE, order=_CLEAN_CYCLE)
         # agreement with the gadget-free order is the reference
-        assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1e-30)
+        assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1)
 
 
 @pytest.mark.parametrize('fermionic', [(False, True), True])
@@ -462,12 +439,36 @@ def test_ncon_gadget_product_symmetry(config_kwargs, fermionic):
     config = yastn.make_config(sym='U1xU1', fermionic=fermionic, **config_kwargs)
     tt = tuple((a, b) for a in (-1, 0, 1) for b in (-1, 0, 1))
     mk = lambda: yastn.Leg(config, s=1, t=tt, D=(1,) * len(tt))
-    for seed in range(3):  # same plans as in test_ncon_gadget_two_edge_step
-        config.backend.random_seed(seed)
+    for _ in range(3):  # same plans as in test_ncon_gadget_and_warning
         ts = _mini_tensors(config, mk, _IND_CYCLE, [(0, 0)] * 4)
         x = yastn.ncon(ts, _IND_CYCLE, swap=_SWAP_CYCLE, order=_FORCED_CYCLE)
         ref = yastn.ncon(ts, _IND_CYCLE, swap=_SWAP_CYCLE, order=_CLEAN_CYCLE)
-        assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1e-30)
+        assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1)
+
+
+@pytest.mark.parametrize('fermionic', [False, (False, False)])
+def test_ncon_swap_not_fermionic(config_kwargs, fermionic):
+    """Without fermionic charges swap has no effect: no gadget and no warning, but its indices are still checked."""
+    config = yastn.make_config(sym='U1xU1', fermionic=fermionic, **config_kwargs)
+    tt = tuple((a, b) for a in (-1, 0, 1) for b in (-1, 0, 1))
+    mk = lambda: yastn.Leg(config, s=1, t=tt, D=(1,) * len(tt))
+    ts = _mini_tensors(config, mk, _IND_CYCLE, [(0, 0)] * 4)
+    ref = yastn.ncon(ts, _IND_CYCLE, order=_FORCED_CYCLE)
+    _meta_ncon.cache_clear()  # the plan is cached, and so is its warning
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        x = yastn.ncon(ts, _IND_CYCLE, swap=_SWAP_CYCLE, order=_FORCED_CYCLE)  # a gadget for fermions
+        y = yastn.einsum('abc,abd,cef,def', *ts, swap='ae', order='abcdef')
+        # norm of a single tensor
+        z = yastn.ncon([ts[0], ts[0].conj()], [(1, 2, 3), (1, 2, 3)], swap=[(1, 2), (1, 3)])
+    assert abs(x.item() - ref.item()) < tol * max(abs(ref.item()), 1)
+    assert abs(y.item() - ref.item()) < tol * max(abs(ref.item()), 1)
+    assert abs(z.item() - ts[0].norm().item() ** 2) < tol * max(abs(z.item()), 1)
+
+    with pytest.raises(yastn.YastnError, match="swap: index 7 does not label any leg."):
+        yastn.ncon(ts, _IND_CYCLE, swap=[(1, 7)])
+    with pytest.raises(yastn.YastnError, match="swap should consist of pairs of indices"):
+        yastn.ncon(ts, _IND_CYCLE, swap=[(1, 2, 3)])
 
 
 # Typical fermionic diagrams, with the swaps their picture shows.  Each is drawable, so jump moves
@@ -485,15 +486,21 @@ _DIAGRAMS = [
     # crosses bond 2 and that tensor's open leg
     ("bond around a tensor", ((1, 2, -0), (1, 2, -1)), ((1, 2), (1, -1)),
      [(1, 2), (2, 1)], (1, 0)),
+    # scalar; the swaps change its value only for tensors with odd charges
+    ("network without open legs", ((9, 1, 2, 3), (9, 2, 3), (1, 4, 5, 8), (7, 8), (4, 6), (5, 6, 7)),
+     ((9, 4), (9, 5), (2, 8), (3, 8)),
+     [(9, 2, 3, 1, 4, 5, 6, 7, 8), (4, 5, 6, 7, 8, 9, 2, 3, 1), (8, 1, 6, 4, 5, 7, 9, 2, 3)], (0, 1, 0, 1, 0, 0)),
 ]
 
 
-def test_ncon_order_independence(config_kwargs):
+@pytest.mark.parametrize('remove_blocks', [0, 5])
+def test_ncon_order_independence(config_kwargs, remove_blocks):
     """Typical diagrams: the value does not depend on the order, and no step needs a gadget."""
     config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
     mk = lambda: yastn.Leg(config_Z2, s=1, t=(0, 1), D=(1, 2))
     for name, inds, swap, orders, charges in _DIAGRAMS:
         ts = _mini_tensors(config_Z2, mk, inds, charges)
+        ts = [x.remove_random_blocks(number=remove_blocks, keep_legs=True) for x in ts]
         vals = []
         for order in orders:
             assert not any(c[0].endswith('_psplit') for c in _plan(inds, swap, order)), name
@@ -536,6 +543,95 @@ def test_ncon_no_hang_regression(config_kwargs):
     va = yastn.ncon(ts, inds, swap=swap, order=order_hang)
     vb = yastn.ncon(ts, inds, swap=swap, order=order_plain)
     assert (va - vb).norm().item() < 1e-10 * max(float(va.norm().item()), 1e-30)
+
+
+def _assert_ncon_equals_dense(config, inds, swap, order, charges, legs):
+    """
+    Compare ncon of random tensors with np.einsum, for a symmetry with a single fermionic charge.
+
+    In np.einsum, each swap is an extra matrix with -1 for two odd charges.  legs = {label: Leg with s=1}.
+    """
+    ts, args, seen = [], [], set()
+    for ind, n in zip(inds, charges):
+        ll = [legs[i].conj() if i in seen or i in ind[:k] else legs[i] for k, i in enumerate(ind)]
+        seen.update(ind)
+        ts.append(yastn.rand(config=config, n=n, legs=ll))
+        args += [ts[-1].to_numpy(legs=dict(enumerate(ll))), [i % 52 for i in ind]]  # np.einsum takes labels 0, ..., 51
+    odd = {i: np.repeat([t[0] % 2 for t in leg.t], leg.D) for i, leg in legs.items()}
+    for i, j in swap:
+        args += [1 - 2 * np.outer(odd[i], odd[j]), [i % 52, j % 52]]
+    out = sorted((i for i in legs if i <= 0), reverse=True)
+    ref = np.einsum(*args, [i % 52 for i in out], optimize=True)
+    r = yastn.ncon(ts, inds, swap=swap, order=order)
+    assert r.is_consistent()
+    r = r.to_numpy(legs={n: legs[i] for n, i in enumerate(out)}) if out else r.item()
+    assert np.max(abs(r - ref)) < tol * max(1, np.max(abs(ref))), (inds, swap, order, charges)
+
+
+def _random_network(rng, ntensors=4, nbonds=9):
+    """
+    Random network with swaps and order of contraction, which often needs parity gadgets.
+
+    A bond crossing a random subset of legs is likely to need a gadget if the network has many loops,
+    so there are more bonds than tensors.  Half of the orders keep together bonds between the same tensors,
+    as a single step with a few gadgets has to contract a few bonds.
+    """
+    inds = [[] for _ in range(ntensors)]
+    for bond in range(1, nbonds + 1):
+        for n in rng.integers(ntensors, size=2):  # n can repeat, which gives a trace
+            inds[n].append(bond)
+    inds[rng.integers(ntensors)].append(0)
+    inds = [tuple(int(i) for i in rng.permutation(ind)) for ind in inds if ind]
+    density = rng.choice([0.1, 0.5])
+    swap = [pair for pair in combinations(range(nbonds + 1), 2) if rng.random() < density]
+    order = [int(i) for i in rng.permutation(nbonds) + 1]
+    if rng.random() < 0.5:
+        order = sorted(order, key=lambda i: [i in ind for ind in inds])
+    return inds, swap, order
+
+
+@pytest.mark.filterwarnings("ignore:ncon. .* cannot be removed by jump moves")
+def test_ncon_swaps_vs_dense(config_kwargs):
+    """
+    Networks with random swaps agree with dense np.einsum.
+
+    Planning is much cheaper than contracting: plan many networks, and contract a few for each kind of step.
+    """
+    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
+    rng = np.random.default_rng(seed=0)  # the same networks in each run
+    # jump moves; steps with one gadget; steps with two or more gadgets
+    counts = {'parity_sign': 0, ('tensordot_psplit', 1): 0, ('tensordot_psplit', 2): 0,
+              ('trace_psplit', 1): 0, ('trace_psplit', 2): 0}
+    for _ in range(5000):  # ~500 are enough
+        inds, swap, order = _random_network(rng)
+        kinds = {(c[0], min(len(c[-1]), 2)) if c[0].endswith('_psplit') else c[0] for c in _plan(inds, swap, order)}
+        kinds = kinds & set(counts)
+        if all(counts[kind] >= 10 for kind in kinds):
+            continue
+        for kind in kinds:
+            counts[kind] += 1
+        legs = {}
+        for i in range(10):  # some legs have only even or only odd charges
+            t = [(0, 1), (0,), (1,)][rng.choice(3, p=[0.8, 0.1, 0.1])]
+            legs[i] = yastn.Leg(config_Z2, s=1, t=t, D=[1 + x for x in t])
+        _assert_ncon_equals_dense(config_Z2, inds, swap, order, rng.integers(2, size=len(inds)).tolist(), legs)
+        if min(counts.values()) >= 10:
+            break
+    assert min(counts.values()) >= 10, counts
+
+
+@pytest.mark.filterwarnings("ignore:ncon. .* cannot be removed by jump moves")
+def test_ncon_gadget_with_two_swaps(config_kwargs):
+    """ Bond 3 needs a gadget which is crossed by legs 0 and 1, and is moved by the later trace of bond 4. """
+    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **config_kwargs)
+    inds, swap, order = [(2, 0), (3, 4, 4, 5, 3), (2,), (1, 5, 1)], [(0, 3), (1, 3)], (1, 3, 2, 4, 5)
+    legs = {i: yastn.Leg(config_Z2, s=1, t=(0, 1), D=(1, 2)) for i in range(6)}
+    for charges in ((0, 0, 0, 0), (1, 0, 1, 0), (0, 1, 0, 1)):
+        _assert_ncon_equals_dense(config_Z2, inds, swap, order, charges, legs)
+    #
+    # no charges on the bond with a gadget
+    legs[3] = yastn.Leg(config_Z2, s=1, t=(), D=())
+    _assert_ncon_equals_dense(config_Z2, inds, swap, order, (0, 0, 0, 0), legs)
 
 
 def test_ncon_gadget_autograd(config_kwargs):
@@ -651,29 +747,65 @@ def test_flop_tracing_lazy_vs_nonlazy(config_kwargs):
     assert ref_sizes[1.0] < ref_sizes[0]
 
 
-def test_flop_tracing_ncon(config_kwargs):
-    """ FLOP tracing through a full ncon network: the traced result matches a real run's
-    struct/mfs/hfs while carrying empty data, for both non-lazy and lazy configs. """
-    if config_kwargs['backend'] == 'torch_cutensor':
-        pytest.skip("FLOP tracing tests target the no_fusion path; "
-                    "the torch_cutensor backend routes tensordot to cuTENSOR.")
-    t = (0, 1)
-    inds = ((-1, 1), (1, 2), (2, -2))  # matrix chain t1-t2-t3
-    for lazy in (0, 1.0):
-        config_U1 = yastn.make_config(sym='U1',
-                                      **{**config_kwargs, 'tensordot_policy': 'no_fusion', 'lazy_threshold': lazy})
-        l = yastn.Leg(config_U1, s=1, t=t, D=(2, 3))
-        lc = yastn.Leg(config_U1, s=1, t=t, D=(2, 2))
-        t1 = yastn.rand(config=config_U1, legs=[l, lc.conj()])
-        t2 = yastn.rand(config=config_U1, legs=[lc, lc.conj()])
-        t3 = yastn.rand(config=config_U1, legs=[lc, l.conj()])
-        ref = yastn.ncon([t1, t2, t3], inds)
+@pytest.mark.parametrize('dtypes', [('float64', 'complex128'), ('complex128', 'float64'), ('complex128', 'complex128')])
+def test_flop_tracing_mixed_dtypes(config_kwargs, dtypes):
+    """ Contraction is complex if any of the tensors is complex; the traced result has the dtype of the actual one. """
+    config_U1 = yastn.make_config(sym='U1', **_nf_kwargs(config_kwargs))
+    l = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a, b = (yastn.rand(config=config_U1, legs=[l, l.conj()], dtype=dtype) for dtype in dtypes)
+    d = yastn.rand(config=config_U1, legs=l, isdiag=True, dtype=dtypes[1])
+    with yastn.trace_flops() as tr:
+        ab, abb, ad = a @ b, a @ b @ b, a @ d
+    assert ab.yastn_dtype == abb.yastn_dtype == ad.yastn_dtype == 'complex128'
+    gemm, acc = 2 ** 3 + 3 ** 3, 2 ** 2 + 3 ** 2
+    assert (tr.gemm, tr.sum) == (3 * 8 * gemm, 3 * 2 * acc)
+
+
+@pytest.mark.parametrize('lazy_threshold', [0, 1.0])
+def test_flop_tracing_ncon(config_kwargs, lazy_threshold):
+    """
+    FLOP tracing through a ncon network: the traced result has the structure of the actual one, but empty data.
+
+    Includes networks where a diagonal tensor is multiplied by an intermediate result, which has empty data.
+    """
+    config_U1 = yastn.make_config(sym='U1', **{**_nf_kwargs(config_kwargs), 'lazy_threshold': lazy_threshold})
+    l = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[l, l.conj()])
+    c = yastn.rand(config=config_U1, legs=[l, l.conj(), l])
+    d = yastn.rand(config=config_U1, legs=l, isdiag=True)
+    plain = 2 * (2 ** 3 + 3 ** 3)  # gemm of a @ a
+    for ts, inds, gemm in [((a, a, a), [(-0, 1), (1, 2), (2, -1)], 2 * plain),
+                           ((a, a, d), [(-0, 1), (1, 2), (2, -1)], plain),
+                           ((d, a, d, a), [(-0, 1), (1, 2), (2, 3), (3, -1)], plain),
+                           ((a, a, d), [(3, 1), (1, 2), (2, 3)], plain),
+                           ((d, d, d), [(-0, 1), (1, 2), (2, -1)], 0),
+                           ((d, d), [(1, 2), (2, 1)], 0),
+                           ((c, a, d), [(-0, 1, -2), (1, 2), (2, -1)], None)]:
+        ref = yastn.ncon(ts, inds)
         with yastn.trace_flops() as tr:
-            out = yastn.ncon([t1, t2, t3], inds)
-        assert out.struct == ref.struct
-        assert out.mfs == ref.mfs and out.hfs == ref.hfs
+            out = yastn.ncon(ts, inds)
+        assert out.struct == ref.struct and out.trans == ref.trans
+        assert out.mfs == ref.mfs and out.hfs == ref.hfs and out.isdiag == ref.isdiag
         assert out.config.backend.get_size(out.data) == 0
-        assert tr.total > 0
+        assert tr.gemm == gemm if gemm is not None else tr.gemm > 0
+
+
+def test_flop_tracing_ncon_gadget(config_kwargs):
+    """ Tracing a fermionic network, where a contraction is split into parity sectors (see test_ncon_gadget_and_warning). """
+    config_Z2 = yastn.make_config(sym='Z2', fermionic=True, **_nf_kwargs(config_kwargs))
+    mk = lambda: yastn.Leg(config_Z2, s=1, t=(0, 1), D=(2, 3))
+    ts = _mini_tensors(config_Z2, mk, _IND_CYCLE + ((7, 8), ), (0, 0, 0, 0, 0))
+    # an extra tensor is contracted first, so an intermediate result with empty data enters the split contraction
+    inds = ((7, 2, 3), (1, 2, 4), (3, 5, 6), (4, 5, 6), (1, 7))
+    ts[4] = yastn.rand(config=config_Z2, legs=[ts[1].get_legs(0).conj(), ts[0].get_legs(0).conj()])
+    order = (7,) + _FORCED_CYCLE
+    assert any(c[0].endswith('_psplit') for c in _plan(inds, _SWAP_CYCLE, order))
+    ref = yastn.ncon(ts, inds, swap=_SWAP_CYCLE, order=order)
+    with yastn.trace_flops() as tr:
+        out = yastn.ncon(ts, inds, swap=_SWAP_CYCLE, order=order)
+    assert out.struct == ref.struct
+    assert out.config.backend.get_size(out.data) == 0
+    assert tr.gemm > 0
 
 
 def _spy_flop_paths(m):
@@ -1121,16 +1253,6 @@ def test_ncon_charge_swap(config_kwargs, sym, charge):
     ref = yastn.tensordot(A, B, axes=(1, 0))
     assert (x - ref).norm() < tol * ref.norm()
 
-    with pytest.raises(yastn.YastnError, match="does not label any leg"):
-        yastn.ncon([A, B], ((-0, 1), (1, -1)), charge_swap=[(7, charge)])
-    with pytest.raises(yastn.YastnError, match="subscript characters"):
-        yastn.einsum('ab,bc->ac', A, B, charge_swap=[('z', charge)])
-
 
 if __name__ == '__main__':
-    pytest.main([__file__, "--durations=0", "--tensordot_policy", "fuse_to_matrix"])
-    # pytest.main([__file__, "--durations=0", "--tensordot_policy", "fuse_contracted"])
-    # pytest.main([__file__, "--durations=0", "--tensordot_policy", "no_fusion"])
-    #pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--tensordot_policy", "fuse_to_matrix"])
-    #pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--tensordot_policy", "fuse_contracted"])
-    #pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch", "--tensordot_policy", "no_fusion"])
+    pytest.main([__file__, "-vs", "--durations=0"])

@@ -27,7 +27,7 @@ import numpy as np
 from ._auxiliary import _struct, _clear_axes, _unpack_axes, get_blocks, find_index, argsort_t
 from ._auxiliary import convert_to_tuples_and_slices, find_matching_indices, get_trimmed_struct
 from ._legbasic import LegBasic
-from ._merging import _Fusion, _fuse_blocks, _unfuse_blocks
+from ._merging import _Fusion, _fuse_blocks, _unfuse_blocks, _masks_hfs_intersection
 from ._tests import YastnError, _test_axes_all
 from ._single import remove_zero_blocks
 
@@ -126,6 +126,8 @@ def svd_with_truncation(a, axes=(0, 1),
         two consecutive elements of ``S`` is larger than ``eps_multiplet``, these
         elements are not considered as part of the same multiplet.
         Partially truncated multiplets are truncated down.
+        If the cut falls inside the multiplet of the largest values, there is no smaller multiplet boundary,
+        and exactly ``D_total`` values are kept, splitting that multiplet.
         The default is None, when this scheme is not used.
         If ``True``, ``tol_block`` and ``D_block`` are ignored, as ``eps_multiplet`` is a global condition.
         Cannot be used together with largest_gap scheme.
@@ -198,17 +200,17 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
             * ``"lowrank"`` default policy for partial SVD.
                 On NumPy backend uses ``block_arnoldi``. On torch backend uses ``block_arnoldi``.
             * ``"randomized"`` randomized SVD up to desired size in each block. Requires providing ``k_block`` in ``kwargs``.
-                Requires torch backend and uses ``torch.svd_lowrank``.
+                Requires torch backend and uses ``torch.svd_lowrank``. Its arguments ``q`` (number of random vectors;
+                by default, twice the number of requested singular values) and ``niter`` can be provided in ``kwargs``.
             * ``"block_arnoldi"`` partial SVD using scipy's svds arnoldi method. Requires providing ``k_block`` in ``kwargs``.
             * ``"block_propack"`` partial SVD using scipy's svds propack method. Requires providing ``k_block`` in ``kwargs``.
-
-        kwargs will be passed to those functions for non-default settings.
 
     thresh: float
         For ``policy='block_arnoldi'`` or ``policy='block_propack'``, this sets the
         threshold on the minimal block size for applying a partial SVD solver instead of a full SVD.
         The default is ``thresh=0.1``. If for a matrix of size :math:`N \times N`
         ``N * thresh`` is smaller than the requested number of singular triples, a full SVD is applied.
+        Can also be provided as ``svds_thresh``, which takes precedence.
 
     fix_signs: bool
         Whether or not to fix phases in `U` and `V`,
@@ -226,6 +228,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     k_block: None (default) | int | dict
         When ``policy='lowrank'``, number of singular values to compute in each block.
         If ``D_block`` is provided, it is used instead to determine number of singular values to compute.
+        Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
 
     Returns
     -------
@@ -237,8 +240,12 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     # 1. validation
     if policy not in POLICIES:
        raise YastnError(f"Invalid SVD solver/policy {policy}. Choose one of {POLICIES}.")
+    if policy == 'randomized' and not hasattr(a.config.backend, 'svd_randomized'):
+        raise YastnError("randomized policy in svd requires torch backend.")
     driver= kwargs.get('driver', None)  # default
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('svd does not support diagonal tensors. Use .diag() first.')
     #
     #  non-default D_block provides defaults for k_block
     if 'D_block' in kwargs and kwargs['D_block'] not in [None, float('inf')] and \
@@ -301,7 +308,7 @@ def svd(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     elif policy == 'randomized': # always computes partial U and V
         Udata, Sdata, Vdata = a.config.backend.svd_randomized(data, meta, sizes, **kwargs)
     elif compute_uv and policy in ['block_arnoldi', 'block_propack']:
-        thresh = kwargs.get('svds_thresh', 0.1)
+        thresh = kwargs.get('svds_thresh', thresh)
         if policy == 'block_arnoldi':
             solver = 'arpack'
         elif policy == 'block_propack':
@@ -359,19 +366,21 @@ def _meta_svd(sym, struct, sU, nU, k_block):
     bl_a = get_blocks(sym, struct)
 
     ax0 = 1 if nU else 0
+    ss = struct.legs[1].s if nU else -struct.legs[0].s
     minD = {tuple(tt): min(DD) for tt, DD in zip(bl_a.t[:, ax0, :].tolist(), bl_a.D.tolist())}
     if k_block is not None:
         if isinstance(k_block, dict):
             sector_minD = min(k_block.values())  # TODO: control default for sectors not present in k_block
+            if sU != ss:  # keys of k_block are charges of S; those in minD are conjugated
+                k_block = {sym.conj_charge(t): k for t, k in k_block.items()}
             minD = {t: min(k_block.get(t, sector_minD), d) for t, d in minD.items()}
         else:
             minD = {t: min(k_block, d) for t, d in minD.items()}
 
     ts = tuple(sorted(t for t, d in minD.items() if d > 0))
     Ds = tuple(minD[tt] for tt in ts)
-    ss = struct.legs[1].s if nU else -struct.legs[0].s
     legU = LegBasic(s=ss, t=ts, D=Ds)
-    if sU != legU.s:
+    if sU != ss:
         legU = legU.conj_charges(sym)
 
     n0 = sym.zero()
@@ -406,13 +415,19 @@ def _meta_svd(sym, struct, sU, nU, k_block):
     return meta, sizes, struct_U, struct_S, struct_V
 
 
-def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
+def eig(a, axes=(0, 1), sU=1, compute_uv=True,
         Uaxis=-1, Vaxis=0, policy='fullrank', which='LM', **kwargs) -> tuple['Tensor', 'Tensor', 'Tensor'] | 'Tensor':
     r"""
     Split a tensor into :math:`a = U S V` using an exact eigenvalue decomposition (ED),
     where the columns of `U` and the rows of `V` satisfy biorthogonality, i.e. `V @ U = I`,
     and `S` is a diagonal matrix. Unlike in the symmetric/Hermitian case, `U` and `V`
     are not necessarily related and need not form orthonormal bases.
+    The charge of ``a`` has to be zero.
+
+    Such a decomposition does not exist for a matrix without a full set of eigenvectors, e.g., ``[[0, 1], [0, 0]]``.
+    ``ValueError`` is raised if a full set of linearly independent eigenvectors is not found (only for ``compute_uv=True``).
+    For a repeated eigenvalue this can happen even if such a set exists; for a Hermitian matrix,
+    use :meth:`yastn.linalg.eigh`.
 
     Parameters
     ----------
@@ -423,10 +438,6 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     sU: int
         Signature of the new leg in `U`; equal to 1 or -1. The default is 1.
         `V` is going to have the opposite signature on the connecting leg.
-
-    nU: bool
-        Whether or not to attach the charge of ``a`` to `U`.
-        If ``False``, it is attached to `V`. The default is ``True``.
 
     compute_uv: bool
         If ``True``, compute and return `U`, `S`, `V`.  If ``False``, compute and return only `S`.
@@ -455,6 +466,8 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     """
     sym = a.config.sym
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('eig does not support diagonal tensors. Use .diag() first.')
     out_ml, out_mr = _clear_axes(*axes)
     #
     # unpack meta-fusion and apply transpose
@@ -462,13 +475,16 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     out_hl = tuple(a.trans[ax] for ax in out_hl)
     out_hr = tuple(a.trans[ax] for ax in out_hr)
     #
+    if not a.n == sym.zero():
+        raise YastnError('eig requires tensor charge to be zero.')
+    #
     data, struct_am, hfsm = _fuse_blocks(a.config, a._data, a.struct, (out_hl, out_hr))
     #
-    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj():
+    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj() \
+        or not _is_content_matching(a, out_hl, out_hr):
         raise YastnError("Legs of effective square blocks do not match.")
 
-    k_block = None
-    meta, sizes, struct_Um, struct_S, struct_Vm = _meta_svd(sym, struct_am, sU, nU, k_block)
+    meta, sizes, struct_Um, struct_S, struct_Vm = _meta_svd(sym, struct_am, sU, nU=True, k_block=None)
 
     if compute_uv and policy == 'fullrank':
         Udata, Sdata, Vdata = a.config.backend.eig(data, meta, sizes, which=which, diagnostics=kwargs.get('diagnostics', None))
@@ -499,6 +515,26 @@ def eig(a, axes=(0, 1), sU=1, nU=True, compute_uv=True,
     U = U.moveaxis(source=-1, destination=Uaxis)
     V = V.moveaxis(source=0, destination=Vaxis)
     return U, S, V
+
+
+def _is_content_matching(a, axes_l, axes_r) -> bool:
+    """
+    Check if hard-fused legs of a square matrix have matching content.
+
+    Compares pairs of native legs in ``axes_l`` and ``axes_r``, which have opposite signatures and equal
+    charges and dimensions. Fusion data can list charges that the leg has lost, so different fusion data
+    do not imply different content: the latter is the same if nothing gets masked by the intersection.
+    """
+    for n0, n1 in zip(axes_l, axes_r):
+        hf0, hf1 = a.hfs[n0], a.hfs[n1]
+        if hf0 == hf1.conj():
+            continue
+        if hf0.tree != hf1.tree or hf0.op != hf1.op or any(l0.s != -l1.s for l0, l1 in zip(hf0.legs, hf1.legs)):
+            return False
+        mask0, mask1, _, _ = _masks_hfs_intersection(a.config.sym, a.struct.legs[n0], a.struct.legs[n1], hf0, hf1)
+        if not all(m.all() for m in (*mask0.values(), *mask1.values())):
+            return False
+    return True
 
 
 def truncation_mask_multiplets(S, tol=0, D_total=float('inf'),
@@ -550,6 +586,11 @@ def truncation_mask(S, which='LR',
     Generate a mask tensor from a diagonal tensor ``S``.
     The mask can then be used for truncation.
 
+    Truncation is performed according to the strongest criterion. Each of ``tol``, ``tol_block``, ``D_total``,
+    and ``D_block`` is applied independently to all elements of ``S``, and only elements that satisfy all of them are kept.
+    In particular, elements discarded by ``D_block`` or ``tol_block`` still count towards ``D_total``,
+    so the number of kept elements might be smaller than ``D_total`` even if there are other elements within the block limits.
+
     Parameters
     ----------
     S: yastn.Tensor
@@ -563,10 +604,12 @@ def truncation_mask(S, which='LR',
         ``'SM'`` : smallest magnitude.
 
     tol: float
-        Relative tolerance with respect to the largest absolut value element of ``S``.
+        Relative tolerance with respect to the largest absolute value among elements of ``S``.
+        Only elements above the tolerance are kept; in particular, ``tol=0`` removes zeros.
+        The default is ``-inf``, which means no tolerance.
 
     tol_block: float
-        Relative tolerance per block.
+        Relative tolerance per block. The default is ``-inf``, which means no tolerance.
 
     D_total: int
         Maximum number of elements kept across all blocks.
@@ -587,6 +630,8 @@ def truncation_mask(S, which='LR',
         two consecutive elements of ``S`` is larger than ``eps_multiplet``, these
         elements are not considered as part of the same multiplet.
         Partially truncated multiplets are truncated down.
+        If the cut falls inside the multiplet of the largest values, there is no smaller multiplet boundary,
+        and exactly ``D_total`` values are kept, splitting that multiplet.
         The default is None, when this scheme is not used.
         If ``True``, ``tol_block`` and ``D_block`` are ignored, as ``eps_multiplet`` is a global condition.
         Cannot be used together with largest_gap scheme.
@@ -644,8 +689,8 @@ def truncation_mask(S, which='LR',
             finish = start + DD
             slc = slice(start, finish)
             D_bl = D_block[tt] if (isinstance(D_block, dict) and tt in D_block) else D_null
-            if which in ['LR', 'LM']:
-                tol_rel = tol_block[tt] if (isinstance(tol_block, dict) and tt in tol_block) else tol_null
+            tol_rel = tol_block[tt] if (isinstance(tol_block, dict) and tt in tol_block) else tol_null
+            if which in ['LR', 'LM'] and tol_rel != float('-inf'):
                 above_tol = ff(S.data[slc]) > tol_rel * backend.max_abs(S.data[slc])
                 D_tol = backend.sum_elements(above_tol).item()
                 D_bl = min(D_bl, D_tol)
@@ -658,13 +703,13 @@ def truncation_mask(S, which='LR',
             start = finish
     #
     D_total = min(D_total, len(S.data))
-    if which in ['LR', 'LM']:
+    if which in ['LR', 'LM'] and tol != float('-inf'):
         above_tol = ff(S.data) > tol * backend.max_abs(S.data)
         D_total = min(D_total, backend.sum_elements(above_tol).item())
     #
     inds = backend.argsort_which(S.data, which)
     #
-    if largest_gap and D_total < len(S.data):
+    if largest_gap and 0 < D_total < len(S.data):
         s = ff(S._data[inds[D_total - 1:]])
         gaps = abs(s[:-1] - s[1:]) * (s[0] * s[:-1] > 0)  # (s[0] * ...) does not allow sign change
         D_total += backend.argmax(gaps).item()
@@ -740,6 +785,8 @@ def qr(a, axes=(0, 1), sQ=1, Qaxis=-1, Raxis=0) -> tuple['Tensor', 'Tensor']:
     `Q`, `R`
     """
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('qr does not support diagonal tensors. Use .diag() first.')
     out_ml, out_mr = _clear_axes(*axes)
     #
     # unpack meta-fusion and apply transpose
@@ -835,6 +882,7 @@ def eigh(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank', **kwargs) -> tu
     k_block: None (default) | int | dict
         When ``policy='block_lanczos'``, number of eigenvalues to compute in each block.
         If ``D_block`` is provided, it is used instead to determine number of eigenvalues to compute.
+        Keys of a dictionary are charges of ``S``, as for ``D_block`` in :meth:`yastn.linalg.truncation_mask`.
 
     Returns
     -------
@@ -854,6 +902,8 @@ def eigh(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank', **kwargs) -> tu
         kwargs['k_block'] = kwargs['D_block']
 
     _test_axes_all(a, axes)
+    if a.isdiag:
+        raise YastnError('eigh does not support diagonal tensors. Use .diag() first.')
     out_ml, out_mr = _clear_axes(*axes)
     #
     # unpack meta-fusion and apply transpose
@@ -885,20 +935,19 @@ def eigh(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank', **kwargs) -> tu
         logger.info(f"{fname} D_block {kwargs.get('D_block', 'NA')}")
         logger.info(f"{fname} k_block {k_block}")
 
-    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj():
+    if hfsm[0] != hfsm[1].conj() or struct_am.legs[0] != struct_am.legs[1].conj() \
+        or not _is_content_matching(a, out_hl, out_hr):
         raise YastnError("Tensor likely is not hermitian. Legs of effective square blocks do not match.")
 
     meta, sizes, struct_Um, struct_S = _meta_eigh(sym, struct_am, sU, k_block)
 
     if policy == 'fullrank':
         Sdata, Udata = a.config.backend.eigh(data, meta, sizes)
-    elif policy == 'block_lanczos':
+    else:  # policy == 'block_lanczos'
         Sdata, Udata = a.config.backend.eigh_lowrank(data, meta, sizes, thresh=None, which=which, **kwargs)
         # _real_dtype = {'complex128': 'float64', 'complex64': 'float32'}.get(a.yastn_dtype, a.yastn_dtype)
         # Sdata = a.config.backend.to_tensor(Sdata_np, dtype=_real_dtype, device=a.device)
         # Udata = a.config.backend.to_tensor(Udata_np, dtype=a.yastn_dtype, device=a.device)
-    else:
-        raise YastnError("eigh() policy should be 'fullrank' or 'block_lanczos'.")
 
     hfsUm = (hfsm[0], _Fusion())
     Udata, struct_U = _unfuse_blocks(a.config, Udata, struct_Um, (0,), hfsUm)
@@ -936,18 +985,21 @@ def _meta_eigh(sym, struct, sU, k_block):
     bl_a = get_blocks(sym, struct)
 
     n0 = sym.zero()
+    ss = struct.legs[1].s
     minD = {tuple(tt): min(DD) for tt, DD in zip(bl_a.t[:, 1, :].tolist(), bl_a.D.tolist())}
     if k_block is not None:
         if isinstance(k_block, dict):
             sector_minD = min(k_block.values())  # TODO: control default for sectors not present in k_block
+            if sU != ss:  # keys of k_block are charges of S; those in minD are conjugated
+                k_block = {sym.conj_charge(t): k for t, k in k_block.items()}
             minD = {t: min(k_block.get(t, sector_minD), d) for t, d in minD.items()}
         else:
             minD = {t: min(k_block, d) for t, d in minD.items()}
 
     ts = tuple(sorted(t for t, d in minD.items() if d > 0))
     Ds = tuple(minD[tt] for tt in ts)
-    legU = LegBasic(s=struct.legs[1].s, t=ts, D=Ds)
-    if sU != legU.s:
+    legU = LegBasic(s=ss, t=ts, D=Ds)
+    if sU != ss:
         legU = legU.conj_charges(sym)
     #
     struct_U = _struct(legs=(struct.legs[0], legU), n=n0, isdiag=False)
@@ -977,8 +1029,9 @@ def _meta_eigh(sym, struct, sU, k_block):
 
 
 def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
-                         tol=0, tol_block=0, D_block=float('inf'), D_total=float('inf'),
-                         largest_gap=False, mask_f=None, **kwargs) -> tuple['Tensor', 'Tensor']:
+                         tol=None, tol_block=None, D_block=float('inf'), D_total=float('inf'),
+                         largest_gap=False, mask_f=None, eps_multiplet=None, hermitian=False,
+                         **kwargs) -> tuple['Tensor', 'Tensor']:
     r"""
     Split a symmetric tensor using an exact eigenvalue decomposition, :math:`a = U S U^\dagger`.
     Optionally truncate the resulting decomposition.
@@ -986,7 +1039,7 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
     The tensor is expected to be symmetric (Hermitian) with total charge `0`.
     Truncation can be based on relative tolerance, bond dimension of each block,
     and total bond dimension across all blocks (whichever gives smaller total dimension).
-    Truncate based on tolerance only if some eigenvalues are positive -- then all negative ones are discarded.
+    With default tolerances, non-positive eigenvalues are discarded for ``which='LR'``.
 
     Parameters
     ----------
@@ -1000,41 +1053,65 @@ def eigh_with_truncation(a, axes, sU=1, Uaxis=-1, which='LR', policy='fullrank',
         specify which leg of `U` is the new connecting leg. By default, it is the last leg.
 
     which: str
-        One of [``'SR'``, ``'LR'`, ``'SM'``, ``'LM'``] specifying how to order S:
+        One of [``'SR'``, ``'LR'``, ``'SM'``, ``'LM'``] specifying how to order S:
         ``'LM'`` : sort by absolute value, largest first,
         ``'SM'`` : sort by absolute value, smallest first,
-        ``'SR'`` : (default) sort by real part, smallest first,
-        ``'LR'`` : sort by real part, largest first.
+        ``'SR'`` : sort by real part, smallest first,
+        ``'LR'`` : (default) sort by real part, largest first.
 
     policy: str
-        ``"fullrank"`` : Use standard full ED for ``"fullrank"`` and then truncate.
-        kwargs will be passed to those functions for non-default settings.
+        ``"fullrank"`` : (default) Use standard full ED and then truncate.
+        ``"block_lanczos"`` : Use partial ED, which requires ``D_block`` or ``k_block``; see :meth:`yastn.linalg.eigh`.
+        ``kwargs`` are passed to :meth:`yastn.linalg.eigh`.
 
-    tol: float
+    tol: float | None
         relative tolerance of eigen-values below which to truncate across all blocks.
+        For the default ``None``, it is ``0`` for ``which`` equal ``'LR'`` or ``'LM'``.
+        Truncation by tolerance is not supported for ``'SR'`` and ``'SM'``.
 
-    tol_block: float
+    tol_block: float | None
         relative tolerance of eigen-values below which to truncate within individual blocks.
+        For the default ``None``, it follows ``tol=None``, but there is no truncation within
+        individual blocks if ``largest_gap=True`` or ``eps_multiplet`` is provided.
 
-    D_block: int
+    D_block: int | dict
         largest number of eigen-values to keep in a single block.
+        It is also possible to provide a dictionary mapping charges to the number of eigen-values in the charge sector.
 
     D_total: int
         largest total number of eigen-values to keep.
+
+    largest_gap: bool
+        If ``True``, shift the cut to the largest gap between to-be-truncated eigen-values;
+        see :meth:`yastn.linalg.truncation_mask`. The default is ``False``.
 
     mask_f: function[yastn.Tensor] -> yastn.Tensor
         custom truncation-mask function.
         If provided, it overrides all other truncation-related arguments.
 
+    eps_multiplet: float
+        If provided, do not split multiplets, where the value is a relative tolerance on multiplet splitting;
+        see :meth:`yastn.linalg.truncation_mask`. The default is ``None``, when this scheme is not used.
+
+    hermitian: bool
+        If ``True``, blocks with conjugate charges are truncated equally;
+        see :meth:`yastn.linalg.truncation_mask`. The default is ``False``.
+
     Returns
     -------
     `S`, `U`
     """
-    S, U = eigh(a, axes=axes, sU=sU, Uaxis=Uaxis, which=which, policy=policy)
+    if tol is None:
+        tol = 0 if which in ('LR', 'LM') else float('-inf')
+    if tol_block is None:
+        tol_block = 0 if which in ('LR', 'LM') and not (largest_gap or eps_multiplet) else float('-inf')
+
+    S, U = eigh(a, axes=axes, sU=sU, Uaxis=Uaxis, which=which, policy=policy, D_block=D_block, **kwargs)
 
     Smask = truncation_mask(S, which=which, tol=tol, tol_block=tol_block,
                         D_block=D_block, D_total=D_total,
-                        largest_gap=largest_gap, mask_f=mask_f)
+                        largest_gap=largest_gap, eps_multiplet=eps_multiplet,
+                        hermitian=hermitian, mask_f=mask_f)
     S, U = Smask.apply_mask(S, U, axes=(0, Uaxis))
     return S, U
 
@@ -1044,6 +1121,7 @@ def entropy(a, alpha=1, tol=1e-12) -> Number:
     Compute the entropy from probabilities encoded in the diagonal tensor ``a``.
 
     The sum of ``a`` is normalized to ``1``, but its correctness is not checked otherwise.
+    For complex ``a``, only the real part is used.
     Base-2 logarithms are used. For an empty or zero tensor, ``0`` is returned.
 
     Parameters

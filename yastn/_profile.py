@@ -159,6 +159,9 @@ def trace_flops():
     empty (length-0 data) but carry correct structs, so struct propagation through a network
     (e.g. via :func:`yastn.ncon`) is exact.
 
+    Contractions are counted as complex if any of the two tensors is complex.
+    Multiplication by a diagonal tensor, as well as trace and addition of tensors, is not counted.
+
     Yields the :class:`_FlopTracer`, whose ``gemm``, ``sum`` and ``total`` attributes hold the
     accumulated counts and remain readable after the context exits::
 

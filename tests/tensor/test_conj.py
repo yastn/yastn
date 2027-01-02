@@ -73,88 +73,112 @@ def test_conj_hard_fusion(config_kwargs, remove_blocks):
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
     a = a.fuse_legs(axes=((0, 1), (2, 3), (4, 5)))
     a = a.fuse_legs(axes=((0, 1), 2))
-    b = a.conj()
-    c = a.flip_signature()
-    d = a.conj_blocks()
-    assert all(sa + sb == 0 for sa, sb in zip(a.s_n, b.s_n))
-    assert all(sa + sc == 0 for sa, sc in zip(a.s_n, c.s_n))
-    assert a.s_n == d.s_n
-
+    conj_vs_numpy(a, expected_n=(0,))
+    #
+    b, c, d = a.conj(), a.flip_signature(), a.conj_blocks()
     assert all(la.s == - lb.s for hfa, hfb in zip(a.hfs, b.hfs) for la, lb in zip(hfa.legs, hfb.legs))
     assert all(la.s == - lc.s for hfa, hfc in zip(a.hfs, c.hfs) for la, lc in zip(hfa.legs, hfc.legs))
     assert all(la.s ==   ld.s for hfa, hfd in zip(a.hfs, d.hfs) for la, ld in zip(hfa.legs, hfd.legs))
 
 
 @pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_flip_charges(config_kwargs, remove_blocks):
+def test_flip_charges_switch_signature(config_kwargs, remove_blocks):
+    """ flip_charges and switch_signature are equivalent for legs that are not hard-fused. """
     config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
     leg = yastn.Leg(config_Z2xU1, s=1, t=((0, 1), (1, 0), (0, -1)), D=(2, 3, 2))
     a = yastn.rand(config=config_Z2xU1, legs=[leg, leg, leg.conj(), leg.conj()])
     a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    b = a.flip_charges()
+    diag = yastn.rand(config_Z2xU1, legs=leg, isdiag=True)
     #
-    c = a.transpose(axes=(1, 3, 0, 2)).flip_charges(axes=(0, 3))
-    c = c.transpose(axes=(2, 0, 3, 1))
+    for f, all_axes in [(yastn.Tensor.flip_charges, None), (yastn.Tensor.switch_signature, 'all')]:
+        b = f(a, axes=all_axes)
+        #
+        c = f(a.transpose(axes=(1, 3, 0, 2)), axes=(0, 3))
+        c = c.transpose(axes=(2, 0, 3, 1))
+        #
+        assert a.s == (1, 1, -1, -1)
+        assert b.s == (-1, -1, 1, 1)
+        assert c.s == (1, -1, 1, -1)
+        assert b.get_legs() == (leg.conj(), leg.conj(), leg, leg)
+        assert c.get_legs() == (leg, leg.conj(), leg, leg.conj())
+        assert all(x.is_consistent() for x in (a, b, c))
+        assert all(yastn.are_independent(a, x) for x in (b, c))
+        assert (a - b.conj()).norm() > tol
+        assert (a - f(b, axes=all_axes)).norm() < tol
+        assert (a - f(c, axes=(2, 1))).norm() < tol
+        with pytest.raises(yastn.YastnError, match="Cannot flip charges of a diagonal tensor. Use diag"):
+            f(diag, axes=all_axes)
     #
-    assert a.s == (1, 1, -1, -1)
-    assert b.s == (-1, -1, 1, 1)
-    assert c.s == (1, -1, 1, -1)
-    assert b.get_legs() == (leg.conj(), leg.conj(), leg, leg)
-    assert c.get_legs() == (leg, leg.conj(), leg, leg.conj())
-    assert all(x.is_consistent() for x in (a, b, c))
-    assert all(yastn.are_independent(a, x) for x in (b, c))
-    assert (a - b.conj()).norm() > tol
-    assert (a - b.flip_charges()).norm() < tol
-    assert (a - c.flip_charges(axes=(2, 1))).norm() < tol
-
-    with pytest.raises(yastn.YastnError):
-        d = a.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
-        d.flip_charges(axes=1)
-        # Flipping charges of hard-fused leg is not supported.
-    with pytest.raises(yastn.YastnError):
-        d = yastn.rand(config_Z2xU1, legs=leg, isdiag=True)
-        d.flip_charges()
-        # Cannot flip charges of a diagonal tensor. Use diag() first.
-
-
-@pytest.mark.parametrize('remove_blocks', [0, 5])
-def test_switch_signature(config_kwargs, remove_blocks):
-    config_Z2xU1 = yastn.make_config(sym=yastn.sym.sym_Z2xU1, **config_kwargs)
-    leg = yastn.Leg(config_Z2xU1, s=1, t=((0, 1), (1, 0), (0, -1)), D=(2, 3, 2))
-    a = yastn.rand(config=config_Z2xU1, legs=[leg, leg, leg.conj(), leg.conj()])
-    a = a.remove_random_blocks(number=remove_blocks, keep_legs=True)
-    b = a.switch_signature(axes='all')
-    #
-    c = a.transpose(axes=(1, 3, 0, 2)).switch_signature(axes=(0, 3))
-    c = c.transpose(axes=(2, 0, 3, 1))
-    #
-    assert a.s == (1, 1, -1, -1)
-    assert b.s == (-1, -1, 1, 1)
-    assert c.s == (1, -1, 1, -1)
-    assert b.get_legs() == (leg.conj(), leg.conj(), leg, leg)
-    assert c.get_legs() == (leg, leg.conj(), leg, leg.conj())
-    assert all(x.is_consistent() for x in (a, b, c))
-    assert all(yastn.are_independent(a, x) for x in (b, c))
-    assert (a - b.conj()).norm() > tol
-    assert (a - b.switch_signature(axes='all')).norm() < tol
-    assert (a - c.switch_signature(axes=(2, 1))).norm() < tol
-
-    # switch_signature supports hard-fused legs.
+    # only switch_signature supports hard-fused legs
     d = a.fuse_legs(axes=(0, (1, 2), 3), mode='hard')
-    e= d.switch_signature(axes=1)
-    d0= e.switch_signature(axes=1)
+    with pytest.raises(yastn.YastnError, match="Flipping charges of hard-fused leg is not supported."):
+        d.flip_charges(axes=1)
+    e = d.switch_signature(axes=1)
+    d0 = e.switch_signature(axes=1)
     assert d0.get_legs() == d.get_legs()
     assert (d0 - d).norm() < tol
-    a0= d0.unfuse_legs(axes=1)
+    a0 = d0.unfuse_legs(axes=1)
     assert a0.get_legs() == a.get_legs()
-    assert (d0 - d).norm() < tol
-    assert a.switch_signature(axes=(1,2)).get_legs() == e.unfuse_legs(axes=1).get_legs()
-    assert (a.switch_signature(axes=(1,2)) - e.unfuse_legs(axes=1)).norm() < tol
+    assert (a0 - a).norm() < tol
+    ref = a.switch_signature(axes=(1, 2))
+    assert e.unfuse_legs(axes=1).get_legs() == ref.get_legs()
+    assert (e.unfuse_legs(axes=1) - ref).norm() < tol
 
-    with pytest.raises(yastn.YastnError):
-        f = yastn.rand(config_Z2xU1, legs=leg, isdiag=True)
-        f.switch_signature(axes='all')
-        # Cannot flip charges of a diagonal tensor. Use diag() first.
+
+def test_switch_signature_meta_fusion(config_kwargs):
+    """ switch_signature supports meta-fused legs, including those containing hard-fused ones. """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 2), D=(1, 2, 3))
+    a = yastn.rand(config=config_U1, n=1, legs=[leg, leg, leg.conj(), leg.conj(), leg])
+
+    b = a.fuse_legs(axes=(3, (4, 0), (2, 1)), mode='meta')
+    c = a.fuse_legs(axes=(3, (4, 0), 2, 1), mode='hard').fuse_legs(axes=(0, (1, 2), 3), mode='meta')
+    c = c.transpose(axes=(2, 1, 0))
+    # legs of a that get switched, for given axes of b and c
+    for x, axes, axes_a in ((b, 0, (3,)), (b, 1, (4, 0)), (b, (2, 0), (1, 2, 3)), (b, 'all', 'all'),
+                            (c, 0, (1,)), (c, 1, (4, 0, 2)), (c, (1, 2), (4, 0, 2, 3)), (c, 'all', 'all')):
+        y = x.switch_signature(axes=axes)
+        assert y.is_consistent()
+        assert y.mfs == x.mfs
+        assert y.n == x.n
+        assert (y.switch_signature(axes=axes) - x).norm() < tol
+        #
+        ref = a.switch_signature(axes=axes_a)
+        assert (y.s != x.s) and (ref.s != a.s)
+        if x is b:
+            ref = ref.transpose(axes=(3, 4, 0, 2, 1))
+            y = y.unfuse_legs(axes=(1, 2))
+        else:
+            ref = ref.transpose(axes=(1, 4, 0, 2, 3))
+            y = y.unfuse_legs(axes=1).unfuse_legs(axes=1)
+        assert y.get_legs() == ref.get_legs()
+        assert (y - ref).norm() < tol
+
+
+def test_switch_signature_exceptions(config_kwargs):
+    """ switch_signature raises for wrong axes """
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(0, 1), D=(2, 3))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    with pytest.raises(yastn.YastnError, match="Invalid axes"):
+        a.switch_signature(axes='wrong')
+    for axes in ((0, 0), (0, 1.0)):
+        with pytest.raises(yastn.YastnError, match="all elements must be integers and no repeating axes are allowed"):
+            a.switch_signature(axes=axes)
+
+
+def test_switch_signature_dense(config_kwargs):
+    """ switch_signature for a tensor with no symmetry changes only signatures. """
+    config_dense = yastn.make_config(sym='none', **config_kwargs)
+    a = yastn.rand(config=config_dense, s=(1, -1, 1), D=(2, 3, 4))
+    b = a.switch_signature(axes=(0, 1))
+    assert b.is_consistent()
+    assert b.s == (-1, 1, 1)
+    assert np.allclose(a.to_numpy(), b.to_numpy())
+    #
+    c = a.fuse_legs(axes=((0, 1), 2), mode='hard').switch_signature(axes=0)
+    assert c.s == (-1, 1)
+    assert (c.unfuse_legs(axes=0) - b).norm() < tol
 
 
 def test_conj_Z2xU1(config_kwargs):
@@ -212,4 +236,4 @@ def test_conj_Z2xU1(config_kwargs):
 
 
 if __name__ == '__main__':
-    pytest.main([__file__, "-vs", "--durations=0", "--backend", "torch"])
+    pytest.main([__file__, "-vs", "--durations=0"])
