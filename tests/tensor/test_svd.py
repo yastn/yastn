@@ -495,6 +495,21 @@ def test_svd_backward_no_blocks(config_kwargs, dtype):
         assert grad_empty.shape == (0,) and grad_empty.dtype == empty.data.dtype
 
 
+def test_svd_partial_largest_gap_warns(config_kwargs):
+    """ largest_gap needs the full spectrum: with a partial SVD policy it warns; eps_multiplet does not. """
+    import warnings
+    config_U1 = yastn.make_config(sym='U1', **config_kwargs)
+    leg = yastn.Leg(config_U1, s=1, t=(-1, 0, 1), D=(4, 5, 4))
+    a = yastn.rand(config=config_U1, legs=[leg, leg.conj()])
+    opts = {'D_total': 5, 'k_block': 3, 'policy': 'lowrank'}
+    with pytest.warns(RuntimeWarning, match='eps_multiplet'):
+        yastn.linalg.svd_with_truncation(a, largest_gap=True, **opts)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        yastn.linalg.svd_with_truncation(a, eps_multiplet=1e-8, **opts)
+        yastn.linalg.svd_with_truncation(a, largest_gap=True, D_total=5)
+
+
 def test_svd_exceptions(config_kwargs):
     """ raising exceptions by svd(), and some corner cases. """
     config_U1 = yastn.make_config(sym='U1', **config_kwargs)
