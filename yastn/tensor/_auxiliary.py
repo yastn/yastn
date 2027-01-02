@@ -431,15 +431,10 @@ def _convolve_charges(sym, rows, t_leg, s, weights=(), factors=()):
     k, m = len(rows), len(t_leg)
     if k == 0 or m == 0:
         return np.zeros((0, sym.NSYM), dtype=np.int64), [w[:0] for w in weights]
-    if sym.NSYM == 0:  # a single (empty) charge sector
-        return np.zeros((1, 0), dtype=np.int64), [np.array([np.multiply.outer(w, f).sum()], dtype=w.dtype)
-                                                   for w, f in zip(weights, factors)]
     pairs = np.empty((k * m, 2, sym.NSYM), dtype=np.int64)
     pairs[:, 0, :] = np.repeat(rows, m, axis=0)
     pairs[:, 1, :] = np.tile(t_leg, (k, 1))
     fused = sym.fuse(pairs, np.array([1, s], dtype=np.int64), 1)
-    if not weights:
-        return unique_rows(fused), []
     urows, inv = unique_rows(fused, return_inverse=True)
     out = []
     for w, f in zip(weights, factors):
@@ -502,9 +497,6 @@ def _trimmed_struct_nolazy(sym, struct, sub_legs=None):
     taxes_new = []
     for i in range(ndim):
         P, S, T = prefix[i], suffix[i], tarr[i]
-        if len(P) == 0 or len(S) == 0 or len(T) == 0:
-            taxes_new.append(())
-            continue
         trip = np.empty((len(P) * len(T), 3, nsym), dtype=np.int64)
         trip[:, 0, :] = n
         trip[:, 1, :] = np.repeat(P, len(T), axis=0)

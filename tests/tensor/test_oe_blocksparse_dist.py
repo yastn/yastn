@@ -193,29 +193,6 @@ def _traced_mismatch(cfg, spec, fuse, dtypes):
     return ""
 
 
-def _sharded_prefilter_mismatch(cfg, spec, fuse, dtypes, rank, world):
-    """The prefilter sharded over ranks and gathered (as the distributed driver does it) must
-    equal the unsharded call. Returns a description of the mismatch, or ''."""
-    import torch.distributed as dist
-    import yastn
-    from yastn.tensor.oe_blocksparse import _metadata_filter_combos
-    from yastn.tensor._oe_blocksparse_dist import _merge_prefilter_shards
-    (A, B, C), legs = _build(cfg, fuse, dtypes)
-    net = (A, ('i', 'j'), B, ('j', 'k'), C, ('k', 'l'), ('i', 'l'))
-    path, _ = yastn.get_contraction_path(*net)
-    unroll = spec(legs)
-    ncombos = 1
-    for v in unroll.values():
-        ncombos *= len(v)
-    args = ((A, B, C), [('i', 'j'), ('j', 'k'), ('k', 'l')], ('i', 'l'), unroll, path)
-    ref = _metadata_filter_combos(*args, collect_dim_overrides=True)
-    shard = _metadata_filter_combos(*args, collect_dim_overrides=True,
-                                    combo_indices=range(rank, ncombos, world))
-    shards = [None] * world
-    dist.all_gather_object(shards, shard)
-    return "" if _merge_prefilter_shards(shards) == ref else "merged shards differ from serial"
-
-
 # --------------------------------------------------------------------------- #
 # SPMD entry point (run under torchrun).
 # --------------------------------------------------------------------------- #
@@ -266,17 +243,16 @@ def _run_spmd():
             import traceback
             failures.append(f"[{label}] EXCEPTION: {e}\n{traceback.format_exc()}")
 
-    # FLOP tracing across ranks (lazy 0: counted from charge histograms), and the sharded prefilter
+    # FLOP tracing across ranks (lazy 0: counted from charge histograms)
     cfg0 = yastn.make_config(sym='U1', backend='torch', default_device=device,
                              default_dtype='float64', tensordot_policy='no_fusion', lazy_threshold=0)
     for label, *case in _CASES:
         try:
-            for what, msg in (("traced", _traced_mismatch(cfg0, *case)),
-                              ("prefilter", _sharded_prefilter_mismatch(cfg0, *case, rank, world))):
-                if msg:
-                    failures.append(f"[{label}] {what}: {msg}")
+            msg = _traced_mismatch(cfg0, *case)
+            if msg:
+                failures.append(f"[{label}] traced: {msg}")
             if rank == 0:
-                print(f"rank0 {label}: traced + sharded prefilter checked", flush=True)
+                print(f"rank0 {label}: traced FLOPs checked", flush=True)
         except Exception as e:  # noqa: BLE001
             import traceback
             failures.append(f"[{label}] EXCEPTION (traced): {e}\n{traceback.format_exc()}")

@@ -41,19 +41,6 @@ from ._yastnerror import YastnError
 log = logging.getLogger(__name__)
 
 
-def _raise_if_tracing(dispatch):
-    r"""
-    Refuse to hand work to worker processes under :func:`yastn.trace_flops`. The tracer is
-    local to the calling process, and multiprocess workers would run the real contraction and
-    report nothing back. (Distributed ranks count their own combos and sum the counts.)
-    """
-    if active_flop_tracer() is not None:
-        raise YastnError(
-            f"FLOP tracing (yastn.trace_flops) counts only the calling process and cannot be "
-            f"combined with {dispatch} dispatch. Drop `devices` to count serially, or use "
-            f"`distributed=True` to count across ranks.")
-
-
 @lru_cache(maxsize=8)
 def _cache_release_level(raw):
     r"""Parse ``YASTN_OE_CUDA_CACHE_RELEASE_LEVEL`` robustly. If invalid, warn and pass 0."""
@@ -618,7 +605,9 @@ def _contract_with_sliced_unroll(*args, unroll, optimize, checkpoint_loop=False,
                 _restore_device = _orig_device
                 devices = None
             else:
-                _raise_if_tracing(f"multiprocess (devices={devices})")
+                if active_flop_tracer() is not None:  # workers would run the real contraction and report no FLOPs
+                    raise YastnError(f"FLOP tracing (yastn.trace_flops) does not support multiprocessing ({devices=}). "
+                                     "Drop `devices` to count serially, or use `distributed=True` to count across ranks.")
                 from ._oe_blocksparse_mp import _contract_with_sliced_unroll_mp
                 # NOTE: the MP path runs each worker's forward under
                 # torch.no_grad() and replays it on backward (checkpoint

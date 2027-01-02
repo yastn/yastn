@@ -122,10 +122,7 @@ def _merge_prefilter_shards(shards):
     indices and the union of the per-combo dicts."""
     surviving = sorted({n for s in shards for n in s[0]})
     pf_trim_per_combo = {k: v for s in shards for k, v in s[1].items()}
-    if any(s[2] is None for s in shards):
-        dim_overrides_per_combo = None
-    else:
-        dim_overrides_per_combo = {k: v for s in shards for k, v in s[2].items()}
+    dim_overrides_per_combo = {k: v for s in shards for k, v in s[2].items()}
     return surviving, pf_trim_per_combo, dim_overrides_per_combo
 
 
@@ -374,8 +371,8 @@ def _contract_with_sliced_unroll_dist(*args, unroll, optimize, checkpoint_loop=F
     surviving, pf_trim_per_combo, dim_overrides_per_combo = _merge_prefilter_shards(shards)
     if not surviving:
         # No combo survived: the result is zero and there is nothing to split
-        # across ranks. Every rank takes the serial path identically, *before*
-        # any collective — no deadlock.
+        # across ranks. All ranks have the same merged prefilter, so each of them
+        # takes the serial path, without further collectives — no deadlock.
         from .oe_blocksparse import _contract_with_sliced_unroll
         return _contract_with_sliced_unroll(
             *args, unroll=unroll, optimize=optimize,
