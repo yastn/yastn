@@ -431,8 +431,10 @@ def _tensordot_fused_nonabelian(a, b, nout_a, nin_a, nin_b, nout_b, lazy_thresho
     right = (nout_b,) if matrix else tuple((i,) for i in nout_b)
     x = prepare(a, left + (nin_a,))
     y = prepare(b, (nin_b,) + right)
-    if x.struct.legs[-1] != y.struct.legs[0].conj() or x.hfs[-1] != y.hfs[0].conj():
-        # A mask can remove different channels on the two sides.
+    # Exterior legs can restrict the two fused legs to different sectors.
+    # _tensordot_nf intersects them; the shared sectors need compatible
+    # dimensions and the same fusion basis on the two sides.
+    if x.hfs[-1] != y.hfs[0].conj() or not x.struct.legs[-1].are_consistent(y.struct.legs[0], sgn=-1):
         return None
     data, struct = _tensordot_nf(x, y, tuple(range(len(left))), (len(left),),
                                 (0,), tuple(range(1, len(right) + 1)), lazy_threshold)

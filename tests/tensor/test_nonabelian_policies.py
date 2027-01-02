@@ -145,3 +145,56 @@ def test_charged_root_uses_general_gluing(sym, monkeypatch):
         actual = yastn.tensordot(a._replace(config=config), b._replace(config=config), axes)
         assert actual.struct == expected.struct
         assert (actual - expected).norm().item() < 1e-10
+
+
+@pytest.mark.parametrize('sym', ['SU2', 'SU2xU1'])
+@pytest.mark.parametrize('backend', ['np', 'torch'])
+@pytest.mark.parametrize('policy', ['fuse_contracted', 'fuse_to_matrix'])
+@pytest.mark.parametrize('overlap', [True, False])
+def test_fused_sector_intersection(sym, backend, policy, overlap, monkeypatch):
+    """Two spin-halves can couple to 0 or 1, but the exterior legs restrict each side."""
+    if backend == 'torch':
+        torch = pytest.importorskip('torch')
+    cfg = yastn.make_config(sym=sym, backend=backend)
+
+    def leg(*spins):
+        charges = spins if sym == 'SU2' else tuple((j, 0) for j in spins)
+        return yastn.Leg(cfg, t=charges, D=(2,) * len(spins))
+
+    half = leg(1)
+    left = leg(0, 2) if overlap else leg(2)
+    a = yastn.rand(cfg, legs=(left, half, half), dtype='complex128')
+    b = yastn.rand(cfg, legs=(half.conj(), half.conj(), leg(0)), dtype='complex128')
+    if backend == 'torch' and overlap:
+        a.requires_grad_()
+        b.requires_grad_()
+
+    def evaluate(mode):
+        config = cfg._replace(tensordot_policy=mode)
+        return yastn.tensordot(a._replace(config=config), b._replace(config=config),
+                               axes=((1, 2), (0, 1)))
+
+    expected = evaluate('no_fusion')
+    calls = []
+    kernel = _contractions._tensordot_nf
+
+    def track(x, y, out_a, in_a, in_b, out_b, threshold):
+        calls.append((in_a, in_b))
+        return kernel(x, y, out_a, in_a, in_b, out_b, threshold)
+
+    monkeypatch.setattr(_contractions, '_tensordot_nf', track)
+    actual = evaluate(policy)
+    # A fallback would contract the two original legs a second time.
+    assert calls == [((1,), (0,))]
+    assert (actual.struct, actual.hfs, actual.mfs) == (expected.struct, expected.hfs, expected.mfs)
+    if not overlap:
+        assert actual.size == 0
+        return
+    assert expected.norm().item() > 0
+    assert (actual - expected).norm().item() < 1e-10
+    if backend == 'torch':
+        weight = torch.randn_like(expected.data)
+        ref = torch.autograd.grad(expected.data, (a.data, b.data), weight)
+        got = torch.autograd.grad(actual.data, (a.data, b.data), weight)
+        for x, y in zip(got, ref):
+            torch.testing.assert_close(x, y, atol=1e-10, rtol=1e-10)
